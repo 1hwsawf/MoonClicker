@@ -93,15 +93,25 @@ jobs:
             '
             echo "KEYSTORE_PATH=${{ runner.temp }}/release.keystore" >> $GITHUB_ENV
           else
-            echo "::warning::No SIGNING_KEY secret found. APKs will be built unsigned."
+            echo "::notice::No SIGNING_KEY secret found. Generating a self-signed release keystore so APKs are directly installable."
+            keytool -genkeypair -v \
+              -keystore "${{ runner.temp }}/release.keystore" \
+              -alias moonclicker \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass moonclicker123 -keypass moonclicker123 \
+              -dname "CN=MoonClicker, OU=Dev, O=1hwsawf, L=CN, ST=CN, C=CN"
+            echo "KEYSTORE_PATH=${{ runner.temp }}/release.keystore" >> $GITHUB_ENV
+            echo "KEYSTORE_PASSWORD=moonclicker123" >> $GITHUB_ENV
+            echo "KEY_ALIAS=moonclicker" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=moonclicker123" >> $GITHUB_ENV
           fi
 
       - name: Build Release APKs
         env:
           OPENCV_ANDROID_SDK_DIR: ${{ runner.temp }}/opencv/OpenCV-android-sdk
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || env.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || env.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || env.KEY_PASSWORD }}
         run: |
           ./gradlew assembleRelease -PversionName="${{ steps.version.outputs.version }}" --stacktrace
 
@@ -132,7 +142,7 @@ jobs:
           retention-days: 7
 
   create-draft-release:
-    name: Create Draft Release
+    name: Create Release
     needs: [build-apk]
     runs-on: ubuntu-latest
 
@@ -153,12 +163,33 @@ jobs:
           name: moonclicker-apks
           path: release-assets
 
-      - name: Create GitHub Release Draft
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.build-apk.outputs.tag }}
           name: MoonClicker ${{ needs.build-apk.outputs.tag }}
-          draft: true
-          prerelease: true
-          generate_release_notes: true
+          draft: false
+          prerelease: false
+          body: |
+            ## 二次开发说明
+
+            本版本由原作者项目 [kuomartin/MoonClicker](https://github.com/kuomartin/MoonClicker) 克隆进行二次开发（配套 VS Code 扩展克隆自 [kuomartin/moonclicker-vscode](https://github.com/kuomartin/moonclicker-vscode)）。
+
+            ## 本次更新内容
+
+            - **简体中文支持**：新增完整简体中文（`zh-CN`）界面翻译与语言切换选项，默认跟随系统语言。
+            - **默认开启开发者选项**：首次启动即解锁开发者选项，无需在「关于」页面连续点击版本号。
+            - **Lua 多点颜色识别与判定**：在原生 C++ 视觉引擎中新增以下 API（支持逻辑坐标、`#RRGGBB` / `#RRGGBB-#DRDGDB` / `0xRRGGBB` / `{r, g, b}` 颜色格式及容差/相似度配置）：
+              - `vision.get_color(x, y)`：读取指定坐标像素颜色
+              - `vision.match_colors(points [, options])`：多点比色判定
+              - `vision.find_multi_color(first_color, offsets [, options])`：多点找色
+              - `vision.find_all_multi_color(first_color, offsets [, options])`：查找所有多点颜色命中位置
+              - `vision.wait_colors(points [, options [, timeout_ms [, step_ms]]])`：等待多点比色成立
+              - `vision.wait_multi_color(first_color, offsets [, options [, timeout_ms [, step_ms]]])`：等待多点找色命中
+
+            ## APK 说明
+
+            - **手机推荐下载**：`MoonClicker-${{ needs.build-apk.outputs.tag }}-arm64-v8a.apk`
+            - **通用版本**：`MoonClicker-${{ needs.build-apk.outputs.tag }}-universal.apk`
+            - **模拟器（x86_64 / x86）**：`MoonClicker-${{ needs.build-apk.outputs.tag }}-x86_64.apk` / `MoonClicker-${{ needs.build-apk.outputs.tag }}-x86.apk`
           files: release-assets/*
