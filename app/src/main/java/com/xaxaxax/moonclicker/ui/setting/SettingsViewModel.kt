@@ -59,7 +59,7 @@ data class SettingsUiState(
     val authorizedTokensCount: Int = 0,
     /** Shizuku 遠端服務跑在非 uid=2000（adb shell）身分，多半代表使用者用 root 啟動了它。 */
     val isShizukuUidWarning: Boolean = false,
-    val isDeveloperOptionsUnlocked: Boolean = false,
+    val isDeveloperOptionsUnlocked: Boolean = true,
     val showExternalDisplays: Boolean = false,
     val virtualDeviceEnabled: Boolean = false,
     /** 正在建立或移除 association，開關暫時不能再按。 */

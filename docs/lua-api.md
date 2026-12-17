@@ -208,6 +208,62 @@ end)
 
 `TextLine.confidence` 與 `VisionHit.confidence` 意思不同：讀取沒有「要找的東西」，只有 OCR 自己的信心度。
 
+### 多點顏色識別與判定
+
+對最新影格（邏輯空間座標）直接進行像素取色、多點比色判定與多點找色。顏色參數支援以下格式：
+
+* 十六進位字串：`"#FF00AA"`、`"0xFF00AA"`、`"FF00AA"`，或帶各通道偏色容差 `"#FF00AA-#101010"`
+* 整數：`0xFF00AA`
+* RGB 表：`{ 255, 0, 170 }` 或 `{ r = 255, g = 0, b = 170 }`
+
+選項表 `options`（選填，或直接傳整數作為 `tolerance`）：
+
+* `tolerance`（integer，`0 ~ 255`，預設 `10`）：RGB 各通道允許的最大差值
+* `similarity`（number，`0.0 ~ 1.0`）：相似度（未指定 `tolerance` 時自動換算為 `round((1 - similarity) * 255)`）
+* `roi`（`{ x, y, w, h }`，僅用於找色）：搜尋區域邏輯座標，省略為整張畫面
+* `step`（integer，預設 `1`，僅用於找色）：掃描步長（像素）
+* `min_distance`（integer，預設 `1`，僅用於 `find_all_multi_color`）：相鄰命中點的最小距離
+
+API 一覽：
+
+* **`vision.get_color(x, y)` -> `{ r, g, b, color, hex }?`**
+  讀取指定邏輯座標的像素顏色，越界或尚無影格時回傳 `nil`。
+
+* **`vision.match_colors(points [, options])` -> `boolean`**
+  多點比色判定：檢查 `points` 中所有絕對座標點是否同時符合指定顏色。每點格式為 `{ x, y, color [, tolerance] }` 或 `{ x = .., y = .., color = .., tolerance = .. }`。
+
+* **`vision.find_multi_color(first_color, offsets [, options])` -> `{ x, y, cx, cy }?`**
+  多點找色：在 `roi` 內尋找符合 `first_color` 且所有相對偏移點 `offsets`（`{ dx, dy, color [, tolerance] }` 或 `{ dx = .., dy = .., color = .. }`）皆符合的第一個位置，未命中回傳 `nil`。
+
+* **`vision.find_all_multi_color(first_color, offsets [, options])` -> `{ x, y, cx, cy }[]`**
+  找出 `roi` 內所有符合條件的多點找色位置（最多 100 個），無命中回傳空陣列。
+
+* **`vision.wait_colors(points [, options [, timeout_ms [, step_ms]]])` -> `boolean`**
+  持續等待直到 `match_colors` 成立，逾時（預設 `10000` ms）回傳 `false`。
+
+* **`vision.wait_multi_color(first_color, offsets [, options [, timeout_ms [, step_ms]]])` -> `{ x, y, cx, cy }?`**
+  持續等待直到 `find_multi_color` 命中，逾時（預設 `10000` ms）回傳 `nil`。
+
+```lua
+-- 多點比色判定（例如判斷某個按鈕或介面是否出現）
+if vision.match_colors({
+    { 100, 200, "#FF5500" },
+    { 120, 200, "#FFFFFF-#101010" },
+    { x = 140, y = 210, color = 0x00AAFF, tolerance = 15 },
+}, { tolerance = 12 }) then
+    input.tap(100, 200)
+end
+
+-- 多點找色並點擊
+local hit = vision.find_multi_color("#FF5500", {
+    { 20, 0, "#FFFFFF" },
+    { 40, 10, "#00AAFF" },
+}, { roi = { 0, 200, 720, 800 }, tolerance = 15 })
+if hit then
+    input.tap(hit.cx, hit.cy)
+end
+```
+
 ### 輪詢間隔
 
 `step_ms` 是兩次比對（`wait_until` 是兩次呼叫 `fn`）開始的最小間隔（預設 `0`：每張新影格都比對一次）。目標不需要即時反應、或比對成本高（大模板、多目標、文字）時調高它可以降低 CPU 用量，代價是命中最多晚 `step_ms` 才回傳。逾時前一定會再比對最後一次。

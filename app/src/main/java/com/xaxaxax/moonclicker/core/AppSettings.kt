@@ -73,9 +73,9 @@ class AppSettings @Inject constructor(
     }
 
     private val _developerOptionsUnlocked =
-        MutableStateFlow(prefs.getBoolean(KEY_DEVELOPER_OPTIONS_UNLOCKED, false))
+        MutableStateFlow(prefs.getBoolean(KEY_DEVELOPER_OPTIONS_UNLOCKED, true))
 
-    /** 解鎖後才會在「關於」頁面顯示開發人員選項的入口；比照 Android 系統的連點版本號解鎖。 */
+    /** 預設開啟開發人員選項；關閉後可在「關於」頁面連點版本號重新解鎖。 */
     val developerOptionsUnlocked: StateFlow<Boolean> = _developerOptionsUnlocked.asStateFlow()
 
     fun setDeveloperOptionsUnlocked(unlocked: Boolean) {

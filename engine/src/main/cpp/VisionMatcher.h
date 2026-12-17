@@ -43,6 +43,40 @@ struct VisionHit {
     std::string text;
 };
 
+/** 單一顏色規格（RGB 及可選的各通道容差偏移，例如 `#FF0000-#101010`）。 */
+struct ColorSpec {
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+    uint8_t dr = 0;
+    uint8_t dg = 0;
+    uint8_t db = 0;
+    bool hasBias = false;
+};
+
+/** 一個顏色採樣點：在 matchColors 為絕對座標，在 findMultiColor 為相對第一個點的偏移。 */
+struct ColorPoint {
+    int x = 0;
+    int y = 0;
+    ColorSpec color;
+    int tolerance = -1;  // < 0 表示沿用點本身的 bias 或全域 tolerance
+};
+
+/** 單點取色結果。 */
+struct ColorPixel {
+    bool valid = false;
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+};
+
+/** 多點找色命中位置（邏輯空間座標）。 */
+struct ColorHit {
+    bool found = false;
+    int x = 0;
+    int y = 0;
+};
+
 /**
  * 持有虛擬顯示最新的一張影格，並在被要求時對它跑 `cv::matchTemplate`。
  *
@@ -99,8 +133,24 @@ public:
      */
     std::vector<OcrLine> readText(Ocr &ocr, bool hasRoi, const cv::Rect &roi, bool detect);
 
+    /** 讀取最新影格上 `(x, y)` 的 RGB 顏色（邏輯空間）；無影格或越界時 `valid = false`。 */
+    ColorPixel getColor(int x, int y);
+
+    /** 判定最新影格上所有指定座標的顏色是否皆在容差內符合（多點比色）。 */
+    bool matchColors(const std::vector<ColorPoint> &points, int defaultTolerance);
+
+    /** 在最新影格的 ROI 內搜尋符合 `firstColor` 與所有相對偏移點 `offsets` 的位置（多點找色）。 */
+    std::vector<ColorHit> findMultiColor(const ColorSpec &firstColor,
+                                         const std::vector<ColorPoint> &offsets,
+                                         int defaultTolerance,
+                                         bool hasRoi,
+                                         const cv::Rect &roi,
+                                         int step,
+                                         size_t limit,
+                                         int minDistance);
+
     /**
-     * 固定目前最新的影格：之後的 [match]、[findAll]、[readText] 都看這一張，同一區域的文字辨識
+     * 固定目前最新的影格：之後的 [match]、[findAll]、[readText]、顏色比對都看這一張，同一區域的文字辨識
      * 也只做一次，直到 [unpinFrame]。只在腳本執行緒呼叫（vision.wait_until）。
      */
     void pinFrame();

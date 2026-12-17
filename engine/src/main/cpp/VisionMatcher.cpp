@@ -333,3 +333,126 @@ std::vector<std::vector<VisionHit>> VisionMatcher::matchEach(const std::vector<V
 
     return hits;
 }
+
+namespace {
+
+inline bool channelMatches(uint8_t actual, uint8_t target, int tol) {
+    return std::abs(static_cast<int>(actual) - static_cast<int>(target)) <= tol;
+}
+
+inline bool specMatches(const uint8_t *px, const ColorSpec &spec, int pointTol, int defaultTol) {
+    int tr, tg, tb;
+    if (pointTol >= 0) {
+        tr = tg = tb = pointTol;
+    } else if (spec.hasBias) {
+        tr = spec.dr;
+        tg = spec.dg;
+        tb = spec.db;
+    } else {
+        tr = tg = tb = defaultTol;
+    }
+    return channelMatches(px[0], spec.r, tr) &&
+           channelMatches(px[1], spec.g, tg) &&
+           channelMatches(px[2], spec.b, tb);
+}
+
+}  // namespace
+
+ColorPixel VisionMatcher::getColor(int x, int y) {
+    cv::Mat frame = snapshot();
+    if (frame.empty() || frame.depth() != CV_8U || frame.channels() < 3) return {};
+    if (x < 0 || y < 0 || x >= frame.cols || y >= frame.rows) return {};
+
+    const uint8_t *px = frame.ptr<uint8_t>(y) + static_cast<size_t>(x) * frame.channels();
+    return ColorPixel{true, px[0], px[1], px[2]};
+}
+
+bool VisionMatcher::matchColors(const std::vector<ColorPoint> &points, int defaultTolerance) {
+    if (points.empty()) return false;
+    cv::Mat frame = snapshot();
+    if (frame.empty() || frame.depth() != CV_8U || frame.channels() < 3) return false;
+
+    const int channels = frame.channels();
+    for (const auto &pt : points) {
+        if (pt.x < 0 || pt.y < 0 || pt.x >= frame.cols || pt.y >= frame.rows) return false;
+        const uint8_t *px = frame.ptr<uint8_t>(pt.y) + static_cast<size_t>(pt.x) * channels;
+        if (!specMatches(px, pt.color, pt.tolerance, defaultTolerance)) return false;
+    }
+    return true;
+}
+
+std::vector<ColorHit> VisionMatcher::findMultiColor(const ColorSpec &firstColor,
+                                                    const std::vector<ColorPoint> &offsets,
+                                                    int defaultTolerance,
+                                                    bool hasRoi,
+                                                    const cv::Rect &roi,
+                                                    int step,
+                                                    size_t limit,
+                                                    int minDistance) {
+    std::vector<ColorHit> hits;
+    if (limit == 0) return hits;
+
+    cv::Mat frame = snapshot();
+    if (frame.empty() || frame.depth() != CV_8U || frame.channels() < 3) return hits;
+
+    cv::Rect area = clampRoi(frame, hasRoi, roi);
+    if (area.empty()) return hits;
+
+    int minDx = 0, maxDx = 0, minDy = 0, maxDy = 0;
+    for (const auto &off : offsets) {
+        minDx = std::min(minDx, off.x);
+        maxDx = std::max(maxDx, off.x);
+        minDy = std::min(minDy, off.y);
+        maxDy = std::max(maxDy, off.y);
+    }
+
+    int startX = std::max(area.x, -minDx);
+    int endX = std::min(area.x + area.width - 1, frame.cols - 1 - maxDx);
+    int startY = std::max(area.y, -minDy);
+    int endY = std::min(area.y + area.height - 1, frame.rows - 1 - maxDy);
+    if (startX > endX || startY > endY) return hits;
+
+    const int channels = frame.channels();
+    const int stride = std::max(1, step);
+    const long long minDistSq = minDistance > 1
+            ? static_cast<long long>(minDistance) * static_cast<long long>(minDistance)
+            : 0;
+
+    for (int y = startY; y <= endY; y += stride) {
+        const uint8_t *row = frame.ptr<uint8_t>(y);
+        for (int x = startX; x <= endX; x += stride) {
+            const uint8_t *px = row + static_cast<size_t>(x) * channels;
+            if (!specMatches(px, firstColor, -1, defaultTolerance)) continue;
+
+            bool allMatch = true;
+            for (const auto &off : offsets) {
+                const uint8_t *opx = frame.ptr<uint8_t>(y + off.y) +
+                                     static_cast<size_t>(x + off.x) * channels;
+                if (!specMatches(opx, off.color, off.tolerance, defaultTolerance)) {
+                    allMatch = false;
+                    break;
+                }
+            }
+            if (!allMatch) continue;
+
+            if (minDistSq > 0) {
+                bool tooClose = false;
+                for (const auto &existing : hits) {
+                    long long dx = static_cast<long long>(x) - existing.x;
+                    long long dy = static_cast<long long>(y) - existing.y;
+                    if (dx * dx + dy * dy < minDistSq) {
+                        tooClose = true;
+                        break;
+                    }
+                }
+                if (tooClose) continue;
+            }
+
+            hits.push_back(ColorHit{true, x, y});
+            if (hits.size() >= limit) return hits;
+        }
+    }
+
+    return hits;
+}
+

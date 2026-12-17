@@ -427,7 +427,7 @@ private fun DefaultStartPageSettingItem(
     }
 }
 
-/** 空字串代表跟隨系統語言；目前只提供 en / zh-TW 兩個選項，對應 app 現有的 values / values-zh-rTW。 */
+/** 空字串代表跟隨系統語言；提供 en / zh-CN / zh-TW 選項，對應 app 現有的 values / values-zh-rCN / values-zh-rTW。 */
 @Composable
 private fun AppLanguageSettingItem(
     value: String,
@@ -436,9 +436,17 @@ private fun AppLanguageSettingItem(
     val options = listOf(
         "" to stringResource(R.string.settings_language_system_default),
         "en" to stringResource(R.string.settings_language_english),
+        "zh-CN" to stringResource(R.string.settings_language_chinese_cn),
         "zh-TW" to stringResource(R.string.settings_language_chinese_tw),
     )
     val labels = options.toMap()
+    val normalizedValue = when {
+        value in labels -> value
+        value.startsWith("zh-Hans", ignoreCase = true) || value.startsWith("zh-CN", ignoreCase = true) -> "zh-CN"
+        value.startsWith("zh-Hant", ignoreCase = true) || value.startsWith("zh-TW", ignoreCase = true) -> "zh-TW"
+        value.startsWith("en", ignoreCase = true) -> "en"
+        else -> ""
+    }
     var showDialog by remember { mutableStateOf(false) }
     val title = stringResource(R.string.settings_language)
 
@@ -446,7 +454,7 @@ private fun AppLanguageSettingItem(
         SingleChoiceDialog(
             title = title,
             values = options.map { it.first },
-            selected = value,
+            selected = normalizedValue,
             transform = { labels.getValue(it) },
             onSelect = onChange,
             onDismiss = { showDialog = false },
@@ -461,7 +469,7 @@ private fun AppLanguageSettingItem(
     ) {
         Text(text = title, style = MaterialTheme.typography.bodyLarge)
         Text(
-            text = labels.getValue(value),
+            text = labels[normalizedValue] ?: labels.getValue(""),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

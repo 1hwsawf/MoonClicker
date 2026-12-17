@@ -1,0 +1,323 @@
+<resources>
+    <string name="app_name">MoonClicker</string>
+
+    <!-- Navigation -->
+    <string name="nav_displays">显示器</string>
+    <string name="nav_scripts">脚本</string>
+    <string name="nav_settings">设置</string>
+
+    <!-- Common Actions / Labels -->
+    <string name="common_cancel">取消</string>
+    <string name="common_create">创建</string>
+    <string name="common_delete">删除</string>
+    <string name="common_confirm">确定</string>
+    <string name="common_status">状态</string>
+    <string name="common_select">请选择</string>
+    <string name="common_back">返回</string>
+    <string name="common_stop">停止</string>
+    <string name="common_play_pause">播放/暂停</string>
+    <string name="common_refresh">刷新</string>
+    <string name="common_search">搜索</string>
+    <string name="common_pinned">已置顶</string>
+
+    <!-- Displays Screen -->
+    <string name="displays_title">显示器</string>
+    <string name="displays_create">创建显示器</string>
+    <string name="displays_empty">尚未创建任何显示器</string>
+    <string name="displays_shizuku_required">创建显示器需要 Shizuku 权限</string>
+    <string name="displays_card_physical">物理屏幕 #%1$d</string>
+    <string name="displays_card_virtual">虚拟显示 #%1$d</string>
+    <string name="displays_card_mirror_not_active">镜像未开启</string>
+    <string name="displays_card_tag_physical_mirroring">物理屏幕 (镜像运行中)</string>
+    <string name="displays_card_tag_physical">物理屏幕</string>
+    <string name="displays_card_external">外部虚拟屏幕 #%1$d</string>
+    <string name="displays_card_tag_external">外部虚拟屏幕</string>
+    <string name="displays_card_tag_external_mirroring">外部虚拟屏幕 (镜像运行中)</string>
+    <string name="displays_card_tag_service">虚拟显示</string>
+    <string name="displays_action_start_mirror">开启镜像</string>
+    <string name="displays_action_stop_mirror">关闭镜像</string>
+    <string name="displays_action_enter">进入</string>
+    <string name="displays_action_close">关闭</string>
+
+    <!-- Create Display Dialog -->
+    <string name="displays_create_dialog_title">创建显示器</string>
+    <string name="displays_create_width">宽度 (px)</string>
+    <string name="displays_create_height">高度 (px)</string>
+    <string name="displays_create_density">密度 (dpi)</string>
+    <string name="displays_create_range_hint">%1$d–%2$d px, %3$d–%4$d dpi</string>
+    <string name="displays_preset_local">本机</string>
+    <string name="displays_preset_small">小</string>
+    <string name="displays_preset_medium">中</string>
+    <string name="displays_preset_tablet">平板</string>
+
+    <!-- Fullscreen -->
+    <string name="fullscreen_exit">退出</string>
+    <string name="fullscreen_menu_start_app">启动应用</string>
+    <string name="fullscreen_menu_close_display">关闭显示器</string>
+    <string name="fullscreen_menu_power_off">关闭屏幕电源</string>
+    <string name="fullscreen_menu_home">Home 键</string>
+    <string name="fullscreen_select_app_title">选择要启动的应用</string>
+    <string name="fullscreen_launch_failed">无法启动应用。</string>
+    <string name="fullscreen_launch_unsupported">此设备不支持在虚拟显示器上运行应用。</string>
+    <string name="fullscreen_key_failed">无法发送按键。</string>
+
+    <!-- Script status notification -->
+    <string name="script_status_channel_label">脚本运行状态</string>
+    <string name="script_status_channel_description">显示当前正在运行的脚本</string>
+    <string name="script_status_title">运行中：%1$s</string>
+    <string name="script_status_action_stop">停止</string>
+    <string name="script_status_summary_title">运行中的脚本</string>
+    <string name="script_target_physical">本机屏幕</string>
+    <string name="script_target_virtual">虚拟显示 %1$d</string>
+    <string name="script_message_channel_label">脚本消息</string>
+    <string name="script_message_channel_description">脚本通过 device.notify 发送的消息</string>
+    <string name="script_running_badge">运行中</string>
+
+    <!-- Scripts page -->
+    <string name="scripts_title">脚本</string>
+    <string name="scripts_empty_title">还没有任何脚本</string>
+    <string name="scripts_empty_body">一份脚本就是一个文件夹，里面需要包含 main.lua。把文件夹放进下面这个路径，或点击右下角导入 .zip：</string>
+    <string name="scripts_copy_path">复制路径</string>
+    <string name="scripts_path_copied">已复制路径</string>
+    <string name="scripts_import">导入脚本 (.zip)</string>
+    <string name="scripts_refresh">重新扫描</string>
+    <string name="scripts_target_summary_virtual">%1$d × %2$d · 虚拟显示</string>
+    <string name="scripts_status_idle">尚未运行</string>
+    <string name="scripts_status_starting">启动中 · %1$s</string>
+    <string name="scripts_status_running">运行中 · %1$s</string>
+    <string name="scripts_status_finished">已完成 · %1$s</string>
+    <string name="scripts_status_finished_short">已完成</string>
+    <string name="scripts_status_stopped">已停止 · %1$s</string>
+    <string name="scripts_status_stopped_short">已停止</string>
+    <string name="scripts_status_error">错误：%1$s</string>
+    <string name="scripts_delete_confirm_title">删除脚本</string>
+    <string name="scripts_delete_confirm_message">要删除“%1$s”吗？文件夹会一并删除。</string>
+    <string name="scripts_imported_success">已导入 %1$s</string>
+    <string name="scripts_imported_failed">导入失败：%1$s</string>
+    <string name="scripts_exported_success">已导出 %1$s</string>
+    <string name="scripts_exported_failed">导出失败：%1$s</string>
+    <string name="scripts_running_cannot_operate">脚本运行中，请先停止</string>
+    <string name="scripts_cannot_read_file">无法读取所选文件</string>
+    <string name="scripts_cannot_write_target">无法写入所选位置</string>
+    <string name="scripts_missing_unique_id_badge">缺少 ID</string>
+    <string name="scripts_import_conflict_title">脚本 ID 重复</string>
+    <string name="scripts_import_conflict_message">另一份脚本（“%1$s”）已使用此 uniqueId。要用导入的内容覆盖它吗？</string>
+    <string name="scripts_import_conflict_overwrite">覆盖</string>
+    <string name="scripts_import_conflict_cancel">取消</string>
+    <string name="scripts_add">添加脚本</string>
+    <string name="scripts_add_example">添加示例脚本</string>
+    <string name="scripts_examples_title">示例脚本</string>
+    <string name="scripts_examples_added">已添加</string>
+    <string name="scripts_examples_empty">没有内置示例</string>
+    <string name="scripts_example_conflict_title">示例已添加过</string>
+    <string name="scripts_example_conflict_message">“%1$s”已在设备上。要替换为 App 内置版本吗？你对它所做的修改将会丢失。</string>
+    <string name="scripts_example_conflict_overwrite">替换</string>
+
+    <!-- Script detail -->
+    <string name="script_detail_run">运行</string>
+    <string name="script_detail_run_on">在指定显示器运行</string>
+    <string name="script_detail_stop">停止</string>
+    <string name="script_detail_export">导出</string>
+    <string name="script_detail_delete">删除</string>
+    <string name="script_detail_source">main.lua</string>
+    <string name="script_detail_templates">模板图片</string>
+    <string name="script_detail_shared_data">脚本发布的数据</string>
+    <string name="script_detail_no_templates">此脚本没有模板图片</string>
+    <string name="script_detail_missing_source">无法读取 main.lua</string>
+    <string name="script_detail_no_editor">没有内置编辑器：请通过文件管理器或电脑编辑此文件夹。</string>
+
+    <!-- Target picker -->
+    <string name="target_picker_title">在哪里运行？</string>
+    <string name="target_picker_new">＋ 创建新显示器</string>
+    <string name="target_picker_physical">本机屏幕</string>
+    <string name="target_picker_physical_note">需在脚本中启动镜像（screen.start_mirror）方可识别与输入</string>
+    <string name="target_picker_virtual">虚拟显示 %1$d</string>
+    <string name="target_picker_virtual_note">%1$d × %2$d</string>
+
+    <!-- Settings -->
+    <string name="settings_general">常规</string>
+    <string name="settings_auto_fullscreen">在虚拟显示运行时自动打开全屏</string>
+    <string name="settings_experimental">实验性功能</string>
+    <string name="settings_virtual_device">通过 VirtualDevice 创建虚拟显示</string>
+    <string name="settings_virtual_device_note">新的虚拟显示不随主屏幕休眠，手机锁屏时仍可操作。开启时会为 shell 创建一个配对设备关联；关闭时移除它，并关闭以这种方式创建的虚拟显示。</string>
+    <string name="settings_virtual_device_enable_failed">无法创建配对设备关联。</string>
+    <string name="settings_virtual_device_disable_failed">无法移除配对设备关联。</string>
+    <string name="settings_auto_fullscreen_note">关闭时脚本仍在后台运行，只是不会弹出镜像画面。</string>
+    <string name="settings_default_start_page">默认启动页面</string>
+    <string name="settings_language">语言</string>
+    <string name="settings_language_system_default">跟随系统</string>
+    <string name="settings_language_english">English</string>
+    <string name="settings_language_chinese_cn">简体中文</string>
+    <string name="settings_language_chinese_tw">繁體中文</string>
+    <string name="settings_language_restart_required">已保存，重启 App 后生效。</string>
+    <string name="settings_ocr">文字识别（OCR）</string>
+    <string name="settings_ocr_desc">让脚本读取和等待画面上的文字。OCR 组件需额外下载（约 39 MB）。</string>
+    <string name="settings_ocr_unsupported">此设备不支持（%1$s）</string>
+    <string name="settings_ocr_not_installed">未安装</string>
+    <string name="settings_ocr_download">下载</string>
+    <string name="settings_ocr_downloading">下载中… %1$s</string>
+    <string name="settings_ocr_downloading_of">下载中… %1$s / %2$s</string>
+    <string name="settings_ocr_verifying">验证中…</string>
+    <string name="settings_ocr_installed">已安装（版本 %1$d）</string>
+    <string name="settings_ocr_failed">下载失败：%1$s</string>
+    <string name="settings_ocr_retry">重试</string>
+    <string name="settings_ocr_uninstall">删除</string>
+    <string name="settings_ocr_uninstall_title">删除 OCR 组件？</string>
+    <string name="settings_ocr_uninstall_desc">重新下载之前，读取文字的脚本都无法运行。</string>
+    <string name="settings_ocr_threads">线程数</string>
+    <string name="settings_ocr_threads_auto">自动</string>
+    <string name="settings_ocr_threads_auto_value">自动（%1$d 线程）</string>
+    <string name="settings_ocr_recalibrate">重新测速</string>
+    <string name="settings_ocr_calibrating">正在测试 1、2、4 线程…</string>
+    <string name="settings_ocr_calibration_result">%1$d 线程：%2$d ms</string>
+    <string name="settings_ocr_calibration_failed">测速失败：%1$s</string>
+    <string name="settings_ocr_calibration_script_running">停止运行中的脚本后才能测速。</string>
+    <string name="settings_about">关于</string>
+
+    <!-- About page -->
+    <string name="about_title">关于</string>
+    <string name="about_version">版本 %1$s (%2$d)</string>
+    <string name="about_source_code">源代码</string>
+    <string name="about_report_issue">反馈问题</string>
+    <string name="about_license">开源协议</string>
+    <string name="about_license_value">MIT License</string>
+    <string name="about_developer_options">开发者选项</string>
+    <string name="about_developer_taps_remaining">再点击 %1$d 次即可开启开发者选项</string>
+    <string name="about_developer_unlocked">您现在已是开发者！</string>
+    <string name="about_developer_already_unlocked">无需操作，您已经是开发者了。</string>
+
+    <!-- Updates -->
+    <string name="settings_auto_check_updates">自动检查更新</string>
+    <string name="settings_auto_check_updates_note">App 回到前台时检查，每天最多一次。</string>
+    <string name="settings_include_prereleases">包含预览版</string>
+    <string name="settings_include_prereleases_note">也将 GitHub 上标记为 pre-release 的版本纳入检查。</string>
+    <string name="update_check">检查更新</string>
+    <string name="update_never_checked">尚未检查</string>
+    <string name="update_checking">检查中…</string>
+    <string name="update_subtitle">%1$s・%2$s</string>
+    <string name="update_up_to_date">已是最新版本</string>
+    <string name="update_up_to_date_toast">已是最新版本</string>
+    <string name="update_available">发现新版本 %1$s</string>
+    <string name="update_available_prerelease">发现预览版 %1$s</string>
+    <string name="update_today">今天 %1$s</string>
+    <string name="update_checked_auto">%1$s 自动检查</string>
+    <string name="update_checked_manual">上次检查 %1$s</string>
+    <string name="update_failed">检查失败：%1$s</string>
+    <string name="update_downloading">下载中…</string>
+    <string name="update_downloading_percent">下载中 %1$d%%</string>
+    <string name="update_verifying">验证中…</string>
+    <string name="update_ready">%1$s 已下载，点击安装</string>
+    <string name="update_download_failed_short">下载失败，点击查看</string>
+    <string name="update_corrupted_short">文件损坏，点击查看</string>
+    <string name="update_dialog_title">MoonClicker %1$s</string>
+    <string name="update_dialog_title_prerelease">MoonClicker %1$s（预览版）</string>
+    <string name="update_release_notes">更新日志</string>
+    <string name="update_download_and_install">下载并安装（%1$s）</string>
+    <string name="update_progress">%1$s / %2$s</string>
+    <string name="update_continue_in_background">后台下载</string>
+    <string name="update_cancel_download">取消下载</string>
+    <string name="update_install">安装</string>
+    <string name="update_skip">忽略此版本</string>
+    <string name="update_download_failed">下载失败。</string>
+    <string name="update_corrupted">文件已损坏，请重新下载。</string>
+    <string name="update_manual_download">前往 GitHub 手动下载</string>
+    <string name="update_settings_title">更新设置</string>
+    <string name="update_settings_done">完成</string>
+    <string name="update_download_title">MoonClicker %1$s</string>
+    <string name="update_channel_label">更新</string>
+    <string name="update_ready_notification_title">MoonClicker %1$s 已下载</string>
+    <string name="update_ready_notification_text">点击安装</string>
+    <string name="update_install_permission_title">允许安装更新</string>
+    <string name="update_install_permission_desc">Android 要求每个应用单独获得“安装未知应用”权限，MoonClicker 才能打开已下载的更新。接下来将打开系统设置，请开启“允许来自此来源的应用”，返回后将自动继续安装。</string>
+    <string name="update_storage_permission_denied">需要存储空间权限才能下载到 Download 文件夹。</string>
+
+    <!-- Developer options page -->
+    <string name="developer_options_title">开发者选项</string>
+    <string name="developer_options_displays">显示器</string>
+    <string name="developer_options_show_external_displays">显示外部虚拟屏幕</string>
+    <string name="developer_options_show_external_displays_note">列出其他应用（如 Android Studio）创建的虚拟屏幕，并允许镜像</string>
+    <string name="developer_options_disable">关闭开发者选项</string>
+
+    <!-- Shizuku Connection Status -->
+    <string name="shizuku_status_not_installed">Shizuku 未安装</string>
+    <string name="shizuku_status_not_running">Shizuku 未启动</string>
+    <string name="shizuku_status_need_permission">Shizuku 未授权</string>
+    <string name="shizuku_status_disconnected">服务未连接</string>
+    <string name="shizuku_status_connecting">连接中…</string>
+    <string name="shizuku_status_connected">服务已连接</string>
+
+    <!-- UserService Settings -->
+    <string name="settings_user_service_restart">重启</string>
+    <string name="settings_shizuku">Shizuku</string>
+    <string name="developer_options_user_service">UserService</string>
+    <string name="developer_options_user_service_note">MoonClicker 会自动启停服务。在这里重启可重新加载服务。</string>
+    <string name="settings_user_service_script_running">脚本运行中，请先停止脚本再关闭服务。</string>
+    <string name="settings_user_service_restart_message">服务结束前会释放所有虚拟显示，当前创建的显示器都将关闭。</string>
+    <string name="settings_user_service_restart_title">重启 UserService？</string>
+    <string name="settings_user_service_confirm">确定</string>
+    <string name="settings_user_service_cancel">取消</string>
+
+    <!-- Workbench Settings -->
+    <string name="settings_workbench">脚本工作台（Script Workbench）</string>
+    <string name="settings_workbench_note">开启设备端内置服务器，供电脑端脚本工作台连接。</string>
+    <string name="settings_workbench_need_network_permission">请前往设置允许局域网权限以使用此功能</string>
+    <string name="settings_workbench_pending">服务器启动中…</string>
+    <string name="settings_workbench_address">服务器地址：%1$s</string>
+    <string name="workbench_notification_channel_label">脚本工作台</string>
+    <string name="workbench_notification_channel_description">脚本工作台服务器开启时的常驻通知。</string>
+    <string name="workbench_notification_title">脚本工作台正在监听</string>
+    <string name="workbench_notification_action_stop">关闭</string>
+
+    <!-- Workbench Pairing / Security -->
+    <string name="settings_pairing_title">设备配对 (PIN Pairing)</string>
+    <string name="settings_pairing_desc_active">配对模式已开启 (PIN 码 5 分钟内有效)</string>
+    <string name="settings_pairing_desc_inactive">默认关闭，点击开启 5 分钟配对窗口</string>
+    <string name="settings_pairing_action_stop">关闭配对</string>
+    <string name="settings_pairing_action_start">开启配对模式</string>
+    <string name="settings_pairing_pin_prompt">请在 VS Code 连接窗口输入 PIN 码</string>
+    <string name="settings_pairing_brute_force_title">防爆破锁定</string>
+    <string name="settings_pairing_brute_force_desc">连续输错 3 次 PIN 码将锁定 60 秒并自动关闭配对模式</string>
+    <string name="settings_pairing_tokens_count">已配对设备凭证 (%1$d)</string>
+    <string name="settings_pairing_revoke_tokens">清除所有凭证</string>
+
+    <!-- Permissions Management -->
+    <string name="settings_permissions_title">权限与系统功能</string>
+    <string name="permission_granted">已允许</string>
+    <string name="permission_not_granted">未允许</string>
+    <string name="permission_action_grant">获取授权</string>
+    <string name="permission_action_settings">前往设置</string>
+    <string name="permission_action_open_shizuku">打开 Shizuku</string>
+    <string name="permission_action_proceed">前往授权</string>
+    <string name="permission_action_cancel">稍后再说</string>
+    <string name="permission_action_via_shizuku">通过 Shizuku 获取权限</string>
+
+    <string name="permission_shizuku_title">Shizuku 服务与授权</string>
+    <string name="permission_shizuku_desc">用于访问系统特权以创建虚拟屏幕与模拟触控操作。</string>
+    <string name="permission_shizuku_rationale_desc">MoonClicker 需要通过 Shizuku 访问 Android 系统特权 API，用于创建独立的虚拟屏幕并精准模拟触控操作，使自动化脚本能够在不干扰物理屏幕的情况下稳定运行。</string>
+    <string name="permission_shizuku_uid_warning">Shizuku 当前以 root 权限运行，建议改用 adb shell（普通）权限。</string>
+    <string name="shizuku_setup_title">配置 Shizuku</string>
+    <string name="shizuku_setup_step_install">安装 Shizuku</string>
+    <string name="shizuku_setup_step_install_desc">需要先安装 Shizuku。</string>
+    <string name="shizuku_setup_step_start">启动 Shizuku</string>
+    <string name="shizuku_setup_step_start_desc">Shizuku 已安装但尚未启动，请打开 Shizuku 并按说明启动服务。</string>
+    <string name="shizuku_setup_step_grant">授权 MoonClicker</string>
+    <string name="shizuku_setup_step_grant_desc">Shizuku 已启动，请授权 MoonClicker 使用。</string>
+    <string name="shizuku_setup_action_install">安装</string>
+    <string name="shizuku_setup_action_done">完成</string>
+    <string name="shizuku_grant_permission_failed">通过 Shizuku 获取权限失败，请改用系统设置。</string>
+
+    <string name="permission_notification_title">通知权限</string>
+    <string name="permission_notification_desc">在后台运行脚本或开启脚本工作台时显示实时状态与控制通知。</string>
+    <string name="permission_notification_rationale_title">通知权限说明</string>
+    <string name="permission_notification_rationale_desc">MoonClicker 需要发送通知权限，以便在后台运行自动化脚本或开启脚本工作台服务器时，在通知栏显示实时运行状态、日志消息与一键停止按钮。未开启通知可能导致您在切换至其他应用时无法及时掌握脚本运行情况。</string>
+
+    <string name="permission_local_network_title">局域网权限</string>
+    <string name="permission_local_network_desc">允许接受来自局域网的连接，让 VS Code 能连上脚本工作台。</string>
+    <string name="permission_local_network_rationale_title">局域网权限说明</string>
+    <string name="permission_local_network_rationale_desc">从 Android 17 起，接受来自局域网的入站 TCP 连接需要此运行时权限。MoonClicker 需要它让 VS Code 扩展能够通过 Wi-Fi 连接到脚本工作台。拒绝不会关闭脚本工作台——本机诊断功能仍可使用，只是外部连接无法连入。</string>
+
+    <string name="permission_secondary_displays_title">副屏支持</string>
+    <string name="permission_secondary_displays_desc">系统是否支持在副屏/虚拟显示器上启动与运行应用。</string>
+    <string name="permission_secondary_displays_enabled">系统支持</string>
+    <string name="permission_secondary_displays_disabled">系统不支持或已被禁用</string>
+</resources>

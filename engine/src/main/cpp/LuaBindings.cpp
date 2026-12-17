@@ -6,6 +6,8 @@
 #include <android/keycodes.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
@@ -543,6 +545,372 @@ int lua_vision_read_lines(lua_State *L) {
     return 1;
 }
 
+constexpr int kDefaultColorTolerance = 10;
+
+bool parseHexRgb(const std::string &raw, uint8_t &r, uint8_t &g, uint8_t &b) {
+    size_t start = 0;
+    if (raw.size() >= 1 && raw[0] == '#') {
+        start = 1;
+    } else if (raw.size() >= 2 && raw[0] == '0' && (raw[1] == 'x' || raw[1] == 'X')) {
+        start = 2;
+    }
+    if (raw.size() - start != 6) return false;
+    unsigned int val = 0;
+    for (size_t i = start; i < raw.size(); i++) {
+        char c = raw[i];
+        unsigned int digit;
+        if (c >= '0' && c <= '9') digit = static_cast<unsigned int>(c - '0');
+        else if (c >= 'a' && c <= 'f') digit = static_cast<unsigned int>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') digit = static_cast<unsigned int>(c - 'A' + 10);
+        else return false;
+        val = (val << 4) | digit;
+    }
+    r = static_cast<uint8_t>((val >> 16) & 0xFFu);
+    g = static_cast<uint8_t>((val >> 8) & 0xFFu);
+    b = static_cast<uint8_t>(val & 0xFFu);
+    return true;
+}
+
+int similarityToTolerance(lua_State *L, double similarity) {
+    if (similarity < 0.0 || similarity > 1.0) {
+        luaL_error(L, "color similarity must be between 0.0 and 1.0");
+    }
+    return static_cast<int>(std::lround((1.0 - similarity) * 255.0));
+}
+
+int checkToleranceValue(lua_State *L, int tol) {
+    if (tol < 0 || tol > 255) {
+        luaL_error(L, "color tolerance must be between 0 and 255");
+    }
+    return tol;
+}
+
+ColorSpec readColorSpec(lua_State *L, int index) {
+    int absIdx = lua_absindex(L, index);
+    ColorSpec spec;
+    if (lua_type(L, absIdx) == LUA_TNUMBER) {
+        auto v = static_cast<uint32_t>(lua_tointeger(L, absIdx)) & 0xFFFFFFu;
+        spec.r = static_cast<uint8_t>((v >> 16) & 0xFFu);
+        spec.g = static_cast<uint8_t>((v >> 8) & 0xFFu);
+        spec.b = static_cast<uint8_t>(v & 0xFFu);
+        return spec;
+    }
+    if (lua_type(L, absIdx) == LUA_TSTRING) {
+        std::string text = lua_tostring(L, absIdx);
+        auto dash = text.find('-');
+        if (dash != std::string::npos) {
+            std::string mainPart = text.substr(0, dash);
+            std::string biasPart = text.substr(dash + 1);
+            if (!parseHexRgb(mainPart, spec.r, spec.g, spec.b) ||
+                !parseHexRgb(biasPart, spec.dr, spec.dg, spec.db)) {
+                luaL_error(L, "invalid color string: '%s' (expected '#RRGGBB' or '#RRGGBB-#DRDGDB')", text.c_str());
+            }
+            spec.hasBias = true;
+            return spec;
+        }
+        if (!parseHexRgb(text, spec.r, spec.g, spec.b)) {
+            luaL_error(L, "invalid color string: '%s' (expected '#RRGGBB')", text.c_str());
+        }
+        return spec;
+    }
+    if (lua_istable(L, absIdx)) {
+        auto readChan = [&](const char *name, int arrIdx) -> uint8_t {
+            lua_getfield(L, absIdx, name);
+            if (!lua_isnumber(L, -1)) {
+                lua_pop(L, 1);
+                lua_rawgeti(L, absIdx, arrIdx);
+            }
+            if (!lua_isnumber(L, -1)) {
+                lua_pop(L, 1);
+                luaL_error(L, "color table needs numeric r, g, b values (0-255)");
+            }
+            int v = static_cast<int>(lua_tointeger(L, -1));
+            lua_pop(L, 1);
+            if (v < 0 || v > 255) {
+                luaL_error(L, "color channel %s must be between 0 and 255", name);
+            }
+            return static_cast<uint8_t>(v);
+        };
+        spec.r = readChan("r", 1);
+        spec.g = readChan("g", 2);
+        spec.b = readChan("b", 3);
+        return spec;
+    }
+    luaL_error(L, "color must be a hex string ('#RRGGBB'), integer (0xRRGGBB), or {r, g, b} table");
+    return spec;
+}
+
+ColorPoint readColorPoint(lua_State *L, int index, bool isOffset) {
+    int absIdx = lua_absindex(L, index);
+    luaL_checktype(L, absIdx, LUA_TTABLE);
+
+    auto readCoord = [&](const char *primary, const char *fallback, int arrIdx) -> int {
+        lua_getfield(L, absIdx, primary);
+        if (!lua_isnumber(L, -1) && fallback != nullptr) {
+            lua_pop(L, 1);
+            lua_getfield(L, absIdx, fallback);
+        }
+        if (!lua_isnumber(L, -1)) {
+            lua_pop(L, 1);
+            lua_rawgeti(L, absIdx, arrIdx);
+        }
+        if (!lua_isnumber(L, -1)) {
+            lua_pop(L, 1);
+            luaL_error(L, "color point needs numeric %s coordinate", primary);
+        }
+        int v = static_cast<int>(lua_tointeger(L, -1));
+        lua_pop(L, 1);
+        return v;
+    };
+
+    ColorPoint pt;
+    pt.x = isOffset ? readCoord("dx", "x", 1) : readCoord("x", nullptr, 1);
+    pt.y = isOffset ? readCoord("dy", "y", 2) : readCoord("y", nullptr, 2);
+
+    lua_getfield(L, absIdx, "color");
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        lua_rawgeti(L, absIdx, 3);
+    }
+    pt.color = readColorSpec(L, -1);
+    lua_pop(L, 1);
+
+    lua_getfield(L, absIdx, "tolerance");
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        lua_rawgeti(L, absIdx, 4);
+    }
+    if (lua_isnumber(L, -1)) {
+        pt.tolerance = checkToleranceValue(L, static_cast<int>(lua_tointeger(L, -1)));
+    }
+    lua_pop(L, 1);
+
+    if (pt.tolerance < 0) {
+        lua_getfield(L, absIdx, "similarity");
+        if (lua_isnumber(L, -1)) {
+            pt.tolerance = similarityToTolerance(L, lua_tonumber(L, -1));
+        }
+        lua_pop(L, 1);
+    }
+
+    return pt;
+}
+
+std::vector<ColorPoint> readColorPointList(lua_State *L, int index, bool isOffset, bool allowEmpty,
+                                           const char *function) {
+    int absIdx = lua_absindex(L, index);
+    luaL_checktype(L, absIdx, LUA_TTABLE);
+    auto count = static_cast<int>(lua_rawlen(L, absIdx));
+    std::vector<ColorPoint> points;
+    points.reserve(static_cast<size_t>(count));
+    for (int i = 1; i <= count; i++) {
+        lua_rawgeti(L, absIdx, i);
+        points.push_back(readColorPoint(L, -1, isOffset));
+        lua_pop(L, 1);
+    }
+    if (!allowEmpty && points.empty()) {
+        luaL_error(L, "%s needs at least one color point", function);
+    }
+    return points;
+}
+
+struct ColorSearchOptions {
+    int tolerance = kDefaultColorTolerance;
+    bool hasRoi = false;
+    cv::Rect roi;
+    int step = 1;
+    int minDistance = 1;
+};
+
+ColorSearchOptions readColorOptions(lua_State *L, int index) {
+    ColorSearchOptions opts;
+    if (lua_isnoneornil(L, index)) return opts;
+    int absIdx = lua_absindex(L, index);
+    if (lua_type(L, absIdx) == LUA_TNUMBER) {
+        opts.tolerance = checkToleranceValue(L, static_cast<int>(lua_tointeger(L, absIdx)));
+        return opts;
+    }
+    luaL_checktype(L, absIdx, LUA_TTABLE);
+
+    bool hasExplicitTol = false;
+    lua_getfield(L, absIdx, "tolerance");
+    if (lua_isnumber(L, -1)) {
+        opts.tolerance = checkToleranceValue(L, static_cast<int>(lua_tointeger(L, -1)));
+        hasExplicitTol = true;
+    }
+    lua_pop(L, 1);
+
+    if (!hasExplicitTol) {
+        lua_getfield(L, absIdx, "similarity");
+        if (lua_isnumber(L, -1)) {
+            opts.tolerance = similarityToTolerance(L, lua_tonumber(L, -1));
+        }
+        lua_pop(L, 1);
+    }
+
+    lua_getfield(L, absIdx, "roi");
+    if (!lua_isnil(L, -1)) {
+        opts.hasRoi = readRect(L, lua_gettop(L), opts.roi);
+        if (!opts.hasRoi) luaL_error(L, "roi needs a positive width and height");
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, absIdx, "step");
+    if (lua_isnumber(L, -1)) {
+        int s = static_cast<int>(lua_tointeger(L, -1));
+        if (s < 1) luaL_error(L, "step must be at least 1");
+        opts.step = s;
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, absIdx, "min_distance");
+    if (lua_isnumber(L, -1)) {
+        int d = static_cast<int>(lua_tointeger(L, -1));
+        if (d < 1) luaL_error(L, "min_distance must be at least 1");
+        opts.minDistance = d;
+    }
+    lua_pop(L, 1);
+
+    return opts;
+}
+
+void pushColorHit(lua_State *L, const ColorHit &hit) {
+    lua_newtable(L);
+    lua_pushinteger(L, hit.x);
+    lua_setfield(L, -2, "x");
+    lua_pushinteger(L, hit.y);
+    lua_setfield(L, -2, "y");
+    lua_pushinteger(L, hit.x);
+    lua_setfield(L, -2, "cx");
+    lua_pushinteger(L, hit.y);
+    lua_setfield(L, -2, "cy");
+}
+
+int lua_vision_get_color(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    int x = static_cast<int>(luaL_checkinteger(L, 1));
+    int y = static_cast<int>(luaL_checkinteger(L, 2));
+    requireVision(L, runtime);
+
+    ColorPixel px = runtime->vision().getColor(x, y);
+    if (!px.valid) {
+        lua_pushnil(L);
+        return 1;
+    }
+    unsigned int packed = (static_cast<unsigned int>(px.r) << 16) |
+                          (static_cast<unsigned int>(px.g) << 8) |
+                          static_cast<unsigned int>(px.b);
+    char hex[8];
+    std::snprintf(hex, sizeof(hex), "#%06X", packed);
+
+    lua_newtable(L);
+    lua_pushinteger(L, px.r);
+    lua_setfield(L, -2, "r");
+    lua_pushinteger(L, px.g);
+    lua_setfield(L, -2, "g");
+    lua_pushinteger(L, px.b);
+    lua_setfield(L, -2, "b");
+    lua_pushinteger(L, static_cast<lua_Integer>(packed));
+    lua_setfield(L, -2, "color");
+    lua_pushstring(L, hex);
+    lua_setfield(L, -2, "hex");
+    return 1;
+}
+
+int lua_vision_match_colors(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    std::vector<ColorPoint> points = readColorPointList(L, 1, false, false, "vision.match_colors");
+    ColorSearchOptions opts = readColorOptions(L, 2);
+    requireVision(L, runtime);
+
+    bool matched = runtime->vision().matchColors(points, opts.tolerance);
+    lua_pushboolean(L, matched);
+    return 1;
+}
+
+int lua_vision_find_multi_color(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    ColorSpec firstColor = readColorSpec(L, 1);
+    std::vector<ColorPoint> offsets = lua_isnoneornil(L, 2)
+            ? std::vector<ColorPoint>{}
+            : readColorPointList(L, 2, true, true, "vision.find_multi_color");
+    ColorSearchOptions opts = readColorOptions(L, 3);
+    requireVision(L, runtime);
+
+    auto hits = runtime->vision().findMultiColor(
+            firstColor, offsets, opts.tolerance, opts.hasRoi, opts.roi, opts.step, 1, 1);
+    if (hits.empty()) {
+        lua_pushnil(L);
+    } else {
+        pushColorHit(L, hits[0]);
+    }
+    return 1;
+}
+
+int lua_vision_find_all_multi_color(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    ColorSpec firstColor = readColorSpec(L, 1);
+    std::vector<ColorPoint> offsets = lua_isnoneornil(L, 2)
+            ? std::vector<ColorPoint>{}
+            : readColorPointList(L, 2, true, true, "vision.find_all_multi_color");
+    ColorSearchOptions opts = readColorOptions(L, 3);
+    requireVision(L, runtime);
+
+    auto hits = runtime->vision().findMultiColor(
+            firstColor, offsets, opts.tolerance, opts.hasRoi, opts.roi,
+            opts.step, VisionMatcher::kMaxHits, opts.minDistance);
+    lua_createtable(L, static_cast<int>(hits.size()), 0);
+    for (size_t i = 0; i < hits.size(); i++) {
+        pushColorHit(L, hits[i]);
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
+int lua_vision_wait_colors(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    std::vector<ColorPoint> points = readColorPointList(L, 1, false, false, "vision.wait_colors");
+    ColorSearchOptions opts = readColorOptions(L, 2);
+    long timeoutMs = readTimeout(L, 3);
+    long stepMs = readStep(L, 4);
+    rejectInsideWaitUntil(L, runtime, "vision.wait_colors");
+    requireVision(L, runtime);
+
+    bool matched = pollFrames(L, runtime, timeoutMs, stepMs, [&] {
+        return runtime->vision().matchColors(points, opts.tolerance);
+    });
+    lua_pushboolean(L, matched);
+    return 1;
+}
+
+int lua_vision_wait_multi_color(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    ColorSpec firstColor = readColorSpec(L, 1);
+    std::vector<ColorPoint> offsets = lua_isnoneornil(L, 2)
+            ? std::vector<ColorPoint>{}
+            : readColorPointList(L, 2, true, true, "vision.wait_multi_color");
+    ColorSearchOptions opts = readColorOptions(L, 3);
+    long timeoutMs = readTimeout(L, 4);
+    long stepMs = readStep(L, 5);
+    rejectInsideWaitUntil(L, runtime, "vision.wait_multi_color");
+    requireVision(L, runtime);
+
+    ColorHit foundHit;
+    bool found = pollFrames(L, runtime, timeoutMs, stepMs, [&] {
+        auto hits = runtime->vision().findMultiColor(
+                firstColor, offsets, opts.tolerance, opts.hasRoi, opts.roi, opts.step, 1, 1);
+        if (hits.empty()) return false;
+        foundHit = hits[0];
+        return true;
+    });
+    if (found) {
+        pushColorHit(L, foundHit);
+    } else {
+        lua_pushnil(L);
+    }
+    return 1;
+}
+
 // --- input -----------------------------------------------------------------
 
 /** 呼叫 ScriptHost.swipe。points 是攤平的 [x1,y1,x2,y2,...]。 */
@@ -853,6 +1221,12 @@ const luaL_Reg kVision[] = {
         {"wait",     lua_vision_wait},
         {"wait_any", lua_vision_wait_any},
         {"wait_until", lua_vision_wait_until},
+        {"get_color", lua_vision_get_color},
+        {"match_colors", lua_vision_match_colors},
+        {"find_multi_color", lua_vision_find_multi_color},
+        {"find_all_multi_color", lua_vision_find_all_multi_color},
+        {"wait_colors", lua_vision_wait_colors},
+        {"wait_multi_color", lua_vision_wait_multi_color},
         {nullptr, nullptr},
 };
 
