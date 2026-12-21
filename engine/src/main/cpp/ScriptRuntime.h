@@ -49,6 +49,7 @@ struct HostMethods {
     jmethodID httpRequest = nullptr;    // (Ljava/lang/String;Ljava/lang/String;[BLjava/lang/String;I)[B
     jmethodID uciRequest = nullptr;     // (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B
     jmethodID kvRequest = nullptr;      // (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)[B
+    jmethodID deviceRequest = nullptr;  // (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B
 };
 
 /** 必須與 com.xaxaxax.moonclicker.engine.ReplStatus 的 code 一致。 */

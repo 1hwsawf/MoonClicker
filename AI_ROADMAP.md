@@ -14,7 +14,7 @@
 - [x] **M2-1 拟人化防检测触控引擎（Native C++）**：新增 `input.human_tap`（高斯分布落点偏移 + 按压时长抖动 + 按下微漂移）、`input.human_swipe`（三阶贝塞尔曲线 + S 型加减速 + 手部微抖）与 `input.bezier_points` 轨迹生成器。
 - [x] **M2-2 本地持久化 KV 存储扩展 (`data.*`)**：在保留 `data.set` 兼容性的前提下，新增 `data.get`、`data.remove`、`data.keys`、`data.clear` 支持跨脚本重启持久化读写。
 - [ ] **M2-3 无障碍节点链式查询与超时等待 (`node.*`)**：支持按 `text`/`desc`/`id`/`className` 查找、点击、读取边界与 `waitFor` 超时重试。
-- [ ] **M2-4 剪贴板与设备状态增强 (`device.*`)**：新增 `device.get_clipboard`、`device.set_clipboard`、`device.battery`、`device.screen_size`、`device.vibrate` 等实用系统 API。
+- [x] **M2-4 剪贴板与设备状态增强 (`device.*`)**：新增 `device.get_clipboard`、`device.set_clipboard`、`device.battery`、`device.screen_size`、`device.vibrate` 等实用系统 API。
 - [x] **M2-5 Lua 脚本异常精准堆栈定位**：捕获并结构化输出出错的 Lua 文件名、行号与前后 3 行源码上下文，方便真机排错。
 - [ ] **M2-6 多点找色快捷封装与色差工具**：支持常见 `0xRRGGBB` 十六进制与偏移字符串语法，降低脚本编写门槛。
 

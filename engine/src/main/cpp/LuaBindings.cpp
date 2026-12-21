@@ -1279,6 +1279,8 @@ int lua_device_notify(lua_State *L) {
     return 0;
 }
 
+static bool pushCjsonModule(lua_State *L);
+
 int lua_device_open_uri(lua_State *L) {
     ScriptRuntime *runtime = self(L);
     const char *uri = luaL_checkstring(L, 1);
@@ -1287,7 +1289,114 @@ int lua_device_open_uri(lua_State *L) {
     return 0;
 }
 
-static bool pushCjsonModule(lua_State *L);
+static bool invokeHostDevice(lua_State *L, ScriptRuntime *rt,
+                             const char *fnName,
+                             const char *action,
+                             const char *arg1,
+                             const char *arg2) {
+    JNIEnv *env = rt->env();
+    LocalRef<jstring> jAction(env, env->NewStringUTF(action));
+    LocalRef<jstring> jArg1(env, arg1 != nullptr ? env->NewStringUTF(arg1) : nullptr);
+    LocalRef<jstring> jArg2(env, arg2 != nullptr ? env->NewStringUTF(arg2) : nullptr);
+    LocalRef<jbyteArray> jResp(env, static_cast<jbyteArray>(
+            rt->hostObject(L, fnName, rt->host().deviceRequest,
+                           jAction.get(), jArg1.get(), jArg2.get())));
+    if (jResp.get() == nullptr) return false;
+    jsize len = env->GetArrayLength(jResp.get());
+    std::string jsonStr(static_cast<size_t>(len), '\0');
+    if (len > 0) {
+        env->GetByteArrayRegion(jResp.get(), 0, len, reinterpret_cast<jbyte *>(jsonStr.data()));
+    }
+    if (!pushCjsonModule(L)) return false;
+    lua_getfield(L, -1, "decode");
+    lua_pushlstring(L, jsonStr.data(), jsonStr.size());
+    if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
+        lua_pop(L, 2);
+        return false;
+    }
+    lua_remove(L, -2);
+    return lua_istable(L, -1);
+}
+
+int lua_device_get_clipboard(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    if (invokeHostDevice(L, runtime, "device.get_clipboard", "get_clipboard", nullptr, nullptr)) {
+        lua_getfield(L, -1, "text");
+        if (lua_isstring(L, -1)) {
+            lua_remove(L, -2);
+            return 1;
+        }
+        lua_pop(L, 2);
+    }
+    lua_pushliteral(L, "");
+    return 1;
+}
+
+int lua_device_set_clipboard(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    const char *text = luaL_checkstring(L, 1);
+    bool ok = false;
+    if (invokeHostDevice(L, runtime, "device.set_clipboard", "set_clipboard", text, nullptr)) {
+        lua_getfield(L, -1, "ok");
+        ok = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 2);
+    }
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+int lua_device_battery(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    if (invokeHostDevice(L, runtime, "device.battery", "battery", nullptr, nullptr)) {
+        lua_pushnil(L);
+        lua_setfield(L, -2, "ok");
+        return 1;
+    }
+    lua_newtable(L);
+    return 1;
+}
+
+int lua_device_screen_size(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    if (invokeHostDevice(L, runtime, "device.screen_size", "screen_size", nullptr, nullptr)) {
+        lua_pushnil(L);
+        lua_setfield(L, -2, "ok");
+        return 1;
+    }
+    lua_newtable(L);
+    return 1;
+}
+
+int lua_device_vibrate(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    lua_Integer ms = luaL_optinteger(L, 1, 100);
+    std::string msStr = std::to_string(ms);
+    std::string ampStr;
+    const char *ampPtr = nullptr;
+    if (!lua_isnoneornil(L, 2)) {
+        ampStr = std::to_string(luaL_checkinteger(L, 2));
+        ampPtr = ampStr.c_str();
+    }
+    bool ok = false;
+    if (invokeHostDevice(L, runtime, "device.vibrate", "vibrate", msStr.c_str(), ampPtr)) {
+        lua_getfield(L, -1, "ok");
+        ok = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 2);
+    }
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+int lua_device_info(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    if (invokeHostDevice(L, runtime, "device.info", "info", nullptr, nullptr)) {
+        lua_pushnil(L);
+        lua_setfield(L, -2, "ok");
+        return 1;
+    }
+    lua_newtable(L);
+    return 1;
+}
 
 static bool encodeLuaValueToJson(lua_State *L, int idx, std::string &out) {
     int absIdx = lua_absindex(L, idx);
@@ -1566,9 +1675,15 @@ const luaL_Reg kApp[] = {
 };
 
 const luaL_Reg kDevice[] = {
-        {"notify",   lua_device_notify},
-        {"open_uri", lua_device_open_uri},
-        {nullptr, nullptr},
+        {"notify",        lua_device_notify},
+        {"open_uri",      lua_device_open_uri},
+        {"get_clipboard", lua_device_get_clipboard},
+        {"set_clipboard", lua_device_set_clipboard},
+        {"battery",       lua_device_battery},
+        {"screen_size",   lua_device_screen_size},
+        {"vibrate",       lua_device_vibrate},
+        {"info",          lua_device_info},
+        {nullptr,         nullptr},
 };
 
 const luaL_Reg kData[] = {

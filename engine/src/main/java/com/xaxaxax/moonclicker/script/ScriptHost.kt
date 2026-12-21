@@ -1,5 +1,6 @@
 package com.xaxaxax.moonclicker.script
 
+import android.content.Context
 import android.view.Surface
 import androidx.annotation.Keep
 import com.xaxaxax.moonclicker.DisplaySink
@@ -36,9 +37,11 @@ internal class ScriptHost(
     nativeLibDir: String = "",
     externalFilesDir: File? = null,
     scriptDir: File? = null,
+    appContext: Context? = null,
 ) : AutoCloseable {
     private val uciManager = UciEngineManager(nativeLibDir = nativeLibDir, externalFilesDir = externalFilesDir)
     private val kvStore = ScriptKvStore(scriptDir = scriptDir, globalBaseDir = externalFilesDir)
+    private val deviceBridge = DeviceBridge(context = appContext)
     /** 記住每個 pointer 最後的位置，這樣 [pointerUp] 才知道要在哪裡放開。 */
     private val lastPoint = HashMap<Int, Pair<Int, Int>>()
 
@@ -250,6 +253,11 @@ internal class ScriptHost(
             valueJson = valueJson,
             onDefaultRemoved = { removedKey -> onData(removedKey, null) },
         )
+
+    /** 供 Lua `device.*` 扩展 API 读取剪贴板、电量、屏幕尺寸、震动与设备信息。 */
+    @Keep
+    fun deviceRequest(action: String, arg1: String?, arg2: String?): ByteArray =
+        deviceBridge.dispatch(action, arg1, arg2)
 
     override fun close() {
         runCatching { uciManager.close() }.onFailure { Timber.e(it, "uciManager.close failed") }

@@ -217,3 +217,23 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:engine:testDebugUnitTest` 全部通过；`:app:assembleDebug`（含 arm64-v8a NDK 编译）0 错误通过。
 - **下一轮接力计划**：推进 `M2-4 剪贴板与设备状态增强 (device.*)`。
+
+### [2026-12-22 07:52] M2-4 剪贴板与设备状态增强 (`device.*`) · v1.1.20 (VERSION_CODE=22)
+- **所属里程碑**：M2 实战级 Lua 自动化生态
+- **核心新增/重构内容**：
+  - 新增 `DeviceBridge` 设备能力桥接类：剪贴板读写自动切回主线程 `Handler` 同步执行防后台 Looper 崩溃；支持电池电量/充电态/温度/电压读取、物理屏幕真实宽高/密度/DPI 查询、Android O+/S+ 自定义时长与振幅震动以及设备型号/SDK/ABI 信息查询。
+  - 在 C++ JNI (`ScriptRuntime`) 与 `LuaBindings` 扩展 `device.*` 模块，在 100% 兼容原有 `device.notify` 与 `device.open_uri` 的前提下新增 `device.get_clipboard`、`device.set_clipboard`、`device.battery`、`device.screen_size`、`device.vibrate`、`device.info`。
+  - 补充 `VIBRATE` 权限声明及 `DeviceBridgeTest` 单元测试。
+- **修改文件清单**：
+  - `engine/src/main/java/com/xaxaxax/moonclicker/script/DeviceBridge.kt`（新增）
+  - `engine/src/test/java/com/xaxaxax/moonclicker/script/DeviceBridgeTest.kt`（新增）
+  - `engine/src/main/java/com/xaxaxax/moonclicker/script/ScriptHost.kt`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/engine/ScriptEngine.kt`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/engine/ReplSession.kt`
+  - `engine/src/main/cpp/ScriptRuntime.h`
+  - `engine/src/main/cpp/ScriptRuntime.cpp`
+  - `engine/src/main/cpp/LuaBindings.cpp`
+  - `app/src/main/AndroidManifest.xml`
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:engine:testDebugUnitTest` 全部通过；`:app:assembleDebug`（含 arm64-v8a NDK 编译）0 错误通过。
+- **下一轮接力计划**：推进 `M2-6 多点找色快捷封装与色差工具` 或 `M1-1 多点找色与区域找图 SIMD/ROI 步长加速`。

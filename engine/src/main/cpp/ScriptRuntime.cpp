@@ -39,6 +39,7 @@ ScriptRuntime::ScriptRuntime(JNIEnv *env, jobject host) {
     hostMethods.httpRequest = env->GetMethodID(hostClass, "httpRequest", "(Ljava/lang/String;Ljava/lang/String;[BLjava/lang/String;I)[B");
     hostMethods.uciRequest = env->GetMethodID(hostClass, "uciRequest", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B");
     hostMethods.kvRequest = env->GetMethodID(hostClass, "kvRequest", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)[B");
+    hostMethods.deviceRequest = env->GetMethodID(hostClass, "deviceRequest", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B");
 
     // 在呼叫端（有 app class loader 的 Java 執行緒）解析；Lua 執行緒是 attach 進來的，FindClass 找不到 app 的類別。
     jclass appTaskClass = env->FindClass("com/xaxaxax/moonclicker/MoonClickerAppTask");
