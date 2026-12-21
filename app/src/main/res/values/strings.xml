@@ -1,0 +1,359 @@
+<resources>
+    <string name="app_name">MoonClicker</string>
+
+    <!-- Navigation -->
+    <string name="nav_displays">Displays</string>
+    <string name="nav_scripts">Scripts</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Common Actions / Labels -->
+    <string name="common_cancel">Cancel</string>
+    <string name="common_create">Create</string>
+    <string name="common_delete">Delete</string>
+    <string name="common_confirm">Confirm</string>
+    <string name="common_status">Status</string>
+    <string name="common_select">Select</string>
+    <string name="common_back">Back</string>
+    <string name="common_stop">Stop</string>
+    <string name="common_play_pause">Play/Pause</string>
+    <string name="common_refresh">Refresh</string>
+    <string name="common_search">Search</string>
+    <string name="common_pinned">Pinned</string>
+
+    <!-- Displays Screen -->
+    <string name="displays_title">Displays</string>
+    <string name="displays_create">Create Display</string>
+    <string name="displays_empty">No displays created</string>
+    <string name="displays_shizuku_required">Shizuku permission required for creating display</string>
+    <string name="displays_card_physical">Physical #%1$d</string>
+    <string name="displays_card_virtual">Display #%1$d</string>
+    <string name="displays_card_mirror_not_active">Mirror not active</string>
+    <string name="displays_card_tag_physical_mirroring">Physical Screen (Mirroring)</string>
+    <string name="displays_card_tag_physical">Physical Screen</string>
+    <string name="displays_card_external">External #%1$d</string>
+    <string name="displays_card_tag_external">External Virtual Display</string>
+    <string name="displays_card_tag_external_mirroring">External Virtual Display (Mirroring)</string>
+    <string name="displays_card_tag_service">Virtual Display</string>
+    <string name="displays_action_start_mirror">Start Mirror</string>
+    <string name="displays_action_stop_mirror">Stop Mirror</string>
+    <string name="displays_action_enter">Enter</string>
+    <string name="displays_action_close">Close</string>
+
+    <!-- Create Display Dialog -->
+    <string name="displays_create_dialog_title">Create Display</string>
+    <string name="displays_create_width">Width (px)</string>
+    <string name="displays_create_height">Height (px)</string>
+    <string name="displays_create_density">Density (dpi)</string>
+    <string name="displays_create_range_hint">%1$d–%2$d px, %3$d–%4$d dpi</string>
+    <string name="displays_preset_local">Local</string>
+    <string name="displays_preset_small">Small</string>
+    <string name="displays_preset_medium">Medium</string>
+    <string name="displays_preset_tablet">Tablet</string>
+
+    <!-- Fullscreen -->
+    <string name="fullscreen_exit">Exit</string>
+    <string name="fullscreen_menu_start_app">Start App</string>
+    <string name="fullscreen_menu_close_display">Close Display</string>
+    <string name="fullscreen_menu_power_off">Power Off Display</string>
+    <string name="fullscreen_menu_home">Home</string>
+    <string name="fullscreen_select_app_title">Select App to Start</string>
+    <string name="fullscreen_launch_failed">Couldn\'t start the app.</string>
+    <string name="fullscreen_launch_unsupported">This device doesn\'t support running apps on virtual displays.</string>
+    <string name="fullscreen_key_failed">Couldn\'t send the key.</string>
+
+    <!-- Script status notification -->
+    <string name="script_status_channel_label">Script Run Status</string>
+    <string name="script_status_channel_description">Shows the currently executing script</string>
+    <string name="script_status_title">Running: %1$s</string>
+    <string name="script_status_action_stop">Stop</string>
+    <string name="script_status_summary_title">Running scripts</string>
+    <string name="script_target_physical">Physical Screen</string>
+    <string name="script_target_virtual">Virtual Display %1$d</string>
+    <string name="script_message_channel_label">Script Messages</string>
+    <string name="script_message_channel_description">Messages sent from scripts via device.notify</string>
+    <string name="script_running_badge">Running</string>
+
+    <!-- Scripts page -->
+    <string name="scripts_title">Scripts</string>
+    <string name="scripts_empty_title">No scripts yet</string>
+    <string name="scripts_empty_body">A script is a folder containing main.lua. Place the folder into the path below, or import a .zip using the button at the bottom right:</string>
+    <string name="scripts_copy_path">Copy Path</string>
+    <string name="scripts_path_copied">Path copied</string>
+    <string name="scripts_import">Import Script (.zip)</string>
+    <string name="scripts_refresh">Refresh</string>
+    <string name="scripts_target_summary_virtual">%1$d × %2$d · Virtual Display</string>
+    <string name="scripts_status_idle">Not started</string>
+    <string name="scripts_status_starting">Starting · %1$s</string>
+    <string name="scripts_status_running">Running · %1$s</string>
+    <string name="scripts_status_finished">Finished · %1$s</string>
+    <string name="scripts_status_finished_short">Finished</string>
+    <string name="scripts_status_stopped">Stopped · %1$s</string>
+    <string name="scripts_status_stopped_short">Stopped</string>
+    <string name="scripts_status_error">Error: %1$s</string>
+    <string name="scripts_delete_confirm_title">Delete Script</string>
+    <string name="scripts_delete_confirm_message">Delete \"%1$s\"? The script folder will also be deleted.</string>
+    <string name="scripts_imported_success">Imported %1$s</string>
+    <string name="scripts_imported_failed">Import failed: %1$s</string>
+    <string name="scripts_exported_success">Exported %1$s</string>
+    <string name="scripts_exported_failed">Export failed: %1$s</string>
+    <string name="scripts_running_cannot_operate">Script is running, please stop it first</string>
+    <string name="scripts_cannot_read_file">Cannot read selected file</string>
+    <string name="scripts_cannot_write_target">Cannot write to selected location</string>
+    <string name="scripts_missing_unique_id_badge">Missing ID</string>
+    <string name="scripts_import_conflict_title">Duplicate Script ID</string>
+    <string name="scripts_import_conflict_message">Another script (\"%1$s\") already uses this uniqueId. Overwrite it with the imported content?</string>
+    <string name="scripts_import_conflict_overwrite">Overwrite</string>
+    <string name="scripts_import_conflict_cancel">Cancel</string>
+    <string name="scripts_add">Add Script</string>
+    <string name="scripts_add_example">Add Example Script</string>
+    <string name="scripts_examples_title">Example Scripts</string>
+    <string name="scripts_examples_added">Added</string>
+    <string name="scripts_examples_empty">No bundled examples</string>
+    <string name="scripts_example_conflict_title">Example Already Added</string>
+    <string name="scripts_example_conflict_message">\"%1$s\" is already on this device. Replace it with the version bundled in the app? Your changes to it will be lost.</string>
+    <string name="scripts_example_conflict_overwrite">Replace</string>
+
+    <!-- Script detail -->
+    <string name="script_detail_run">Run</string>
+    <string name="script_detail_run_on">Run On…</string>
+    <string name="script_detail_stop">Stop</string>
+    <string name="script_detail_export">Export</string>
+    <string name="script_detail_delete">Delete</string>
+    <string name="script_detail_source">main.lua</string>
+    <string name="script_detail_templates">Template Images</string>
+    <string name="script_detail_shared_data">Published Script Data</string>
+    <string name="script_detail_no_templates">This script has no template images</string>
+    <string name="script_detail_missing_source">Unable to read main.lua</string>
+    <string name="script_detail_no_editor">No built-in editor: Please edit this folder from a file manager or computer.</string>
+
+    <!-- Target picker -->
+    <string name="target_picker_title">Where to run?</string>
+    <string name="target_picker_new">＋ Create New Display</string>
+    <string name="target_picker_physical">Physical Screen</string>
+    <string name="target_picker_physical_note">Mirroring must be started in the script (screen.start_mirror) for vision and input</string>
+    <string name="target_picker_virtual">Virtual Display %1$d</string>
+    <string name="target_picker_virtual_note">%1$d × %2$d</string>
+
+    <!-- Settings -->
+    <string name="settings_general">General</string>
+    <string name="settings_auto_fullscreen">Auto-open fullscreen when running on virtual display</string>
+    <string name="settings_experimental">Experimental</string>
+    <string name="settings_virtual_device">Create virtual displays through VirtualDevice</string>
+    <string name="settings_virtual_device_note">New virtual displays don\'t sleep with the main screen and stay usable while the phone is locked. Turning this on adds a companion device association for the shell; turning it off removes it and closes the virtual displays created this way.</string>
+    <string name="settings_virtual_device_enable_failed">Could not create the companion device association.</string>
+    <string name="settings_virtual_device_disable_failed">Could not remove the companion device association.</string>
+    <string name="settings_auto_fullscreen_note">When disabled, the script still runs in the background without popping up the mirror screen.</string>
+    <string name="settings_default_start_page">Default start page</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_language_system_default">System default</string>
+    <string name="settings_language_english">English</string>
+    <string name="settings_language_chinese_cn">简体中文</string>
+    <string name="settings_language_chinese_tw">繁體中文</string>
+    <string name="settings_language_restart_required">Saved. Restart the app to apply the new language.</string>
+    <string name="settings_ocr">Text recognition (OCR)</string>
+    <string name="settings_ocr_desc">Lets scripts read and wait for on-screen text. The OCR component is downloaded separately (about 39 MB).</string>
+    <string name="settings_ocr_unsupported">Not available on this device (%1$s)</string>
+    <string name="settings_ocr_not_installed">Not installed</string>
+    <string name="settings_ocr_download">Download</string>
+    <string name="settings_ocr_downloading">Downloading… %1$s</string>
+    <string name="settings_ocr_downloading_of">Downloading… %1$s / %2$s</string>
+    <string name="settings_ocr_verifying">Verifying…</string>
+    <string name="settings_ocr_installed">Installed (version %1$d)</string>
+    <string name="settings_ocr_failed">Download failed: %1$s</string>
+    <string name="settings_ocr_retry">Retry</string>
+    <string name="settings_ocr_uninstall">Remove</string>
+    <string name="settings_ocr_uninstall_title">Remove the OCR component?</string>
+    <string name="settings_ocr_uninstall_desc">Scripts that read text will stop working until it is downloaded again.</string>
+    <string name="settings_ocr_threads">Threads</string>
+    <string name="settings_ocr_threads_auto">Automatic</string>
+    <string name="settings_ocr_threads_auto_value">Automatic (%1$d)</string>
+    <string name="settings_ocr_recalibrate">Test speed again</string>
+    <string name="settings_ocr_calibrating">Measuring 1, 2 and 4 threads…</string>
+    <string name="settings_ocr_calibration_result">Threads %1$d: %2$d ms</string>
+    <string name="settings_ocr_calibration_failed">Speed test failed: %1$s</string>
+    <string name="settings_ocr_calibration_script_running">Stop the running script to test speed.</string>
+    <string name="settings_about">About</string>
+
+    <!-- About page -->
+    <string name="about_title">About</string>
+    <string name="about_version">Version %1$s (%2$d)</string>
+    <string name="about_source_code">Source code</string>
+    <string name="about_report_issue">Report an issue</string>
+    <string name="about_license">License</string>
+    <string name="about_license_value">MIT License</string>
+    <string name="about_developer_options">Developer options</string>
+    <string name="about_developer_taps_remaining">%1$d more taps to enable developer options</string>
+    <string name="about_developer_unlocked">You are now a developer!</string>
+    <string name="about_developer_already_unlocked">No need, you are already a developer.</string>
+
+    <!-- Updates -->
+    <string name="settings_auto_check_updates">Check for updates automatically</string>
+    <string name="settings_auto_check_updates_note">At most once a day when the app comes to the foreground.</string>
+    <string name="settings_include_prereleases">Include pre-releases</string>
+    <string name="settings_include_prereleases_note">Also offer versions marked as pre-release on GitHub.</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_never_checked">Not checked yet</string>
+    <string name="update_checking">Checking…</string>
+    <string name="update_subtitle">%1$s · %2$s</string>
+    <string name="update_up_to_date">Up to date</string>
+    <string name="update_up_to_date_toast">You are on the latest version</string>
+    <string name="update_available">Version %1$s available</string>
+    <string name="update_available_prerelease">Pre-release %1$s available</string>
+    <string name="update_today">today %1$s</string>
+    <string name="update_checked_auto">checked automatically %1$s</string>
+    <string name="update_checked_manual">last checked %1$s</string>
+    <string name="update_failed">Check failed: %1$s</string>
+    <string name="update_downloading">Downloading…</string>
+    <string name="update_downloading_percent">Downloading %1$d%%</string>
+    <string name="update_verifying">Verifying…</string>
+    <string name="update_ready">%1$s downloaded. Tap to install.</string>
+    <string name="update_download_failed_short">Download failed. Tap for details.</string>
+    <string name="update_corrupted_short">Downloaded file is corrupted. Tap for details.</string>
+    <string name="update_dialog_title">MoonClicker %1$s</string>
+    <string name="update_dialog_title_prerelease">MoonClicker %1$s (pre-release)</string>
+    <string name="update_release_notes">Release notes</string>
+    <string name="update_download_and_install">Download and install (%1$s)</string>
+    <string name="update_progress">%1$s / %2$s</string>
+    <string name="update_continue_in_background">Continue in background</string>
+    <string name="update_cancel_download">Cancel download</string>
+    <string name="update_install">Install</string>
+    <string name="update_skip">Skip this version</string>
+    <string name="update_download_failed">Download failed.</string>
+    <string name="update_corrupted">The downloaded file is corrupted. Please download again.</string>
+    <string name="update_manual_download">Download manually from GitHub</string>
+    <string name="update_settings_title">Update settings</string>
+    <string name="update_settings_done">Done</string>
+    <string name="update_download_title">MoonClicker %1$s</string>
+    <string name="update_channel_label">Updates</string>
+    <string name="update_ready_notification_title">MoonClicker %1$s downloaded</string>
+    <string name="update_ready_notification_text">Tap to install</string>
+    <string name="update_install_permission_title">Allow installing updates</string>
+    <string name="update_install_permission_desc">Android asks you to allow each app separately to install unknown apps before MoonClicker can open the downloaded update. System settings will open next: turn on “Allow from this source”, then come back and installation continues.</string>
+    <string name="update_storage_permission_denied">Storage permission is needed to download into the Download folder.</string>
+
+    <!-- Developer options page -->
+    <string name="developer_options_title">Developer options</string>
+    <string name="developer_options_displays">Displays</string>
+    <string name="developer_options_show_external_displays">Show external virtual displays</string>
+    <string name="developer_options_show_external_displays_note">List virtual displays created by other apps (e.g. Android Studio) and allow mirroring them</string>
+    <string name="developer_options_disable">Disable developer options</string>
+
+    <!-- Shizuku Connection Status -->
+    <string name="shizuku_status_not_installed">Shizuku Not Installed</string>
+    <string name="shizuku_status_not_running">Shizuku Not Running</string>
+    <string name="shizuku_status_need_permission">Shizuku Not Authorized</string>
+    <string name="shizuku_status_disconnected">Service Disconnected</string>
+    <string name="shizuku_status_connecting">Connecting…</string>
+    <string name="shizuku_status_connected">Service Connected</string>
+
+    <!-- UserService Settings -->
+    <string name="settings_user_service_restart">Restart</string>
+    <string name="settings_shizuku">Shizuku</string>
+    <string name="developer_options_user_service">UserService</string>
+    <string name="developer_options_user_service_note">MoonClicker starts and stops the service on its own. Restarting it here loads a rebuilt service.</string>
+    <string name="settings_user_service_script_running">Script is running. Stop the script before stopping the service.</string>
+    <string name="settings_user_service_restart_message">Restarting the service will release all virtual displays; all active displays will be closed.</string>
+    <string name="settings_user_service_restart_title">Restart UserService?</string>
+    <string name="settings_user_service_confirm">Confirm</string>
+    <string name="settings_user_service_cancel">Cancel</string>
+
+    <!-- Workbench Settings -->
+    <string name="settings_workbench">Script Workbench</string>
+    <string name="settings_workbench_note">Starts the embedded on-device server for Script Workbench connections from computer.</string>
+    <string name="settings_workbench_pending">Starting server…</string>
+    <string name="settings_workbench_address">Server address: %1$s</string>
+    <string name="workbench_notification_channel_label">Script Workbench</string>
+    <string name="workbench_notification_channel_description">Persistent notification when Script Workbench server is active.</string>
+    <string name="workbench_notification_title">Script Workbench is listening</string>
+    <string name="workbench_notification_action_stop">Turn off</string>
+
+    <!-- Workbench Pairing / Security -->
+    <string name="settings_pairing_title">Device Pairing (PIN Pairing)</string>
+    <string name="settings_pairing_desc_active">Pairing mode active (PIN valid for 5 minutes)</string>
+    <string name="settings_pairing_desc_inactive">Disabled by default, click to open 5-minute pairing window</string>
+    <string name="settings_pairing_action_stop">Stop Pairing</string>
+    <string name="settings_pairing_action_start">Start Pairing Mode</string>
+    <string name="settings_pairing_pin_prompt">Please enter this PIN in the VS Code connection prompt</string>
+    <string name="settings_pairing_brute_force_title">Brute-force Protection</string>
+    <string name="settings_pairing_brute_force_desc">Lock for 60 seconds and auto-disable pairing after 3 consecutive wrong PINs</string>
+    <string name="settings_pairing_tokens_count">Paired device credentials (%1$d)</string>
+    <string name="settings_pairing_revoke_tokens">Revoke All</string>
+
+    <!-- Permissions Management -->
+    <string name="settings_permissions_title">Permissions &amp; System Features</string>
+    <string name="permission_granted">Granted</string>
+    <string name="permission_not_granted">Not Granted</string>
+    <string name="permission_action_grant">Grant</string>
+    <string name="permission_action_settings">Settings</string>
+    <string name="permission_action_open_shizuku">Open Shizuku</string>
+    <string name="permission_action_proceed">Proceed</string>
+    <string name="permission_action_cancel">Not Now</string>
+    <string name="permission_action_via_shizuku">Grant via Shizuku</string>
+
+    <string name="permission_shizuku_title">Shizuku Service &amp; Permission</string>
+    <string name="permission_shizuku_desc">Used to access system privileged APIs to create virtual displays and inject touch events.</string>
+    <string name="permission_shizuku_rationale_desc">MoonClicker requires access to Android system privileged APIs via Shizuku to create isolated virtual displays and accurately simulate touch actions. This enables automation scripts to run smoothly without occupying your physical screen.</string>
+    <string name="permission_shizuku_uid_warning">Shizuku is running as root. Running it as adb shell is recommended instead.</string>
+    <string name="shizuku_setup_title">Set Up Shizuku</string>
+    <string name="shizuku_setup_step_install">Install Shizuku</string>
+    <string name="shizuku_setup_step_install_desc">Shizuku needs to be installed first.</string>
+    <string name="shizuku_setup_step_start">Start Shizuku</string>
+    <string name="shizuku_setup_step_start_desc">Shizuku is installed but not running. Open Shizuku and follow its instructions to start the service.</string>
+    <string name="shizuku_setup_step_grant">Authorize MoonClicker</string>
+    <string name="shizuku_setup_step_grant_desc">Shizuku is running. Authorize MoonClicker to use it.</string>
+    <string name="shizuku_setup_action_install">Install</string>
+    <string name="shizuku_setup_action_done">Done</string>
+    <string name="shizuku_grant_permission_failed">Failed to grant permission via Shizuku, please use system settings instead.</string>
+
+    <string name="permission_notification_title">Notification Permission</string>
+    <string name="permission_notification_desc">Show real-time execution status and controls when running scripts in background or running Workbench.</string>
+    <string name="permission_notification_rationale_title">Notification Permission Rationale</string>
+    <string name="permission_notification_rationale_desc">MoonClicker requires notification permission to display real-time execution status, logs, and a quick-stop action in the notification shade when scripts run in the background or when Script Workbench is active.</string>
+
+
+    <string name="permission_local_network_title">Local Network Permission</string>
+    <string name="permission_local_network_desc">Allow inbound connections from the local network so VS Code can reach Workbench.</string>
+    <string name="permission_local_network_rationale_title">Local Network Permission Rationale</string>
+    <string name="permission_local_network_rationale_desc">Starting from Android 17, accepting inbound TCP connections from the local network requires this runtime permission. MoonClicker needs it so the VS Code extension can connect to Script Workbench over Wi-Fi. Denying it does not disable Workbench — local diagnostics still work, only external connections are blocked.</string>
+
+    <string name="permission_secondary_displays_title">Secondary Display Support</string>
+    <string name="permission_secondary_displays_desc">Whether the system supports launching and running activities on secondary/virtual displays.</string>
+    <string name="permission_secondary_displays_enabled">Supported</string>
+    <string name="permission_secondary_displays_disabled">Unsupported or disabled by system</string>
+    <string name="settings_workbench_need_network_permission">Please configure local network permissions to use this feature.</string>
+    <string name="accessibility_service_desc">MoonClicker Accessibility Service for local screen gestures, UI tree inspection, and screenshots without Root or Shizuku.</string>
+    <string name="settings_work_mode_section">Execution Mode</string>
+    <string name="settings_work_mode_title">Privilege Backend</string>
+    <string name="settings_work_mode_shizuku">Shizuku (Virtual Display &amp; Local)</string>
+    <string name="settings_work_mode_root">Root (su Local Control)</string>
+    <string name="settings_work_mode_accessibility">Accessibility (No Root Local Control)</string>
+    <string name="settings_work_mode_action_root">Request Root</string>
+    <string name="settings_work_mode_action_a11y">Open Accessibility Settings</string>
+    <string name="settings_overlay_afk_section">Floating Control &amp; Screen-Off AFK</string>
+    <string name="settings_floating_control_title">Show floating control when running</string>
+    <string name="settings_floating_control_desc">Draggable overlay with play/pause, stop, screenshot (MCP-accessible), and screen-off AFK.</string>
+    <string name="settings_floating_show_now">Show Floating Control Now</string>
+    <string name="settings_floating_hide_now">Hide Floating Control</string>
+    <string name="settings_overlay_permission_needed">Overlay permission required</string>
+    <string name="settings_afk_title">Screen-Off AFK Mode</string>
+    <string name="settings_afk_desc">Keep CPU awake with a pure-black OLED overlay (double-tap screen to exit).</string>
+    <string name="settings_afk_root_backlight_title">Root Hardware Backlight Off</string>
+    <string name="settings_afk_root_backlight_desc">Also set display backlight brightness to 0 in Root mode during AFK.</string>
+    <string name="scripts_import_url">Import from URL</string>
+    <string name="scripts_subscriptions">Script Subscriptions</string>
+    <string name="scripts_import_url_hint">GitHub repo/folder URL or direct .lua / .zip URL</string>
+    <string name="scripts_save_as_subscription">Also save as subscription</string>
+    <string name="scripts_subscription_name_hint">Subscription name (optional)</string>
+    <string name="scripts_subscription_update_all">Update All</string>
+    <string name="scripts_subscription_add">Add Subscription</string>
+    <string name="scripts_subscription_empty">No subscriptions yet. Add a GitHub repo or script URL to update scripts with one tap.</string>
+    <string name="settings_emulator_section">Emulator Local Adaptation</string>
+    <string name="settings_emulator_adapt_title">Emulator local-screen mode</string>
+    <string name="settings_emulator_adapt_desc">Force all scripts to run directly on the local physical display (display 0) without creating virtual displays, and clamp out-of-bounds color sampling safely.</string>
+    <string name="settings_emulator_current_screen">Current screen: %1$s</string>
+    <string name="settings_emulator_res_hint">One-tap portrait resolution presets via Root (wm size / wm density) for WSA &amp; emulators:</string>
+    <string name="settings_emulator_reset_res">Reset Default</string>
+    <string name="settings_emulator_res_applied">Applied %1$d×%2$d (%3$d dpi)</string>
+    <string name="settings_emulator_res_reset_ok">Screen resolution restored to default</string>
+    <string name="settings_emulator_res_failed">Failed to change resolution: %1$s</string>
+</resources>

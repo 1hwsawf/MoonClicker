@@ -1,0 +1,719 @@
+package com.xaxaxax.moonclicker.ui.scripts
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import com.xaxaxax.moonclicker.R
+import com.xaxaxax.moonclicker.engine.state.EngineRunState
+import com.xaxaxax.moonclicker.script.Script
+import com.xaxaxax.moonclicker.script.ScriptSessionState
+import com.xaxaxax.moonclicker.script.ScriptSubscription
+import com.xaxaxax.moonclicker.ui.component.ShizukuSetupDialog
+import com.xaxaxax.moonclicker.ui.component.ShizukuStatusBar
+import com.xaxaxax.moonclicker.ui.theme.MoonClickerTheme
+import java.io.File
+
+@Composable
+fun ScriptsScreen(
+    onNavigateToDetail: (String) -> Unit,
+    viewModel: ScriptsViewModel = hiltViewModel(),
+) {
+    val uiState by viewModel.uiState.collectAsState()
+    val message by viewModel.message.collectAsState()
+    val addedScriptId by viewModel.addedScriptId.collectAsState()
+    val context = LocalContext.current
+
+    // 使用者可能剛從檔案管理員丟了資料夾進來，回到這頁時重掃一次才看得到。
+    LaunchedEffect(Unit) { viewModel.refresh() }
+
+    LaunchedEffect(message) {
+        val text = message ?: return@LaunchedEffect
+        Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+        viewModel.consumeMessage()
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> uri?.let(viewModel::import) }
+
+    var showShizukuSetup by rememberSaveable { mutableStateOf(false) }
+
+    if (showShizukuSetup) {
+        ShizukuSetupDialog(onDismiss = { showShizukuSetup = false })
+    }
+
+    ScriptsScreenContent(
+        uiState = uiState,
+        onShizukuAction = { showShizukuSetup = true },
+        onRefresh = viewModel::refresh,
+        onImport = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+        onPlay = { viewModel.run(it) },
+        onStop = viewModel::stop,
+        onOpen = { onNavigateToDetail(it.id) },
+        onResolveImportConflict = viewModel::resolveImportConflict,
+        onShowExamples = viewModel::showExamples,
+        onDismissExamples = viewModel::dismissExamples,
+        onAddExample = { viewModel.addExample(it.example) },
+        addedScriptId = addedScriptId,
+        onAddedScriptShown = viewModel::consumeAddedScript,
+        onImportFromUrl = viewModel::importFromUrl,
+        onSyncSubscription = viewModel::syncSubscription,
+        onSyncAllSubscriptions = viewModel::syncAllSubscriptions,
+        onRemoveSubscription = viewModel::removeSubscription,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ScriptsScreenContent(
+    uiState: ScriptsUiState = ScriptsUiState(),
+    onShizukuAction: () -> Unit = {},
+    onRefresh: () -> Unit = {},
+    onImport: () -> Unit = {},
+    onPlay: (Script) -> Unit = {},
+    onStop: (Script) -> Unit = {},
+    onOpen: (Script) -> Unit = {},
+    onResolveImportConflict: (overwrite: Boolean) -> Unit = {},
+    onShowExamples: () -> Unit = {},
+    onDismissExamples: () -> Unit = {},
+    onAddExample: (ExampleItem) -> Unit = {},
+    addedScriptId: String? = null,
+    onAddedScriptShown: () -> Unit = {},
+    onImportFromUrl: (url: String, saveAsSubscription: Boolean, name: String) -> Unit = { _, _, _ -> },
+    onSyncSubscription: (String) -> Unit = {},
+    onSyncAllSubscriptions: () -> Unit = {},
+    onRemoveSubscription: (String) -> Unit = {},
+) {
+    uiState.importConflict?.let { conflict ->
+        ImportConflictDialog(
+            existingName = conflict.existingDir.name,
+            isExample = uiState.importConflictIsExample,
+            onOverwrite = { onResolveImportConflict(true) },
+            onCancel = { onResolveImportConflict(false) },
+        )
+    }
+    uiState.examples?.let { examples ->
+        ExamplesDialog(examples = examples, onAdd = onAddExample, onDismiss = onDismissExamples)
+    }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(addedScriptId, uiState.scripts) {
+        val id = addedScriptId ?: return@LaunchedEffect
+        val index = uiState.scripts.indexOfFirst { it.id == id }
+        if (index < 0) return@LaunchedEffect
+        listState.animateScrollToItem(index)
+        onAddedScriptShown()
+    }
+    var addMenuOpen by remember { mutableStateOf(false) }
+    var showImportUrlDialog by remember { mutableStateOf(false) }
+    var showSubscriptionsDialog by remember { mutableStateOf(false) }
+
+    if (showImportUrlDialog) {
+        ImportUrlDialog(
+            isBusy = uiState.isSyncingSubscriptions,
+            onConfirm = { url, saveSub, name ->
+                showImportUrlDialog = false
+                onImportFromUrl(url, saveSub, name)
+            },
+            onDismiss = { showImportUrlDialog = false },
+        )
+    }
+    if (showSubscriptionsDialog) {
+        SubscriptionsDialog(
+            subscriptions = uiState.subscriptions,
+            isSyncing = uiState.isSyncingSubscriptions,
+            onSyncOne = onSyncSubscription,
+            onSyncAll = onSyncAllSubscriptions,
+            onRemove = onRemoveSubscription,
+            onAddNew = {
+                showSubscriptionsDialog = false
+                showImportUrlDialog = true
+            },
+            onDismiss = { showSubscriptionsDialog = false },
+        )
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.scripts_title)) },
+                actions = {
+                    IconButton(onClick = { showSubscriptionsDialog = true }) {
+                        Icon(
+                            Icons.Default.CloudDownload,
+                            contentDescription = stringResource(R.string.scripts_subscriptions),
+                        )
+                    }
+                    IconButton(onClick = onRefresh) {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = stringResource(R.string.scripts_refresh),
+                        )
+                    }
+                },
+            )
+        },
+        floatingActionButton = {
+            Box {
+                FloatingActionButton(onClick = { addMenuOpen = true }) {
+                    Icon(Icons.Default.Add, contentDescription = stringResource(R.string.scripts_add))
+                }
+                DropdownMenu(expanded = addMenuOpen, onDismissRequest = { addMenuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.scripts_import)) },
+                        onClick = {
+                            addMenuOpen = false
+                            onImport()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.scripts_import_url)) },
+                        onClick = {
+                            addMenuOpen = false
+                            showImportUrlDialog = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.scripts_subscriptions)) },
+                        onClick = {
+                            addMenuOpen = false
+                            showSubscriptionsDialog = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.scripts_examples_title)) },
+                        onClick = {
+                            addMenuOpen = false
+                            onShowExamples()
+                        },
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            ShizukuStatusBar(status = uiState.shizukuStatus, onActionClick = onShizukuAction)
+
+            if (uiState.scripts.isEmpty()) {
+                EmptyState(uiState.scriptsPath, onShowExamples)
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxSize(), state = listState) {
+                    items(uiState.scripts, key = { it.id }) { script ->
+                        ScriptItem(
+                            script = script,
+                            session = uiState.sessions[script.id] ?: ScriptSessionState(),
+                            onClick = { onOpen(script) },
+                            onPlay = { onPlay(script) },
+                            onStop = { onStop(script) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 空狀態不是裝飾：沒有內建編輯器，所以「腳本要放哪裡」就是使用者第一個、也是唯一需要
+ * 知道的事，路徑必須直接寫在這裡而且可以複製。
+ */
+@Composable
+private fun EmptyState(scriptsPath: String, onShowExamples: () -> Unit) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(modifier = Modifier.size(48.dp))
+        Text(
+            text = stringResource(R.string.scripts_empty_title),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            text = stringResource(R.string.scripts_empty_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = scriptsPath,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(12.dp),
+            )
+        }
+        OutlinedButton(onClick = { copyPath(context, scriptsPath) }) {
+            Text(stringResource(R.string.scripts_copy_path))
+        }
+        Spacer(modifier = Modifier.size(12.dp))
+        Button(onClick = onShowExamples) {
+            Text(stringResource(R.string.scripts_add_example))
+        }
+    }
+}
+
+@Composable
+private fun ExamplesDialog(examples: List<ExampleItem>, onAdd: (ExampleItem) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.scripts_examples_title)) },
+        text = {
+            if (examples.isEmpty()) {
+                Text(stringResource(R.string.scripts_examples_empty))
+            } else {
+                LazyColumn {
+                    items(examples, key = { it.example.assetName }) { item ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onAdd(item) }
+                                .padding(vertical = 12.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = item.example.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (item.installed) {
+                                    Text(
+                                        text = stringResource(R.string.scripts_examples_added),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            item.example.description?.let {
+                                Text(
+                                    text = it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+        },
+    )
+}
+
+private fun copyPath(context: Context, path: String) {
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText("scripts", path))
+    Toast.makeText(context, R.string.scripts_path_copied, Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+fun ScriptItem(
+    script: Script,
+    session: ScriptSessionState,
+    onClick: () -> Unit,
+    onPlay: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val isThisRunning = session.isRunning
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(text = script.name, style = MaterialTheme.typography.titleMedium)
+                    if (isThisRunning) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        RunningBadge()
+                    }
+                    if (script.uniqueId == null) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        MissingUniqueIdBadge()
+                    }
+                }
+                if (script.description.isNotEmpty()) {
+                    Text(
+                        text = script.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = targetSummary(script),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (!isThisRunning) {
+                    (session.startFailure ?: session.runState.summary())?.let {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            if (isThisRunning) {
+                IconButton(onClick = onStop) {
+                    Icon(
+                        Icons.Default.Stop,
+                        contentDescription = stringResource(R.string.script_detail_stop),
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                }
+            } else {
+                IconButton(onClick = onPlay, enabled = script.uniqueId != null) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = stringResource(R.string.script_detail_run),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun targetSummary(script: Script): String = script.display?.let {
+    stringResource(R.string.scripts_target_summary_virtual, it.width, it.height)
+} ?: stringResource(R.string.script_target_physical)
+
+@Composable
+private fun EngineRunState.summary(): String? = when (this) {
+    is EngineRunState.Error -> message
+    is EngineRunState.Finished -> stringResource(R.string.scripts_status_finished_short)
+    is EngineRunState.Stopped -> stringResource(R.string.scripts_status_stopped_short)
+    else -> null
+}
+
+/**
+ * Marks a script as currently executing. With the overlay window gone this list and the
+ * status notification are the only places a run is visible.
+ */
+@Composable
+private fun RunningBadge() {
+    Row(
+        modifier = Modifier
+            .background(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = MaterialTheme.shapes.small
+            )
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(10.dp),
+            strokeWidth = 2.dp,
+            color = MaterialTheme.colorScheme.onPrimaryContainer
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = stringResource(R.string.script_running_badge),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onPrimaryContainer
+        )
+    }
+}
+
+@Composable
+private fun ImportConflictDialog(existingName: String, isExample: Boolean, onOverwrite: () -> Unit, onCancel: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = {
+            Text(stringResource(if (isExample) R.string.scripts_example_conflict_title else R.string.scripts_import_conflict_title))
+        },
+        text = {
+            Text(
+                stringResource(
+                    if (isExample) R.string.scripts_example_conflict_message else R.string.scripts_import_conflict_message,
+                    existingName,
+                )
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onOverwrite) {
+                Text(stringResource(if (isExample) R.string.scripts_example_conflict_overwrite else R.string.scripts_import_conflict_overwrite))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.scripts_import_conflict_cancel)) }
+        },
+    )
+}
+
+/** 缺 `uniqueId` 的腳本：可見但不可執行（見 issue #103）。 */
+@Composable
+private fun MissingUniqueIdBadge() {
+    Row(
+        modifier = Modifier
+            .background(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = MaterialTheme.shapes.small
+            )
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(R.string.scripts_missing_unique_id_badge),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onErrorContainer
+        )
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+fun ScriptsScreenPreview() {
+    MoonClickerTheme {
+        ScriptsScreenContent(
+            uiState = ScriptsUiState(
+                scripts = listOf(
+                    Script("daily", File("/tmp/daily"), "Daily Check-in", "Open app daily for reward", null, "daily"),
+                    Script("legacy", File("/tmp/legacy"), "legacy", "", null, null),
+                ),
+                scriptsPath = "/storage/emulated/0/Android/data/com.xaxaxax/files/scripts",
+            )
+        )
+    }
+}
+
+
+@Composable
+private fun ImportUrlDialog(
+    isBusy: Boolean,
+    onConfirm: (url: String, saveAsSubscription: Boolean, name: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var url by remember { mutableStateOf("") }
+    var saveAsSubscription by remember { mutableStateOf(true) }
+    var name by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.scripts_import_url)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text(stringResource(R.string.scripts_import_url_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { saveAsSubscription = !saveAsSubscription },
+                ) {
+                    Checkbox(
+                        checked = saveAsSubscription,
+                        onCheckedChange = { saveAsSubscription = it },
+                    )
+                    Text(
+                        text = stringResource(R.string.scripts_save_as_subscription),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                if (saveAsSubscription) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text(stringResource(R.string.scripts_subscription_name_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = url.isNotBlank() && !isBusy,
+                onClick = { onConfirm(url.trim(), saveAsSubscription, name.trim()) },
+            ) {
+                Text(stringResource(R.string.scripts_import))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun SubscriptionsDialog(
+    subscriptions: List<ScriptSubscription>,
+    isSyncing: Boolean,
+    onSyncOne: (String) -> Unit,
+    onSyncAll: () -> Unit,
+    onRemove: (String) -> Unit,
+    onAddNew: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.scripts_subscriptions))
+                if (isSyncing) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                }
+            }
+        },
+        text = {
+            if (subscriptions.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.scripts_subscription_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(subscriptions, key = { it.id }) { sub ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = sub.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = sub.url,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val statusText = sub.lastError?.let { "错误: $it" }
+                                        ?: "已同步 ${sub.scriptCount} 个脚本"
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (sub.lastError != null) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                    )
+                                }
+                                IconButton(enabled = !isSyncing, onClick = { onSyncOne(sub.id) }) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "更新")
+                                }
+                                IconButton(enabled = !isSyncing, onClick = { onRemove(sub.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "删除")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (subscriptions.isNotEmpty()) {
+                    OutlinedButton(enabled = !isSyncing, onClick = onSyncAll) {
+                        Text(stringResource(R.string.scripts_subscription_update_all))
+                    }
+                }
+                Button(enabled = !isSyncing, onClick = onAddNew) {
+                    Text(stringResource(R.string.scripts_subscription_add))
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        },
+    )
+}

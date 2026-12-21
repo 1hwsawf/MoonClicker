@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions / 社群討論與問答
+    url: https://github.com/kuomartin/MoonClicker/discussions
+    about: Ask questions, discuss ideas, or share your Lua scripts / 提問交流、腳本分享或社群互動

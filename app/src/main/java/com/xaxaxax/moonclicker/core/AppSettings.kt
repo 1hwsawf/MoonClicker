@@ -1,0 +1,249 @@
+package com.xaxaxax.moonclicker.core
+
+import android.content.Context
+import androidx.core.content.edit
+import com.xaxaxax.moonclicker.TopLevelDestination
+import com.xaxaxax.moonclicker.backend.WorkMode
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** 使用者偏好。都得是可觀察的，設定頁與執行路徑要看到同一個值。 */
+@Singleton
+class AppSettings @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+) {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _autoOpenFullscreen =
+        MutableStateFlow(prefs.getBoolean(KEY_AUTO_FULLSCREEN, false))
+
+    /**
+     * 腳本跑在虛擬顯示上時，要不要自動打開鏡像畫面。
+     *
+     * 做成選項而不是寫死的行為：headless 執行才是常態，但調腳本的時候會想看到畫面。
+     */
+    val autoOpenFullscreen: StateFlow<Boolean> = _autoOpenFullscreen.asStateFlow()
+
+    fun setAutoOpenFullscreen(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_AUTO_FULLSCREEN, enabled) }
+        _autoOpenFullscreen.value = enabled
+    }
+
+    private val _defaultStartPage = MutableStateFlow(
+        prefs.getString(KEY_DEFAULT_START_PAGE, null)
+            ?.let { name -> runCatching { TopLevelDestination.valueOf(name) }.getOrNull() }
+            ?: TopLevelDestination.SCRIPTS
+    )
+
+    /** App 啟動時第一個顯示的頂層頁面，目前固定為 Scripts；這裡讓使用者可以自己選。 */
+    val defaultStartPage: StateFlow<TopLevelDestination> = _defaultStartPage.asStateFlow()
+
+    fun setDefaultStartPage(destination: TopLevelDestination) {
+        prefs.edit { putString(KEY_DEFAULT_START_PAGE, destination.name) }
+        _defaultStartPage.value = destination
+    }
+
+    private val _workbenchEnabled =
+        MutableStateFlow(prefs.getBoolean(KEY_WORKBENCH_ENABLED, false))
+
+    /** Script Workbench 內嵌 server 的開關，與腳本執行狀態、畫面前後景無關。 */
+    val workbenchEnabled: StateFlow<Boolean> = _workbenchEnabled.asStateFlow()
+
+    fun setWorkbenchEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_WORKBENCH_ENABLED, enabled) }
+        _workbenchEnabled.value = enabled
+    }
+
+    private val _appLanguage = MutableStateFlow(prefs.getString(KEY_APP_LANGUAGE, "") ?: "")
+
+    /**
+     * Android 13 以下的語言偏好；空字串代表跟隨系統。Android 13+ 直接問系統的 LocaleManager，
+     * 不經過這裡（見 [com.xaxaxax.moonclicker.ui.setting.SettingsViewModel]）。
+     */
+    val appLanguage: StateFlow<String> = _appLanguage.asStateFlow()
+
+    fun setAppLanguage(tag: String) {
+        prefs.edit { putString(KEY_APP_LANGUAGE, tag) }
+        _appLanguage.value = tag
+    }
+
+    private val _developerOptionsUnlocked =
+        MutableStateFlow(prefs.getBoolean(KEY_DEVELOPER_OPTIONS_UNLOCKED, true))
+
+    /** 預設開啟開發人員選項；關閉後可在「關於」頁面連點版本號重新解鎖。 */
+    val developerOptionsUnlocked: StateFlow<Boolean> = _developerOptionsUnlocked.asStateFlow()
+
+    fun setDeveloperOptionsUnlocked(unlocked: Boolean) {
+        prefs.edit { putBoolean(KEY_DEVELOPER_OPTIONS_UNLOCKED, unlocked) }
+        _developerOptionsUnlocked.value = unlocked
+    }
+
+    private val _showExternalDisplays =
+        MutableStateFlow(prefs.getBoolean(KEY_SHOW_EXTERNAL_DISPLAYS, false))
+
+    /**
+     * 開發人員選項：列出並允許鏡像外部 app 建立的虛擬螢幕。Android Studio 等工具會自動建立
+     * 虛擬螢幕，一般使用者不需要看到。這是開關本身的值；實際是否生效看 [externalDisplaysVisible]。
+     */
+    val showExternalDisplays: StateFlow<Boolean> = _showExternalDisplays.asStateFlow()
+
+    fun setShowExternalDisplays(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_SHOW_EXTERNAL_DISPLAYS, enabled) }
+        _showExternalDisplays.value = enabled
+    }
+
+    /** 開發人員選項整體關閉時，底下的開關一律不生效。 */
+    val externalDisplaysVisible: Flow<Boolean> =
+        combine(_developerOptionsUnlocked, _showExternalDisplays) { unlocked, show -> unlocked && show }
+
+    val isExternalDisplaysVisible: Boolean
+        get() = _developerOptionsUnlocked.value && _showExternalDisplays.value
+
+    private val _pinnedApps =
+        MutableStateFlow(prefs.getStringSet(KEY_PINNED_APPS, emptySet()) ?: emptySet())
+
+    /** 長按釘選的 app package name 集合，fullscreen 的 app 選擇清單用來把常用的排前面。 */
+    val pinnedApps: StateFlow<Set<String>> = _pinnedApps.asStateFlow()
+
+    fun setPinned(packageName: String, pinned: Boolean) {
+        val next = if (pinned) _pinnedApps.value + packageName else _pinnedApps.value - packageName
+        prefs.edit { putStringSet(KEY_PINNED_APPS, next) }
+        _pinnedApps.value = next
+    }
+
+    private val _ocrThreads = MutableStateFlow(prefs.getInt(KEY_OCR_THREADS, 0))
+
+    /** OCR 的執行緒數；0 表示自動，採用 [ocrCalibratedThreads]。 */
+    val ocrThreads: StateFlow<Int> = _ocrThreads.asStateFlow()
+
+    fun setOcrThreads(threads: Int) {
+        prefs.edit { putInt(KEY_OCR_THREADS, threads) }
+        _ocrThreads.value = threads
+    }
+
+    private val _ocrCalibratedThreads = MutableStateFlow(prefs.getInt(KEY_OCR_CALIBRATED_THREADS, 0))
+
+    /** 最近一次校準量出最快的執行緒數；0 表示還沒校準過。 */
+    val ocrCalibratedThreads: StateFlow<Int> = _ocrCalibratedThreads.asStateFlow()
+
+    fun setOcrCalibratedThreads(threads: Int) {
+        prefs.edit { putInt(KEY_OCR_CALIBRATED_THREADS, threads) }
+        _ocrCalibratedThreads.value = threads
+    }
+
+    private val _virtualDeviceEnabled =
+        MutableStateFlow(prefs.getBoolean(KEY_VIRTUAL_DEVICE_ENABLED, false))
+
+    /**
+     * 實驗性功能：新的虛擬顯示經 VirtualDevice 建立（issue #124，Android 13+）。開著的期間 shell
+     * 持有一個 companion association，見 docs/virtual-display-pitfalls.md。
+     */
+    val virtualDeviceEnabled: StateFlow<Boolean> = _virtualDeviceEnabled.asStateFlow()
+
+    fun setVirtualDeviceEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_VIRTUAL_DEVICE_ENABLED, enabled) }
+        _virtualDeviceEnabled.value = enabled
+    }
+
+    private val _autoCheckUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true))
+
+    /** App 進前景時自動檢查新版（一天最多一次，見 [com.xaxaxax.moonclicker.update.UpdateChecker]）。 */
+    val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates.asStateFlow()
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_AUTO_CHECK_UPDATES, enabled) }
+        _autoCheckUpdates.value = enabled
+    }
+
+    private val _includePrereleases = MutableStateFlow(prefs.getBoolean(KEY_INCLUDE_PRERELEASES, false))
+
+    /** 檢查更新時也算 GitHub 上標為 prerelease 的版本。 */
+    val includePrereleases: StateFlow<Boolean> = _includePrereleases.asStateFlow()
+
+    fun setIncludePrereleases(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_INCLUDE_PRERELEASES, enabled) }
+        _includePrereleases.value = enabled
+    }
+
+    private val _workMode = MutableStateFlow(
+        prefs.getString(KEY_WORK_MODE, null)
+            ?.let { name -> runCatching { WorkMode.valueOf(name) }.getOrNull() }
+            ?: WorkMode.SHIZUKU
+    )
+
+    /** 執行模式：Shizuku / Root / 無障礙（輔助功能）。 */
+    val workMode: StateFlow<WorkMode> = _workMode.asStateFlow()
+
+    fun setWorkMode(mode: WorkMode) {
+        prefs.edit { putString(KEY_WORK_MODE, mode.name) }
+        _workMode.value = mode
+    }
+
+    private val _floatingControlEnabled =
+        MutableStateFlow(prefs.getBoolean(KEY_FLOATING_CONTROL_ENABLED, true))
+
+    /** 執行腳本時自動顯示浮動控制條（啟動/暫停/截圖/熄屏）。 */
+    val floatingControlEnabled: StateFlow<Boolean> = _floatingControlEnabled.asStateFlow()
+
+    fun setFloatingControlEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_FLOATING_CONTROL_ENABLED, enabled) }
+        _floatingControlEnabled.value = enabled
+    }
+
+    private val _screenOffHardwareBacklight =
+        MutableStateFlow(prefs.getBoolean(KEY_SCREEN_OFF_HARDWARE_BACKLIGHT, false))
+
+    /** 熄屏掛機時（Root 模式）嘗試關閉螢幕背光以進一步省電。 */
+    val screenOffHardwareBacklight: StateFlow<Boolean> = _screenOffHardwareBacklight.asStateFlow()
+
+    fun setScreenOffHardwareBacklight(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_SCREEN_OFF_HARDWARE_BACKLIGHT, enabled) }
+        _screenOffHardwareBacklight.value = enabled
+    }
+
+    private val _emulatorAdaptMode =
+        MutableStateFlow(prefs.getBoolean(KEY_EMULATOR_ADAPT_MODE, false))
+
+    /** 模擬器本機適配模式：強制所有腳本在本機實體螢幕（Display 0）運行，不建立虛擬顯示。 */
+    val emulatorAdaptMode: StateFlow<Boolean> = _emulatorAdaptMode.asStateFlow()
+
+    fun setEmulatorAdaptMode(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_EMULATOR_ADAPT_MODE, enabled) }
+        _emulatorAdaptMode.value = enabled
+    }
+
+    companion object {
+        private const val PREFS_NAME = "moonclicker_settings"
+        private const val KEY_AUTO_FULLSCREEN = "auto_open_fullscreen"
+        private const val KEY_WORKBENCH_ENABLED = "workbench_enabled"
+        private const val KEY_DEFAULT_START_PAGE = "default_start_page"
+        private const val KEY_APP_LANGUAGE = "app_language"
+        private const val KEY_DEVELOPER_OPTIONS_UNLOCKED = "developer_options_unlocked"
+        private const val KEY_PINNED_APPS = "pinned_apps"
+        private const val KEY_SHOW_EXTERNAL_DISPLAYS = "show_external_displays"
+        private const val KEY_OCR_THREADS = "ocr_threads"
+        private const val KEY_OCR_CALIBRATED_THREADS = "ocr_calibrated_threads"
+        private const val KEY_VIRTUAL_DEVICE_ENABLED = "virtual_device_enabled"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_INCLUDE_PRERELEASES = "include_prereleases"
+        private const val KEY_WORK_MODE = "work_mode"
+        private const val KEY_FLOATING_CONTROL_ENABLED = "floating_control_enabled"
+        private const val KEY_SCREEN_OFF_HARDWARE_BACKLIGHT = "screen_off_hardware_backlight"
+        private const val KEY_EMULATOR_ADAPT_MODE = "emulator_adapt_mode"
+
+        /**
+         * [Activity.attachBaseContext] 跑在 Hilt 欄位注入完成之前，讀不到 [AppSettings] 實例，
+         * 只能直接開同一份 SharedPreferences 讀。
+         */
+        fun readAppLanguageTag(context: Context): String {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_APP_LANGUAGE, "") ?: ""
+        }
+    }
+}

@@ -1,0 +1,25 @@
+*.iml
+.gradle
+/local.properties
+/.idea/
+.DS_Store
+build/
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+/TODO.md
+.kotlin/
+.envrc
+.direnv/
+*.jks
+*.keystore
+keystore.properties
+*.vsix
+
+# Agent and local configuration files
+.agents/
+.claude/*
+!.claude/settings.json
+CLAUDE.md
+docs/agents/

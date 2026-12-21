@@ -1,0 +1,233 @@
+package com.xaxaxax.moonclicker.backend
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Build
+import android.view.Display
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import timber.log.Timber
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * MoonClicker 無障礙（輔助功能）服務：
+ * 免 Root、免 Shizuku，直接在本機螢幕上執行點擊/滑動手勢、按鍵動作、擷取視窗樹與截圖（Android 11+）。
+ */
+class MoonClickerAccessibilityService : AccessibilityService() {
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        _instanceFlow.value = this
+        Timber.i("MoonClickerAccessibilityService connected")
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // 僅按需查詢視窗樹與執行手勢，不主動消費事件。
+    }
+
+    override fun onInterrupt() {
+        Timber.w("MoonClickerAccessibilityService interrupted")
+    }
+
+    override fun onDestroy() {
+        if (_instanceFlow.value === this) {
+            _instanceFlow.value = null
+        }
+        Timber.i("MoonClickerAccessibilityService destroyed")
+        super.onDestroy()
+    }
+
+    /** 依邏輯像素座標陣列 [x1, y1, x2, y2, ...] 執行點擊或滑動手勢。 */
+    fun performGesturePath(points: IntArray, durationMs: Long): Boolean {
+        if (points.size < 2) return false
+        val safeDuration = durationMs.coerceIn(1L, 60_000L)
+        val path = Path().apply {
+            moveTo(points[0].toFloat(), points[1].toFloat())
+            var i = 2
+            while (i + 1 < points.size) {
+                lineTo(points[i].toFloat(), points[i + 1].toFloat())
+                i += 2
+            }
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, safeDuration)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val latch = CountDownLatch(1)
+        val ok = AtomicBoolean(false)
+        val dispatched = dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    ok.set(true)
+                    latch.countDown()
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    ok.set(false)
+                    latch.countDown()
+                }
+            },
+            null,
+        )
+        if (!dispatched) return false
+        latch.await((safeDuration + 1500L).coerceAtLeast(2000L), TimeUnit.MILLISECONDS)
+        return ok.get()
+    }
+
+    fun performKeyAction(keyCode: Int): Boolean {
+        val action = when (keyCode) {
+            KeyEvent.KEYCODE_BACK -> GLOBAL_ACTION_BACK
+            KeyEvent.KEYCODE_HOME -> GLOBAL_ACTION_HOME
+            KeyEvent.KEYCODE_APP_SWITCH -> GLOBAL_ACTION_RECENTS
+            KeyEvent.KEYCODE_NOTIFICATION -> GLOBAL_ACTION_NOTIFICATIONS
+            KeyEvent.KEYCODE_POWER -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                GLOBAL_ACTION_LOCK_SCREEN
+            } else {
+                GLOBAL_ACTION_POWER_DIALOG
+            }
+            else -> return false
+        }
+        return performGlobalAction(action)
+    }
+
+    /**
+     * 透過 Android 11+ AccessibilityService.takeScreenshot 擷取本機實體螢幕。
+     * 回傳可繪製於 Canvas 的軟體 ARGB_8888 Bitmap。
+     */
+    fun captureScreenBitmap(): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val latch = CountDownLatch(1)
+        val ref = AtomicReference<Bitmap?>(null)
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val buffer = screenshot.hardwareBuffer
+                        try {
+                            val hw = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                            if (hw != null) {
+                                val sw = hw.copy(Bitmap.Config.ARGB_8888, false)
+                                hw.recycle()
+                                ref.set(sw)
+                            }
+                        } catch (t: Throwable) {
+                            Timber.w(t, "Failed to copy screenshot hardware buffer")
+                        } finally {
+                            buffer.close()
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        Timber.w("Accessibility takeScreenshot failed with code=$errorCode")
+                        latch.countDown()
+                    }
+                },
+            )
+            latch.await(2500L, TimeUnit.MILLISECONDS)
+        } catch (t: Throwable) {
+            Timber.w(t, "Accessibility takeScreenshot threw")
+        }
+        return ref.get()
+    }
+
+    /** 輸出與 ViewTreeQuery 相容的 JSON 視窗樹，供 Lua ui.* 與 MCP view_tree 使用。 */
+    fun dumpViewTreeJson(): String {
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+        if (windowList.isNotEmpty()) {
+            val arr = JSONArray()
+            for (w in windowList) {
+                arr.put(serializeWindow(w))
+            }
+            return arr.toString()
+        }
+        val root = rootInActiveWindow ?: return "[]"
+        val single = JSONObject().apply {
+            put("type", "application")
+            root.packageName?.let { put("package", it.toString()) }
+            put("root", serializeNode(root, 0, intArrayOf(MAX_NODES)))
+        }
+        return JSONArray().put(single).toString()
+    }
+
+    private fun serializeWindow(window: AccessibilityWindowInfo): JSONObject {
+        val root = window.root
+        return JSONObject().apply {
+            put("type", windowTypeName(window.type))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                window.title?.let { put("title", it.toString()) }
+            }
+            root?.packageName?.let { put("package", it.toString()) }
+            root?.let { put("root", serializeNode(it, 0, intArrayOf(MAX_NODES))) }
+        }
+    }
+
+    private fun serializeNode(node: AccessibilityNodeInfo, depth: Int, budget: IntArray): JSONObject {
+        budget[0]--
+        val bounds = Rect().also(node::getBoundsInScreen)
+        val json = JSONObject().apply {
+            node.className?.let { put("class", it.toString()) }
+            node.text?.let { put("text", it.toString()) }
+            node.viewIdResourceName?.let { put("id", it) }
+            node.contentDescription?.let { put("desc", it.toString()) }
+            put("x", bounds.left)
+            put("y", bounds.top)
+            put("w", bounds.width())
+            put("h", bounds.height())
+            put("cx", bounds.centerX())
+            put("cy", bounds.centerY())
+            put("clickable", node.isClickable)
+            put("long_clickable", node.isLongClickable)
+            put("checkable", node.isCheckable)
+            put("checked", node.isChecked)
+            put("enabled", node.isEnabled)
+            put("focusable", node.isFocusable)
+            put("focused", node.isFocused)
+            put("selected", node.isSelected)
+            put("scrollable", node.isScrollable)
+            put("editable", node.isEditable)
+            put("visible", node.isVisibleToUser)
+        }
+        val children = JSONArray()
+        if (depth < MAX_DEPTH) {
+            for (i in 0 until node.childCount) {
+                if (budget[0] <= 0) break
+                node.getChild(i)?.let { children.put(serializeNode(it, depth + 1, budget)) }
+            }
+        }
+        json.put("children", children)
+        return json
+    }
+
+    private fun windowTypeName(type: Int): String = when (type) {
+        AccessibilityWindowInfo.TYPE_APPLICATION -> "application"
+        AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "input_method"
+        AccessibilityWindowInfo.TYPE_SYSTEM -> "system"
+        AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> "accessibility_overlay"
+        AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER -> "split_screen_divider"
+        else -> "unknown"
+    }
+
+    companion object {
+        private const val MAX_DEPTH = 48
+        private const val MAX_NODES = 1500
+
+        private val _instanceFlow = MutableStateFlow<MoonClickerAccessibilityService?>(null)
+        val instanceFlow: StateFlow<MoonClickerAccessibilityService?> = _instanceFlow.asStateFlow()
+        val instance: MoonClickerAccessibilityService? get() = _instanceFlow.value
+    }
+}
