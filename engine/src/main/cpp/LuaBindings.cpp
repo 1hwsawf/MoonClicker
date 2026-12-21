@@ -1,4 +1,5 @@
 #include "LuaBindings.h"
+#include "HumanTouch.h"
 #include "JsonString.h"
 #include "ScriptRuntime.h"
 #include "UiModule.h"
@@ -985,6 +986,131 @@ int lua_input_swipe(lua_State *L) {
     return 0;
 }
 
+
+static int optTableInt(lua_State *L, int idx, const char *field, int fallback) {
+    if (!lua_istable(L, idx)) return fallback;
+    lua_getfield(L, idx, field);
+    int out = lua_isnumber(L, -1) ? static_cast<int>(lua_tonumber(L, -1)) : fallback;
+    lua_pop(L, 1);
+    return out;
+}
+
+static long optTableLong(lua_State *L, int idx, const char *field, long fallback) {
+    if (!lua_istable(L, idx)) return fallback;
+    lua_getfield(L, idx, field);
+    long out = lua_isnumber(L, -1) ? static_cast<long>(lua_tonumber(L, -1)) : fallback;
+    lua_pop(L, 1);
+    return out;
+}
+
+static double optTableDouble(lua_State *L, int idx, const char *field, double fallback) {
+    if (!lua_istable(L, idx)) return fallback;
+    lua_getfield(L, idx, field);
+    double out = lua_isnumber(L, -1) ? static_cast<double>(lua_tonumber(L, -1)) : fallback;
+    lua_pop(L, 1);
+    return out;
+}
+
+/**
+ * 拟人化防检测点击：input.human_tap(x, y, radius_or_opts?)
+ * - 第 3 参数支持直接传数字（偏移半径 px）或配置表 { radius, min_hold, max_hold, drift }
+ * - 返回 { x = 实际按下X, y = 实际按下Y, hold = 实际按压毫秒 }
+ */
+int lua_input_human_tap(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    requireInput(L, runtime);
+    int x = static_cast<int>(luaL_checknumber(L, 1));
+    int y = static_cast<int>(luaL_checknumber(L, 2));
+
+    int radius = 8;
+    long minHold = 45;
+    long maxHold = 110;
+    int drift = 2;
+    if (lua_isnumber(L, 3)) {
+        radius = static_cast<int>(lua_tonumber(L, 3));
+    } else if (lua_istable(L, 3)) {
+        radius = optTableInt(L, 3, "radius", radius);
+        minHold = optTableLong(L, 3, "min_hold", minHold);
+        maxHold = optTableLong(L, 3, "max_hold", maxHold);
+        drift = optTableInt(L, 3, "drift", drift);
+    }
+
+    auto tap = moonclicker::generateHumanTap(x, y, radius, minHold, maxHold, drift);
+    callSwipe(L, runtime, "input.human_tap", -1,
+              {tap.downX, tap.downY, tap.upX, tap.upY}, tap.holdMs, false);
+    if (!runtime->interruptibleSleep(tap.holdMs)) raiseStopped(L);
+
+    lua_createtable(L, 0, 3);
+    lua_pushinteger(L, tap.downX);
+    lua_setfield(L, -2, "x");
+    lua_pushinteger(L, tap.downY);
+    lua_setfield(L, -2, "y");
+    lua_pushinteger(L, tap.holdMs);
+    lua_setfield(L, -2, "hold");
+    return 1;
+}
+
+/**
+ * 拟人化三阶贝塞尔曲线滑动：input.human_swipe(x1, y1, x2, y2, durationMs?, opts?)
+ * - opts 支持 { steps = 20, curvature = 0.15, jitter = 2, duration_jitter = 0.12 }
+ * - 返回 { points = 采样点数, duration = 实际耗时ms }
+ */
+int lua_input_human_swipe(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    requireInput(L, runtime);
+    int x1 = static_cast<int>(luaL_checknumber(L, 1));
+    int y1 = static_cast<int>(luaL_checknumber(L, 2));
+    int x2 = static_cast<int>(luaL_checknumber(L, 3));
+    int y2 = static_cast<int>(luaL_checknumber(L, 4));
+    long baseDuration = static_cast<long>(luaL_optinteger(L, 5, kDefaultSwipeDurationMs));
+
+    int steps = optTableInt(L, 6, "steps", 20);
+    double curvature = optTableDouble(L, 6, "curvature", 0.15);
+    int jitter = optTableInt(L, 6, "jitter", 2);
+    double durationJitter = optTableDouble(L, 6, "duration_jitter", 0.12);
+
+    std::vector<int> pts = moonclicker::generateBezierSwipe(x1, y1, x2, y2, steps, curvature, jitter);
+    long actualDuration = moonclicker::jitterSwipeDuration(baseDuration, durationJitter);
+
+    callSwipe(L, runtime, "input.human_swipe", -1, pts, actualDuration, false);
+    if (!runtime->interruptibleSleep(actualDuration)) raiseStopped(L);
+
+    lua_createtable(L, 0, 2);
+    lua_pushinteger(L, static_cast<lua_Integer>(pts.size() / 2));
+    lua_setfield(L, -2, "points");
+    lua_pushinteger(L, actualDuration);
+    lua_setfield(L, -2, "duration");
+    return 1;
+}
+
+/**
+ * 纯轨迹生成器：input.bezier_points(x1, y1, x2, y2, opts?) -> {{x, y}, ...}
+ * 方便高级脚本配合 input.multi_swipe 或自定义手势使用。
+ */
+int lua_input_bezier_points(lua_State *L) {
+    int x1 = static_cast<int>(luaL_checknumber(L, 1));
+    int y1 = static_cast<int>(luaL_checknumber(L, 2));
+    int x2 = static_cast<int>(luaL_checknumber(L, 3));
+    int y2 = static_cast<int>(luaL_checknumber(L, 4));
+
+    int steps = optTableInt(L, 5, "steps", 20);
+    double curvature = optTableDouble(L, 5, "curvature", 0.15);
+    int jitter = optTableInt(L, 5, "jitter", 2);
+
+    std::vector<int> pts = moonclicker::generateBezierSwipe(x1, y1, x2, y2, steps, curvature, jitter);
+    int count = static_cast<int>(pts.size() / 2);
+    lua_createtable(L, count, 0);
+    for (int i = 0; i < count; ++i) {
+        lua_createtable(L, 2, 0);
+        lua_pushinteger(L, pts[static_cast<size_t>(i) * 2]);
+        lua_rawseti(L, -2, 1);
+        lua_pushinteger(L, pts[static_cast<size_t>(i) * 2 + 1]);
+        lua_rawseti(L, -2, 2);
+        lua_rawseti(L, -2, i + 1);
+    }
+    return 1;
+}
+
 int lua_input_multi_swipe(lua_State *L) {
     ScriptRuntime *runtime = self(L);
     requireInput(L, runtime);
@@ -1244,7 +1370,10 @@ const luaL_Reg kVision[] = {
 
 const luaL_Reg kInput[] = {
         {"tap",         lua_input_tap},
-        {"swipe",       lua_input_swipe},
+        {"swipe",         lua_input_swipe},
+        {"human_tap",     lua_input_human_tap},
+        {"human_swipe",   lua_input_human_swipe},
+        {"bezier_points", lua_input_bezier_points},
         {"multi_swipe", lua_input_multi_swipe},
         {"down",        lua_input_down},
         {"move",        lua_input_move},

@@ -102,3 +102,13 @@
   2. `AboutScreen` 中「交流 Q 群」点击改为直接跳转官方加群链接，并增加页面垂直滚动支持。
 - **修改文件**：`SettingsScreen.kt`, `AboutScreen.kt`, `version.properties`
 - **验证结果**：`:app:testDebugUnitTest`、`:app:assembleRelease`（arm64-v8a R8 签名包）全部通过。
+
+## 2026-12-22 04:35 (+09:00) v1.1.13 [M2-1] 拟人化防检测触控引擎 + 每日自动发版
+- **所属里程碑**：M2-1 实战级 Lua 自动化生态（初始化 `AI_ROADMAP.md` 18 项演进路线图）
+- **核心新增/重构内容**：
+  1. 新增 Native C++ 拟人化触控模块 `HumanTouch.h/.cpp`：实现二维截断高斯分布点击偏移、按压时长随机抖动、抬起微漂移，以及带 Smoothstep S 型加减速与法线微抖的三阶贝塞尔曲线滑动轨迹生成器。
+  2. 在 `LuaBindings.cpp` 注册 3 个向后兼容的新原生 API：`input.human_tap(x, y, radius_or_opts?)`、`input.human_swipe(x1, y1, x2, y2, durationMs?, opts?)` 与 `input.bezier_points(x1, y1, x2, y2, opts?)`。
+  3. 完成 2026-12-22 每日自动发版：`AutoLua_20261222_v1.1.13-arm64-v8a.apk`（arm64-v8a R8 签名包，分卷上传至谷歌云盘 `xq` 目录）。
+- **修改文件清单**：`AI_ROADMAP.md`, `engine/src/main/cpp/HumanTouch.h`, `engine/src/main/cpp/HumanTouch.cpp`, `engine/src/main/cpp/CMakeLists.txt`, `engine/src/main/cpp/LuaBindings.cpp`, `version.properties`, `AI_OPTIMIZE_LOG.md`
+- **验证结果**：C++ 1900 次数学断言测试、`:engine:testDebugUnitTest`、`:app:testDebugUnitTest`、`:app:assembleDebug`、`:app:assembleRelease` 全部通过。
+- **下一轮接力计划**：推进 **M2-2 本地持久化 KV 存储扩展 (`data.*`)**，补齐 `data.get` / `data.remove` / `data.keys` / `data.clear`。

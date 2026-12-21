@@ -63,6 +63,7 @@ add_library(moonclicker_native SHARED
         ScriptRuntime.cpp
         VisionMatcher.cpp
         LuaBindings.cpp
+        HumanTouch.cpp
         GlesDistributor.cpp
         Ocr.cpp
         OrtLoader.cpp
