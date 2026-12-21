@@ -1404,13 +1404,22 @@ const luaL_Reg kData[] = {
         {nullptr, nullptr},
 };
 
+static bool pushCjsonModule(lua_State *L) {
+    // cjson 是通过 luaL_requiref(..., glb = 0) 加载到 package.loaded 的，_G.cjson 默认为 nil
+    luaL_getsubtable(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
+    lua_getfield(L, -1, "cjson");
+    lua_remove(L, -2);
+    if (lua_istable(L, -1)) return true;
+    lua_pop(L, 1);
+    lua_getglobal(L, "cjson");
+    if (lua_istable(L, -1)) return true;
+    lua_pop(L, 1);
+    return false;
+}
+
 static std::string encodeHeadersTableToJson(lua_State *L, int idx) {
     if (!lua_istable(L, idx)) return "";
-    lua_getglobal(L, "cjson");
-    if (!lua_istable(L, -1)) {
-        lua_pop(L, 1);
-        return "";
-    }
+    if (!pushCjsonModule(L)) return "";
     lua_getfield(L, -1, "encode");
     lua_pushvalue(L, idx);
     std::string out;
@@ -1454,11 +1463,7 @@ static bool invokeHostHttp(lua_State *L, ScriptRuntime *rt,
     if (len > 0) {
         env->GetByteArrayRegion(jResp.get(), 0, len, reinterpret_cast<jbyte *>(jsonStr.data()));
     }
-    lua_getglobal(L, "cjson");
-    if (!lua_istable(L, -1)) {
-        lua_pop(L, 1);
-        return false;
-    }
+    if (!pushCjsonModule(L)) return false;
     lua_getfield(L, -1, "decode");
     lua_pushlstring(L, jsonStr.data(), jsonStr.size());
     if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
@@ -1640,11 +1645,7 @@ static bool invokeHostUci(lua_State *L, ScriptRuntime *rt,
     if (len > 0) {
         env->GetByteArrayRegion(jResp.get(), 0, len, reinterpret_cast<jbyte *>(jsonStr.data()));
     }
-    lua_getglobal(L, "cjson");
-    if (!lua_istable(L, -1)) {
-        lua_pop(L, 1);
-        return false;
-    }
+    if (!pushCjsonModule(L)) return false;
     lua_getfield(L, -1, "decode");
     lua_pushlstring(L, jsonStr.data(), jsonStr.size());
     if (lua_pcall(L, 1, 1, 0) != LUA_OK) {

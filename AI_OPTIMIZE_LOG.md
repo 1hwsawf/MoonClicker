@@ -112,3 +112,13 @@
 - **修改文件清单**：`AI_ROADMAP.md`, `engine/src/main/cpp/HumanTouch.h`, `engine/src/main/cpp/HumanTouch.cpp`, `engine/src/main/cpp/CMakeLists.txt`, `engine/src/main/cpp/LuaBindings.cpp`, `version.properties`, `AI_OPTIMIZE_LOG.md`
 - **验证结果**：C++ 1900 次数学断言测试、`:engine:testDebugUnitTest`、`:app:testDebugUnitTest`、`:app:assembleDebug`、`:app:assembleRelease` 全部通过。
 - **下一轮接力计划**：推进 **M2-2 本地持久化 KV 存储扩展 (`data.*`)**，补齐 `data.get` / `data.remove` / `data.keys` / `data.clear`。
+
+## 2026-12-22 04:40 (+09:00) v1.1.13 [P0修复 + M2-1] 修复 uci/http cjson 桥接根因 + 拟人化触控引擎 + 每日发版
+- **所属里程碑**：P0 线上报错紧急修复 + M2-1 实战级 Lua 自动化生态（初始化 `AI_ROADMAP.md`）
+- **核心新增/重构内容**：
+  1. **P0 修复**：`LuaBindings.cpp` 中 `encodeHeadersTableToJson`、`invokeHostHttp`、`invokeHostUci` 原通过 `lua_getglobal(L, "cjson")` 获取模块，但 `LuaEngine.cpp` 以 `glb = 0` 仅将 `cjson` 加载到 `package.loaded`，导致 `uci.info()`/`uci.start()`/`http.*` 必然返回 `uci bridge error`；现统一改为从 `LUA_LOADED_TABLE` 读取 `cjson`（保留 `_G.cjson` 兜底），彻底修复内置皮卡鱼引擎检测与调用。
+  2. **M2-1**：新增 Native C++ 拟人化触控模块 `HumanTouch.h/.cpp` 及 `input.human_tap`、`input.human_swipe`、`input.bezier_points` 三个原生 Lua API。
+  3. **每日自动发版**：构建签名 `AutoLua_20261222_v1.1.13-arm64-v8a.apk` 并分卷上传至谷歌云盘 `xq`。
+- **修改文件清单**：`AI_ROADMAP.md`, `engine/src/main/cpp/HumanTouch.h`, `engine/src/main/cpp/HumanTouch.cpp`, `engine/src/main/cpp/CMakeLists.txt`, `engine/src/main/cpp/LuaBindings.cpp`, `version.properties`, `AI_OPTIMIZE_LOG.md`
+- **验证结果**：C++ 数学断言测试、`:engine:testDebugUnitTest`、`:app:testDebugUnitTest`（216/216 全部通过）、`:app:assembleDebug`、`:app:assembleRelease` 全部通过。
+- **下一轮接力计划**：推进 **M2-2 本地持久化 KV 存储扩展 (`data.*`)**。
