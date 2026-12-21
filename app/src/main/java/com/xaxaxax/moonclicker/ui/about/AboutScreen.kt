@@ -1,8 +1,5 @@
 package com.xaxaxax.moonclicker.ui.about
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.clickable
@@ -11,6 +8,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,6 +44,8 @@ private const val REPO_URL = "https://github.com/kuomartin/MoonClicker"
 private const val ISSUES_URL = "$REPO_URL/issues"
 private const val LICENSE_URL = "$REPO_URL/blob/master/LICENSE"
 private const val QQ_GROUP_NUMBER = "399688980"
+private const val QQ_GROUP_URL =
+    "https://qun.qq.com/universal-share/share?ac=1&authKey=kPrYLOUT/mGtxqZ8twDS0daxJaQi78RYYYkTrdxnTTgT6LLX%2BLQcm5G/IRXZN/Oj&busi_data=eyJncm91cENvZGUiOiIzOTk2ODg5ODAiLCJ0b2tlbiI6IjhaQXkvcXBFRXVFdmZsMG9kWmN6eTJCMlVqOHRKbEVOSmFNMGFMNWhwQnN4SUp2cHQxQWpaWGZQUDdtMDNRN2kiLCJ1aW4iOiIyODk3MDcyNjQ4In0=&data=WCkCa1rmHZ0DT263e0YNQKOfJQy0oFJa-bN3FvWq0xpyEwisVmzo_UhJPnx5Uo68PwQAp25wlmxYmJN6DGebQeCGwVczMT0M9xi7PClGApE&from=tim&svctype=5&tempid=h5_group_info"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,13 +66,11 @@ fun AboutScreen(
     }
 
     fun openUrl(url: String) {
-        context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
-    }
-
-    fun copyQqGroup() {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText("QQ Group", QQ_GROUP_NUMBER))
-        Toast.makeText(context, "已复制 Q 群号：$QQ_GROUP_NUMBER", Toast.LENGTH_SHORT).show()
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+        }.onFailure {
+            Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+        }
     }
 
     Scaffold(
@@ -89,6 +88,7 @@ fun AboutScreen(
         Column(
             modifier = Modifier
                 .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
                 .fillMaxWidth()
                 .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -118,9 +118,9 @@ fun AboutScreen(
                 onClick = {},
             )
             AboutLinkRow(
-                label = "交流 Q 群（点击复制）",
+                label = "交流 Q 群（点击加群）",
                 value = QQ_GROUP_NUMBER,
-                onClick = ::copyQqGroup,
+                onClick = { openUrl(QQ_GROUP_URL) },
             )
             AboutLinkRow(
                 label = "版本更新",

@@ -207,14 +207,14 @@ fun SettingsScreen(
                     .clickable {
                         Toast.makeText(context, "当前为二次开发版本，暂未发布正式版", Toast.LENGTH_SHORT).show()
                     }
-                    .padding(vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = "版本更新", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        text = "暂未发布正式版 · 二次开发 Q群 399688980",
+                        text = "暂未发布正式版",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

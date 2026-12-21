@@ -94,3 +94,11 @@
   3. 新增 `PikafishNnueManager` 与设置页 `PikafishSettingsSection`（样式对齐“文字识别”区块），支持一键从 `1hwsawf/luaegg` Releases 下载 `pikafish.nnue` 至 `pikafish/pikafish.nnue`，带实时进度条、取消与卸载。
 - **修改文件**：`ScriptSubscriptionManager.kt`, `ScriptsViewModel.kt`, `ScriptsScreen.kt`, `PikafishNnueManager.kt`, `PikafishSettingsSection.kt`, `SettingsScreen.kt`, `version.properties`
 - **验证结果**：`:app:testDebugUnitTest`、`:engine:testDebugUnitTest`、`:app:assembleRelease`（arm64-v8a R8 签名包）全部通过。
+
+## 2026-12-21 v1.1.12（界面微调：版本更新对齐与关于页 Q 群跳转链接）
+- **优先级**：用户界面微调（P3）
+- **改动摘要**：
+  1. `SettingsScreen` 中「版本更新」行补齐 `horizontal = 16.dp, vertical = 12.dp` 内边距，与下方「关于」「开发者选项」严格对齐；副标题精简为 `暂未发布正式版`，不再重复显示 Q 群号。
+  2. `AboutScreen` 中「交流 Q 群」点击改为直接跳转官方加群链接，并增加页面垂直滚动支持。
+- **修改文件**：`SettingsScreen.kt`, `AboutScreen.kt`, `version.properties`
+- **验证结果**：`:app:testDebugUnitTest`、`:app:assembleRelease`（arm64-v8a R8 签名包）全部通过。
