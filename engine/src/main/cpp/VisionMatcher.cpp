@@ -11,6 +11,13 @@
 #include <array>
 #include <cmath>
 #include <sys/stat.h>
+#include <cstddef>
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#define MOONCLICKER_HAS_NEON 1
+#else
+#define MOONCLICKER_HAS_NEON 0
+#endif
 
 #define VM_LOG_TAG "VisionMatcher"
 #define VMLOGE(...) __android_log_print(ANDROID_LOG_ERROR, VM_LOG_TAG, __VA_ARGS__)
@@ -28,10 +35,31 @@ void VisionMatcher::logicalSize(int &width, int &height) const {
 }
 
 void VisionMatcher::onFrame(const cv::Mat &frame) {
+    // 優先從 3 槽緩衝池挑一個無人持有的 Mat（refcount == 1）複用記憶體，並在鎖外完成複製，
+    // 讓 snapshot() 只需 O(1) 淺拷貝（零 memcpy）且大幅縮短 frameMutex 持鎖時間。
+    cv::Mat nextFrame;
+    for (size_t i = 0; i < framePool.size(); ++i) {
+        size_t idx = (framePoolCursor + i) % framePool.size();
+        cv::Mat &slot = framePool[idx];
+        if (!slot.empty() && slot.u != nullptr && slot.u->refcount == 1) {
+            nextFrame = slot;
+            framePoolCursor = (idx + 1) % framePool.size();
+            break;
+        }
+    }
+    frame.copyTo(nextFrame);
+    // 將新分配或複用的槽位記回緩衝池
+    for (auto &slot : framePool) {
+        if (slot.empty() || (slot.u != nullptr && slot.u == nextFrame.u)) {
+            slot = nextFrame;
+            break;
+        }
+    }
+
     {
         std::lock_guard<std::mutex> lock(frameMutex);
         if (stopped) return;
-        frame.copyTo(latestFrame);
+        latestFrame = std::move(nextFrame);
         frames++;
         if (frames == 1) {
             // 只印第一張。「vision 永遠比對不到」最常見的原因是影格根本沒進來，
@@ -119,9 +147,8 @@ cv::Mat VisionMatcher::templateFor(const VisionRequest &request) {
 cv::Mat VisionMatcher::snapshot() {
     if (framePinned) return pinnedFrame;
     std::lock_guard<std::mutex> lock(frameMutex);
-    cv::Mat frame;
-    latestFrame.copyTo(frame);
-    return frame;
+    // latestFrame 發佈後永不原地修改，直接回傳引用計數淺拷貝（零複製）。
+    return latestFrame;
 }
 
 void VisionMatcher::pinFrame() {
@@ -280,25 +307,37 @@ std::vector<std::vector<VisionHit>> VisionMatcher::matchEach(const std::vector<V
         cv::Mat templateImage = templateFor(request);
         if (templateImage.empty()) continue;
 
-        const cv::Mat &base = baseFrameFor(request.scale, request.gray);
         cv::Mat target;
-        int offsetX = 0;
-        int offsetY = 0;
+        double logicalOffsetX = 0.0;
+        double logicalOffsetY = 0.0;
 
         if (request.hasRoi && request.roi.width > 0 && request.roi.height > 0) {
-            // ROI 是邏輯座標，影格現在也是邏輯空間，直接套用縮放即可，不需要座標轉換。
-            int x = std::max(0, static_cast<int>(request.roi.x * request.scale));
-            int y = std::max(0, static_cast<int>(request.roi.y * request.scale));
-            int w = std::min(static_cast<int>(request.roi.width * request.scale), base.cols - x);
-            int h = std::min(static_cast<int>(request.roi.height * request.scale), base.rows - y);
+            // ROI 預裁剪加速：先在原始邏輯影格裁出 ROI 再做 resize / cvtColor，避免對整張全屏做無用運算。
+            cv::Rect roiRect = clampRoi(frame, true, request.roi);
+            if (roiRect.empty()) continue;
 
-            if (w < templateImage.cols || h < templateImage.rows) continue;
-
-            target = base(cv::Rect(x, y, w, h));
-            offsetX = x;
-            offsetY = y;
+            cv::Mat cropped = frame(roiRect);
+            if (request.scale < 1.0) {
+                cv::Mat resized;
+                cv::resize(cropped, resized, cv::Size(), request.scale, request.scale, cv::INTER_LINEAR);
+                cropped = resized;
+            }
+            if (request.gray) {
+                cv::Mat grayCrop;
+                if (cropped.channels() == 4) {
+                    cv::cvtColor(cropped, grayCrop, cv::COLOR_RGBA2GRAY);
+                } else if (cropped.channels() == 3) {
+                    cv::cvtColor(cropped, grayCrop, cv::COLOR_RGB2GRAY);
+                } else {
+                    grayCrop = cropped;
+                }
+                cropped = grayCrop;
+            }
+            target = cropped;
+            logicalOffsetX = roiRect.x;
+            logicalOffsetY = roiRect.y;
         } else {
-            target = base;
+            target = baseFrameFor(request.scale, request.gray);
         }
 
         if (target.cols < templateImage.cols || target.rows < templateImage.rows) continue;
@@ -317,8 +356,8 @@ std::vector<std::vector<VisionHit>> VisionMatcher::matchEach(const std::vector<V
             // 回到未縮放的影格空間——影格本身已經是邏輯空間，不需要再轉一次。
             VisionHit hit;
             hit.found = true;
-            hit.x = (maxLoc.x + offsetX) / request.scale;
-            hit.y = (maxLoc.y + offsetY) / request.scale;
+            hit.x = logicalOffsetX + maxLoc.x / request.scale;
+            hit.y = logicalOffsetY + maxLoc.y / request.scale;
             hit.w = templateImage.cols / request.scale;
             hit.h = templateImage.rows / request.scale;
             hit.cx = hit.x + hit.w / 2.0;
@@ -337,24 +376,47 @@ std::vector<std::vector<VisionHit>> VisionMatcher::matchEach(const std::vector<V
 
 namespace {
 
-inline bool channelMatches(uint8_t actual, uint8_t target, int tol) {
-    return std::abs(static_cast<int>(actual) - static_cast<int>(target)) <= tol;
-}
+struct PreparedColor {
+    uint8_t rMin, rSpan;
+    uint8_t gMin, gSpan;
+    uint8_t bMin, bSpan;
+
+    static PreparedColor from(const ColorSpec &spec, int pointTol, int defaultTol) {
+        int tr, tg, tb;
+        if (pointTol >= 0) {
+            tr = tg = tb = pointTol;
+        } else if (spec.hasBias) {
+            tr = spec.dr;
+            tg = spec.dg;
+            tb = spec.db;
+        } else {
+            tr = tg = tb = defaultTol;
+        }
+        auto makeRange = [](uint8_t target, int tol) -> std::pair<uint8_t, uint8_t> {
+            int lo = std::max(0, static_cast<int>(target) - tol);
+            int hi = std::min(255, static_cast<int>(target) + tol);
+            return {static_cast<uint8_t>(lo), static_cast<uint8_t>(hi - lo)};
+        };
+        auto [rLo, rSp] = makeRange(spec.r, tr);
+        auto [gLo, gSp] = makeRange(spec.g, tg);
+        auto [bLo, bSp] = makeRange(spec.b, tb);
+        return PreparedColor{rLo, rSp, gLo, gSp, bLo, bSp};
+    }
+
+    inline bool matches(const uint8_t *px) const {
+        return static_cast<uint8_t>(px[0] - rMin) <= rSpan &&
+               static_cast<uint8_t>(px[1] - gMin) <= gSpan &&
+               static_cast<uint8_t>(px[2] - bMin) <= bSpan;
+    }
+};
+
+struct PreparedOffset {
+    ptrdiff_t byteOffset;
+    PreparedColor color;
+};
 
 inline bool specMatches(const uint8_t *px, const ColorSpec &spec, int pointTol, int defaultTol) {
-    int tr, tg, tb;
-    if (pointTol >= 0) {
-        tr = tg = tb = pointTol;
-    } else if (spec.hasBias) {
-        tr = spec.dr;
-        tg = spec.dg;
-        tb = spec.db;
-    } else {
-        tr = tg = tb = defaultTol;
-    }
-    return channelMatches(px[0], spec.r, tr) &&
-           channelMatches(px[1], spec.g, tg) &&
-           channelMatches(px[2], spec.b, tb);
+    return PreparedColor::from(spec, pointTol, defaultTol).matches(px);
 }
 
 }  // namespace
@@ -418,43 +480,84 @@ std::vector<ColorHit> VisionMatcher::findMultiColor(const ColorSpec &firstColor,
     if (startX > endX || startY > endY) return hits;
 
     const int channels = frame.channels();
+    const ptrdiff_t rowStep = static_cast<ptrdiff_t>(frame.step[0]);
     const int stride = std::max(1, step);
     const long long minDistSq = minDistance > 1
             ? static_cast<long long>(minDistance) * static_cast<long long>(minDistance)
             : 0;
 
+    // 預先編譯首點與所有相對偏移點的位元組位移及無分支區間，消除內層迴圈重複計算。
+    const PreparedColor firstPrep = PreparedColor::from(firstColor, -1, defaultTolerance);
+    std::vector<PreparedOffset> prepOffsets;
+    prepOffsets.reserve(offsets.size());
+    for (const auto &off : offsets) {
+        ptrdiff_t byteOff = static_cast<ptrdiff_t>(off.y) * rowStep +
+                            static_cast<ptrdiff_t>(off.x) * channels;
+        prepOffsets.push_back(PreparedOffset{
+                byteOff,
+                PreparedColor::from(off.color, off.tolerance, defaultTolerance),
+        });
+    }
+
+    auto verifyAndRecord = [&](const uint8_t *px, int x, int y) -> bool {
+        for (const auto &off : prepOffsets) {
+            if (!off.color.matches(px + off.byteOffset)) return false;
+        }
+        if (minDistSq > 0) {
+            for (const auto &existing : hits) {
+                long long dx = static_cast<long long>(x) - existing.x;
+                long long dy = static_cast<long long>(y) - existing.y;
+                if (dx * dx + dy * dy < minDistSq) return false;
+            }
+        }
+        hits.push_back(ColorHit{true, x, y});
+        return hits.size() >= limit;
+    };
+
+#if MOONCLICKER_HAS_NEON
+    const bool useNeon = (stride == 1 && channels == 4);
+    const uint8x16_t vRMin = vdupq_n_u8(firstPrep.rMin);
+    const uint8x16_t vRSpan = vdupq_n_u8(firstPrep.rSpan);
+    const uint8x16_t vGMin = vdupq_n_u8(firstPrep.gMin);
+    const uint8x16_t vGSpan = vdupq_n_u8(firstPrep.gSpan);
+    const uint8x16_t vBMin = vdupq_n_u8(firstPrep.bMin);
+    const uint8x16_t vBSpan = vdupq_n_u8(firstPrep.bSpan);
+#endif
+
     for (int y = startY; y <= endY; y += stride) {
         const uint8_t *row = frame.ptr<uint8_t>(y);
-        for (int x = startX; x <= endX; x += stride) {
-            const uint8_t *px = row + static_cast<size_t>(x) * channels;
-            if (!specMatches(px, firstColor, -1, defaultTolerance)) continue;
+        int x = startX;
 
-            bool allMatch = true;
-            for (const auto &off : offsets) {
-                const uint8_t *opx = frame.ptr<uint8_t>(y + off.y) +
-                                     static_cast<size_t>(x + off.x) * channels;
-                if (!specMatches(opx, off.color, off.tolerance, defaultTolerance)) {
-                    allMatch = false;
-                    break;
-                }
-            }
-            if (!allMatch) continue;
+#if MOONCLICKER_HAS_NEON
+        if (useNeon) {
+            // ARM64 NEON 一次向量化比對 16 個 RGBA 像素，未命中整批直接跳過。
+            for (; x + 15 <= endX; x += 16) {
+                const uint8_t *px = row + static_cast<size_t>(x) * 4;
+                uint8x16x4_t rgba = vld4q_u8(px);
+                uint8x16_t rOk = vcleq_u8(vsubq_u8(rgba.val[0], vRMin), vRSpan);
+                uint8x16_t gOk = vcleq_u8(vsubq_u8(rgba.val[1], vGMin), vGSpan);
+                uint8x16_t bOk = vcleq_u8(vsubq_u8(rgba.val[2], vBMin), vBSpan);
+                uint8x16_t mask = vandq_u8(vandq_u8(rOk, gOk), bOk);
+                if (vmaxvq_u8(mask) == 0) continue;
 
-            if (minDistSq > 0) {
-                bool tooClose = false;
-                for (const auto &existing : hits) {
-                    long long dx = static_cast<long long>(x) - existing.x;
-                    long long dy = static_cast<long long>(y) - existing.y;
-                    if (dx * dx + dy * dy < minDistSq) {
-                        tooClose = true;
-                        break;
+                alignas(16) uint8_t lanes[16];
+                vst1q_u8(lanes, mask);
+                for (int lane = 0; lane < 16; ++lane) {
+                    if (lanes[lane] != 0) {
+                        int cx = x + lane;
+                        if (verifyAndRecord(px + static_cast<size_t>(lane) * 4, cx, y)) {
+                            return hits;
+                        }
                     }
                 }
-                if (tooClose) continue;
             }
+        }
+#endif
 
-            hits.push_back(ColorHit{true, x, y});
-            if (hits.size() >= limit) return hits;
+        for (; x <= endX; x += stride) {
+            const uint8_t *px = row + static_cast<size_t>(x) * channels;
+            if (!firstPrep.matches(px)) continue;
+            if (verifyAndRecord(px, x, y)) return hits;
         }
     }
 

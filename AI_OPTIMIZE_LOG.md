@@ -237,3 +237,16 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:engine:testDebugUnitTest` 全部通过；`:app:assembleDebug`（含 arm64-v8a NDK 编译）0 错误通过。
 - **下一轮接力计划**：推进 `M2-6 多点找色快捷封装与色差工具` 或 `M1-1 多点找色与区域找图 SIMD/ROI 步长加速`。
+
+### [2026-12-22 08:22] M1-1 多点找色与区域找图 SIMD/ROI 步长加速 · v1.1.21 (VERSION_CODE=23)
+- **所属里程碑**：M1 核心引擎与性能跃迁
+- **核心新增/重构内容**：
+  - **零拷贝帧快照 + 三槽复用缓冲池**：重构 `VisionMatcher::onFrame` 与 `snapshot()`，通过 `refcount == 1` 槽位复用与锁外拷贝，让 `snapshot()` 从每次 10MB 深拷贝降至 O(1) 零拷贝引用返回，高频 `get_color` / `match_colors` / `find_multi_color` 消除巨量 memcpy 与锁竞争。
+  - **区域找图 ROI 预裁剪**：在 `VisionMatcher::matchEach` 中对带 ROI 的模板匹配先裁剪 ROI 再执行 `cv::resize` 与 `cv::cvtColor`，避免对整张全屏影格做无效缩放与灰度转换。
+  - **ARM64 NEON SIMD 多点找色加速**：预编译 `PreparedColor` 无分支区间与 `PreparedOffset` 字节偏移表；在 ARM64 RGBA 4 通道步长 1 场景下启用 NEON `vld4q_u8` 一次向量化筛选 16 个像素，未命中整批跳过，大幅降低 CPU 占用。
+- **修改文件清单**：
+  - `engine/src/main/cpp/VisionMatcher.h`
+  - `engine/src/main/cpp/VisionMatcher.cpp`
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:engine:testDebugUnitTest` 全部通过；`:app:assembleDebug`（含 arm64-v8a NEON C++ 编译）0 错误通过。
+- **下一轮接力计划**：推进 `M4-2 全局未捕获异常崩溃日志持久化` 或 `M3-4 脚本详情页日志导出与快速分享`。

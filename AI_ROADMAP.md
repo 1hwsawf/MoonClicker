@@ -5,7 +5,7 @@
 ---
 
 ## M1 核心引擎与性能跃迁
-- [ ] **M1-1 多点找色与区域找图 SIMD/ROI 步长加速**：优化 `VisionMatcher.cpp` 的像素遍历与 ROI 边界预裁剪，减少无用颜色空间转换与拷贝开销。
+- [x] **M1-1 多点找色与区域找图 SIMD/ROI 步长加速**：优化 `VisionMatcher.cpp` 的像素遍历与 ROI 边界预裁剪，减少无用颜色空间转换与拷贝开销。
 - [ ] **M1-2 截屏帧缓冲复用池**：优化 `LocalDisplayFramePump` 与 `FloatingScreenshotStore` 的 Bitmap/Buffer 复用，降低高频截屏场景 GC 抖动与 OOM 风险。
 - [ ] **M1-3 注入通道故障自动降级与恢复**：在 Shizuku / Root / 无障碍通道切换与异常断连时自动健康探测与无感重连。
 - [ ] **M1-4 Lua 引擎死循环毫秒级强杀增强**：完善 Lua `lua_sethook` 指令计数中断与原生阻塞调用（sleep/http/uci）统一取消令牌，确保任意死循环脚本可秒停。

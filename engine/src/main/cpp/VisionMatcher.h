@@ -198,6 +198,9 @@ private:
     mutable std::mutex frameMutex;
     std::condition_variable frameCv;
     cv::Mat latestFrame;
+    // 雙槽複用影格池（僅在 onFrame 執行緒使用），搭配 refcount==1 判定實現 snapshot() 零拷貝。
+    std::array<cv::Mat, 3> framePool;
+    size_t framePoolCursor = 0;
     uint64_t frames = 0;
     bool stopped = false;
 
