@@ -18,6 +18,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -27,6 +29,11 @@ import java.util.concurrent.atomic.AtomicReference
  * 免 Root、免 Shizuku，直接在本機螢幕上執行點擊/滑動手勢、按鍵動作、擷取視窗樹與截圖（Android 11+）。
  */
 class MoonClickerAccessibilityService : AccessibilityService() {
+
+    // 专用后台单线程执行截屏回调，避免在主线程拷贝 HardwareBuffer 引发卡顿/ANR
+    private val screenshotExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "A11yScreenshotWorker").apply { isDaemon = true }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -46,6 +53,8 @@ class MoonClickerAccessibilityService : AccessibilityService() {
         if (_instanceFlow.value === this) {
             _instanceFlow.value = null
         }
+        // 服务销毁时立即关闭截屏线程池，防止后台线程泄漏
+        screenshotExecutor.shutdownNow()
         Timber.i("MoonClickerAccessibilityService destroyed")
         super.onDestroy()
     }
@@ -104,25 +113,38 @@ class MoonClickerAccessibilityService : AccessibilityService() {
 
     /**
      * 透過 Android 11+ AccessibilityService.takeScreenshot 擷取本機實體螢幕。
-     * 回傳可繪製於 Canvas 的軟體 ARGB_8888 Bitmap。
+     * 在后台线程完成 HardwareBuffer -> 软件 ARGB_8888 Bitmap 拷贝，并在超时/异常时安全回收，防止主线程 ANR 与 OOM。
      */
     fun captureScreenBitmap(): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        if (screenshotExecutor.isShutdown) return null
         val latch = CountDownLatch(1)
         val ref = AtomicReference<Bitmap?>(null)
+        val abandoned = AtomicBoolean(false)
         try {
             takeScreenshot(
                 Display.DEFAULT_DISPLAY,
-                mainExecutor,
+                screenshotExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
                         val buffer = screenshot.hardwareBuffer
                         try {
+                            // 若调用方已超时放弃，直接释放底层 buffer，不再分配软件 Bitmap
+                            if (abandoned.get()) return
                             val hw = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
                             if (hw != null) {
-                                val sw = hw.copy(Bitmap.Config.ARGB_8888, false)
-                                hw.recycle()
-                                ref.set(sw)
+                                val sw = try {
+                                    hw.copy(Bitmap.Config.ARGB_8888, false)
+                                } finally {
+                                    if (!hw.isRecycled) hw.recycle()
+                                }
+                                if (sw != null) {
+                                    ref.set(sw)
+                                    // 二次检查：防止拷贝期间调用方超时导致 Bitmap 泄漏
+                                    if (abandoned.get()) {
+                                        ref.getAndSet(null)?.let { if (!it.isRecycled) it.recycle() }
+                                    }
+                                }
                             }
                         } catch (t: Throwable) {
                             Timber.w(t, "Failed to copy screenshot hardware buffer")
@@ -138,11 +160,23 @@ class MoonClickerAccessibilityService : AccessibilityService() {
                     }
                 },
             )
-            latch.await(2500L, TimeUnit.MILLISECONDS)
+            val completed = latch.await(2500L, TimeUnit.MILLISECONDS)
+            if (!completed) {
+                abandoned.set(true)
+                ref.getAndSet(null)?.let { if (!it.isRecycled) it.recycle() }
+                Timber.w("Accessibility takeScreenshot timed out")
+                return null
+            }
+            return ref.getAndSet(null)
         } catch (t: Throwable) {
+            abandoned.set(true)
+            ref.getAndSet(null)?.let { if (!it.isRecycled) it.recycle() }
+            if (t is InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
             Timber.w(t, "Accessibility takeScreenshot threw")
+            return null
         }
-        return ref.get()
     }
 
     /** 輸出與 ViewTreeQuery 相容的 JSON 視窗樹，供 Lua ui.* 與 MCP view_tree 使用。 */
