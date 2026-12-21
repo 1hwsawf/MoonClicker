@@ -134,6 +134,8 @@ class ScriptEngine private constructor(val run: ScriptRun) {
             // native 執行緒同步呼叫進來，不是 suspend context，emit 會掛住呼叫端。
             onLog = { line -> _logLines.tryEmit(line) },
             onEvent = ::onEvent,
+            nativeLibDir = context.applicationInfo.nativeLibraryDir,
+            externalFilesDir = context.getExternalFilesDir(null) ?: context.filesDir,
         )
 
         // 持鎖到 handle 寫入：腳本若立刻結束，收尾的 stop() 要等到這裡做完才看得到 handle。

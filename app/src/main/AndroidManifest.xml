@@ -100,6 +100,10 @@
             android:name=".notification.ScriptNotificationReceiver"
             android:exported="false"
         />
+        <receiver
+            android:name=".script.ScriptScheduleReceiver"
+            android:exported="false"
+        />
         <service
             android:name=".workbench.WorkbenchService"
             android:foregroundServiceType="specialUse"

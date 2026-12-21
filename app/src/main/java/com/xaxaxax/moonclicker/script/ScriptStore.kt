@@ -27,6 +27,9 @@ class ScriptStore @Inject constructor(
     private val _scripts = MutableStateFlow<List<Script>>(emptyList())
     val scripts: StateFlow<List<Script>> = _scripts.asStateFlow()
 
+    private val _sourceRevision = MutableStateFlow(0L)
+    val sourceRevision: StateFlow<Long> = _sourceRevision.asStateFlow()
+
     init {
         refresh()
     }
@@ -43,6 +46,13 @@ class ScriptStore @Inject constructor(
     /** 讀 `main.lua`。讀不到就回 null——UI 需要能區分「空腳本」與「檔案不見了」。 */
     fun readSource(script: Script): String? =
         runCatching { script.mainFile.readText() }.getOrNull()
+
+    /** 寫回 `main.lua` 並通知觀察者重新讀取。 */
+    fun writeSource(script: Script, content: String): Boolean = runCatching {
+        script.mainFile.writeText(content, Charsets.UTF_8)
+        _sourceRevision.value += 1L
+        true
+    }.onFailure { Timber.w(it, "Could not write ${script.mainFile.path}") }.getOrDefault(false)
 
     /** 腳本資料夾裡的圖片，也就是 `vision` 用得到的模板。 */
     fun templates(script: Script): List<File> =

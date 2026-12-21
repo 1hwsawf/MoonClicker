@@ -6,17 +6,23 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.navigation.toRoute
 import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.ScriptDetailRoute
 import com.xaxaxax.moonclicker.core.DisplayConfig
 import com.xaxaxax.moonclicker.core.DisplayInfo
 import com.xaxaxax.moonclicker.core.readDisplayInfo
+import com.xaxaxax.moonclicker.script.ScheduleMode
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.ScriptArchive
+import com.xaxaxax.moonclicker.script.ScriptSchedule
+import com.xaxaxax.moonclicker.script.ScriptScheduler
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.script.ScriptSessionState
 import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.script.ScriptTarget
+import com.xaxaxax.moonclicker.script.ScriptVariable
+import com.xaxaxax.moonclicker.script.ScriptVariableRule
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -30,13 +36,14 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
-import androidx.navigation.toRoute
 import java.io.File
 import javax.inject.Inject
 
 data class ScriptDetailUiState(
     val script: Script? = null,
     val source: String? = null,
+    val variables: List<ScriptVariable> = emptyList(),
+    val schedule: ScriptSchedule? = null,
     val templates: List<File> = emptyList(),
     val sharedData: Map<String, Any> = emptyMap(),
     val session: ScriptSessionState = ScriptSessionState(),
@@ -49,6 +56,7 @@ class ScriptDetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val store: ScriptStore,
     private val session: ScriptSession,
+    private val scheduler: ScriptScheduler,
     private val shizukuManager: ShizukuManager,
 ) : ViewModel() {
 
@@ -58,16 +66,27 @@ class ScriptDetailViewModel @Inject constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
-    val uiState: StateFlow<ScriptDetailUiState> = combine(
+    private val scriptContentFlow = combine(
         store.scripts,
+        store.sourceRevision,
+        scheduler.scheduleOf(scriptId),
+    ) { scripts, _, schedule ->
+        val script = scripts.firstOrNull { it.id == scriptId }
+        val source = script?.let(store::readSource)
+        Triple(script, source, schedule)
+    }
+
+    val uiState: StateFlow<ScriptDetailUiState> = combine(
+        scriptContentFlow,
         session.stateOf(scriptId),
         session.sharedData(scriptId),
         virtualDisplays,
-    ) { scripts, sessionState, sharedData, displays ->
-        val script = scripts.firstOrNull { it.id == scriptId }
+    ) { (script, source, schedule), sessionState, sharedData, displays ->
         ScriptDetailUiState(
             script = script,
-            source = script?.let(store::readSource),
+            source = source,
+            variables = source?.let(ScriptVariableRule::parse).orEmpty(),
+            schedule = schedule,
             templates = script?.let(store::templates).orEmpty(),
             sharedData = sharedData,
             session = sessionState,
@@ -110,6 +129,61 @@ class ScriptDetailViewModel @Inject constructor(
 
     fun stop() = session.stop(scriptId)
 
+    /** 保存修改后的 Lua 源码。 */
+    fun saveSource(newSource: String) {
+        val script = uiState.value.script ?: return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { store.writeSource(script, newSource) }
+            _message.value = if (ok) "源码已保存" else "保存源码失败"
+        }
+    }
+
+    /** 校验变量规则并将参数修改写回 `main.lua`。 */
+    fun saveVariables(variables: List<ScriptVariable>) {
+        val script = uiState.value.script ?: return
+        val currentSource = uiState.value.source ?: return
+        for (v in variables) {
+            val err = ScriptVariableRule.validate(v)
+            if (err != null) {
+                _message.value = err
+                return
+            }
+        }
+        val updatedSource = ScriptVariableRule.apply(currentSource, variables)
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { store.writeSource(script, updatedSource) }
+            _message.value = if (ok) "变量规则已保存并同步到脚本" else "写入脚本失败"
+        }
+    }
+
+    /** 保存或更新该脚本的定时任务。 */
+    fun saveSchedule(
+        enabled: Boolean,
+        mode: ScheduleMode,
+        hour: Int,
+        minute: Int,
+        intervalMinutes: Int,
+        repeat: Boolean,
+    ) {
+        scheduler.upsert(
+            ScriptSchedule(
+                scriptId = scriptId,
+                enabled = enabled,
+                mode = mode,
+                hour = hour,
+                minute = minute,
+                intervalMinutes = intervalMinutes,
+                repeat = repeat,
+            )
+        )
+        _message.value = if (enabled) "定时任务已保存并开启" else "定时任务已暂停"
+    }
+
+    fun removeSchedule() {
+        scheduler.remove(scriptId)
+        _message.value = "已清除该脚本的定时任务"
+    }
+
     fun export(uri: Uri) {
         val script = uiState.value.script ?: return
         viewModelScope.launch {
@@ -134,6 +208,7 @@ class ScriptDetailViewModel @Inject constructor(
             _message.value = context.getString(R.string.scripts_running_cannot_operate)
             return false
         }
+        scheduler.remove(script.id)
         return store.delete(script)
     }
 

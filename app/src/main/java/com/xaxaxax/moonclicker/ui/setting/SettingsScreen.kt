@@ -187,6 +187,8 @@ fun SettingsScreen(
         },
         onRequestOverlayPermission = { activityResultLauncher.launch(viewModel.getOverlayPermissionIntent()) },
         onFloatingControlEnabledChange = viewModel::setFloatingControlEnabled,
+        onAutoScreenshotEnabledChange = viewModel::setAutoScreenshotEnabled,
+        onAutoScreenshotIntervalSecChange = viewModel::setAutoScreenshotIntervalSec,
         onShowFloatingNow = viewModel::showFloatingControlNow,
         onHideFloatingNow = viewModel::hideFloatingControlNow,
         onToggleAfk = viewModel::toggleScreenOffAfk,
@@ -197,7 +199,27 @@ fun SettingsScreen(
         onNavigateToAbout = onNavigateToAbout,
         onNavigateToDeveloperOptions = onNavigateToDeveloperOptions,
         ocrSection = { OcrSettingsSection() },
-        updateRow = { UpdateRow(updateViewModel) },
+        updateRow = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        Toast.makeText(context, "当前为二次开发版本，暂未发布正式版", Toast.LENGTH_SHORT).show()
+                    }
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "版本更新", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "暂未发布正式版 · 二次开发 Q群 399688980",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
     )
 }
 
@@ -217,6 +239,8 @@ private fun SettingsScreenContent(
     onRequestWorkModeAuth: () -> Unit = {},
     onRequestOverlayPermission: () -> Unit = {},
     onFloatingControlEnabledChange: (Boolean) -> Unit = {},
+    onAutoScreenshotEnabledChange: (Boolean) -> Unit = {},
+    onAutoScreenshotIntervalSecChange: (Int) -> Unit = {},
     onShowFloatingNow: () -> Unit = {},
     onHideFloatingNow: () -> Unit = {},
     onToggleAfk: () -> Unit = {},
@@ -304,54 +328,7 @@ private fun SettingsScreenContent(
                             checked = uiState.emulatorAdaptMode,
                             onCheckedChange = onEmulatorAdaptModeChange,
                         )
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                        Text(
-                            text = stringResource(R.string.settings_emulator_current_screen, uiState.currentScreenSummary),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_emulator_res_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = { onApplyEmulatorResolution(1080, 2400, 420) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("1080×2400")
-                            }
-                            OutlinedButton(
-                                onClick = { onApplyEmulatorResolution(1080, 1920, 420) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("1080×1920")
-                            }
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = { onApplyEmulatorResolution(720, 1280, 320) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("720×1280")
-                            }
-                            OutlinedButton(
-                                onClick = onResetEmulatorResolution,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(stringResource(R.string.settings_emulator_reset_res))
-                            }
-                        }
+
                     }
                 }
 
@@ -363,6 +340,38 @@ private fun SettingsScreenContent(
                             checked = uiState.floatingControlEnabled,
                             onCheckedChange = onFloatingControlEnabledChange,
                         )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                        ToggleSettingItem(
+                            name = "自动定时截图",
+                            description = "开启后按间隔自动截屏保存到 floating_screenshots（后台静默保存，不占用悬浮按钮）",
+                            checked = uiState.autoScreenshotEnabled,
+                            onCheckedChange = onAutoScreenshotEnabledChange,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "间隔:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            listOf(3, 5, 10, 30, 60).forEach { sec ->
+                                val selected = uiState.autoScreenshotIntervalSec == sec
+                                if (selected) {
+                                    Button(onClick = { onAutoScreenshotIntervalSecChange(sec) }) {
+                                        Text("${sec}s")
+                                    }
+                                } else {
+                                    OutlinedButton(onClick = { onAutoScreenshotIntervalSecChange(sec) }) {
+                                        Text("${sec}s")
+                                    }
+                                }
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

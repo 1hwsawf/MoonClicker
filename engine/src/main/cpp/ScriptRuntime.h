@@ -47,6 +47,7 @@ struct HostMethods {
     jmethodID viewTree = nullptr;       // ()[B   UTF-8 JSON
     jmethodID replResult = nullptr;     // (JI[B)V   id, status, UTF-8 output
     jmethodID httpRequest = nullptr;    // (Ljava/lang/String;Ljava/lang/String;[BLjava/lang/String;I)[B
+    jmethodID uciRequest = nullptr;     // (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B
 };
 
 /** 必須與 com.xaxaxax.moonclicker.engine.ReplStatus 的 code 一致。 */

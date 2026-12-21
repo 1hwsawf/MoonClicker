@@ -5,7 +5,9 @@ import androidx.annotation.Keep
 import com.xaxaxax.moonclicker.DisplaySink
 import com.xaxaxax.moonclicker.IMoonClickerService
 import com.xaxaxax.moonclicker.MoonClickerAppTask
+import com.xaxaxax.moonclicker.uci.UciEngineManager
 import timber.log.Timber
+import java.io.File
 
 /**
  * 原生引擎唯一的 upcall 對象：`input.*` / `app.*` / `ui.*` / `device.*` / `data.*` 與 `screen` 的鏡像控制
@@ -31,7 +33,10 @@ internal class ScriptHost(
     private val onEvent: (type: Int, payload: String) -> Unit,
     /** REPL 模式下一段程式碼的結果；腳本模式不會被呼叫。 */
     private val onReplResult: (id: Long, status: Int, output: String) -> Unit = { _, _, _ -> },
+    nativeLibDir: String = "",
+    externalFilesDir: File? = null,
 ) : AutoCloseable {
+    private val uciManager = UciEngineManager(nativeLibDir = nativeLibDir, externalFilesDir = externalFilesDir)
     /** 記住每個 pointer 最後的位置，這樣 [pointerUp] 才知道要在哪裡放開。 */
     private val lastPoint = HashMap<Int, Pair<Int, Int>>()
 
@@ -228,7 +233,13 @@ internal class ScriptHost(
      * 腳本結束時放開還按著的 pointer、歸還鏡像，不把觸控卡在按下狀態，也不讓鏡像一直開著。
      * 這時已經沒有 Lua 堆疊可以拋錯，每一項各自吞掉失敗，不擋住後面的清理。
      */
+    /** 供 Lua `uci.*` 呼叫原生皮卡鱼等 UCI 引擎。 */
+    @Keep
+    fun uciRequest(action: String, arg1: String?, arg2: String?, arg3: String?): ByteArray =
+        uciManager.dispatch(action, arg1, arg2, arg3)
+
     override fun close() {
+        runCatching { uciManager.close() }.onFailure { Timber.e(it, "uciManager.close failed") }
         lastPoint.keys.toList().forEach { pointerId ->
             runCatching { pointerUp(pointerId) }.onFailure { Timber.e(it, "pointerUp($pointerId) failed") }
         }

@@ -163,6 +163,9 @@ public:
     /** 解析腳本相對路徑成絕對路徑。 */
     std::string resolvePath(const std::string &relative) const;
 
+    /** 將最新影格（或指定 ROI）存成 PNG 檔，成功回傳 true。 */
+    bool saveSnapshot(const std::string &absPath, bool hasRoi = false, const cv::Rect &roi = cv::Rect());
+
     /** 模板檔案是否讀得到——讓 Lua 端可以報出有意義的錯誤而不是靜默找不到。 */
     bool templateExists(const VisionRequest &request);
 

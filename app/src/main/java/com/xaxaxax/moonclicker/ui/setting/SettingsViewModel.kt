@@ -72,6 +72,8 @@ data class SettingsUiState(
     val virtualDeviceBusy: Boolean = false,
     val workMode: WorkMode = WorkMode.SHIZUKU,
     val floatingControlEnabled: Boolean = true,
+    val autoScreenshotEnabled: Boolean = false,
+    val autoScreenshotIntervalSec: Int = 5,
     val screenOffHardwareBacklight: Boolean = false,
     val hasOverlayPermission: Boolean = false,
     val isAfkActive: Boolean = false,
@@ -169,7 +171,11 @@ class SettingsViewModel @Inject constructor(
     private val emulatorState = combine(
         appSettings.emulatorAdaptMode,
         currentScreenSummary,
-    ) { adapt, screenSummary -> adapt to screenSummary }
+        appSettings.autoScreenshotEnabled,
+        appSettings.autoScreenshotIntervalSec,
+    ) { adapt, screenSummary, autoShot, autoShotSec ->
+        AutoShotAndEmulatorHolder(adapt, screenSummary, autoShot, autoShotSec)
+    }
 
     private val localState = combine(
         isRefreshing,
@@ -177,8 +183,17 @@ class SettingsViewModel @Inject constructor(
         virtualDeviceBusy,
         extraModeState,
         emulatorState,
-    ) { refreshing, virtualDevice, busy, extra, (emulatorAdapt, screenSummary) ->
-        LocalStateHolder(refreshing, virtualDevice, busy, extra, emulatorAdapt, screenSummary)
+    ) { refreshing, virtualDevice, busy, extra, emu ->
+        LocalStateHolder(
+            refreshing,
+            virtualDevice,
+            busy,
+            extra,
+            emu.emulatorAdaptMode,
+            emu.currentScreenSummary,
+            emu.autoScreenshotEnabled,
+            emu.autoScreenshotIntervalSec,
+        )
     }
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -203,6 +218,8 @@ class SettingsViewModel @Inject constructor(
             virtualDeviceBusy = local.busy,
             workMode = local.extra.workMode,
             floatingControlEnabled = local.extra.floatingControlEnabled,
+            autoScreenshotEnabled = local.autoScreenshotEnabled,
+            autoScreenshotIntervalSec = local.autoScreenshotIntervalSec,
             screenOffHardwareBacklight = local.extra.screenOffHardwareBacklight,
             hasOverlayPermission = local.extra.hasOverlayPermission,
             isAfkActive = local.extra.isAfkActive,
@@ -369,6 +386,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setFloatingControlEnabled(enabled: Boolean) = appSettings.setFloatingControlEnabled(enabled)
 
+    fun setAutoScreenshotEnabled(enabled: Boolean) = appSettings.setAutoScreenshotEnabled(enabled)
+
+    fun setAutoScreenshotIntervalSec(seconds: Int) = appSettings.setAutoScreenshotIntervalSec(seconds)
+
     fun showFloatingControlNow() {
         if (!Settings.canDrawOverlays(context)) {
             _message.value = context.getString(R.string.settings_overlay_permission_needed)
@@ -430,6 +451,13 @@ private data class ExtraModeStateHolder(
     val isAfkActive: Boolean,
 )
 
+private data class AutoShotAndEmulatorHolder(
+    val emulatorAdaptMode: Boolean,
+    val currentScreenSummary: String,
+    val autoScreenshotEnabled: Boolean,
+    val autoScreenshotIntervalSec: Int,
+)
+
 private data class LocalStateHolder(
     val refreshing: Boolean,
     val virtualDevice: Boolean,
@@ -437,6 +465,8 @@ private data class LocalStateHolder(
     val extra: ExtraModeStateHolder,
     val emulatorAdaptMode: Boolean,
     val currentScreenSummary: String,
+    val autoScreenshotEnabled: Boolean,
+    val autoScreenshotIntervalSec: Int,
 )
 
 private data class PermissionsStateHolder(

@@ -64,3 +64,10 @@
   - **P0**：修复既有单元测试 `ScriptSessionTest` 的 `ClassCastException`。
   - **P1**：优化 `LocalDisplayFramePump` 与 `FloatingScreenshotStore` 的内存复用与截屏帧率。
   - **P2**：补全 Lua 实用 API（如随机偏移防检测点击、多点找色 `findMultiColor` 等）。
+
+## v1.1.9 (VERSION_CODE=11) - 2026-12-22
+- **皮卡鱼原生 UCI 引擎集成**：交叉编译 `arm64-v8a` 版 `libpikafish.so`（`-DNNUE_EMBEDDING_OFF`，独立外置 `pikafish.nnue`），新增 `UciEngineManager` 多实例进程池与 Lua `uci.info` / `uci.start` / `uci.bestmove` / `uci.command` / `uci.stop` API。
+- **自动截图能力**：新增 Lua `screen.save(path?, roi?)` 与设置页后台定时自动截图开关及间隔配置（3s/5s/10s/30s/60s）。
+- **脚本定时运行**：新增 `ScriptScheduler` + `ScriptScheduleReceiver`，支持每日固定时间与间隔循环自动触发，在脚本详情页可直接配置。
+- **脚本编辑与变量规则**：升级 `ScriptDetailScreen`，新增 `ScriptVariableRule`（支持 `-- @var` 规则注释与顶层简单变量自动识别、范围/选项/开关/文本可视化修改与校验写回）以及内嵌源码编辑保存。
+- **脚本精灵风格悬浮球 & 快捷键 & UI 调整**：重构 `FloatingControlService` 为脚本精灵风格矢量悬浮球，支持拖动自动贴边吸附、闲置半透明、切换脚本、启动/暂停/停止与熄屏挂机（移除悬浮截屏按钮）；支持音量减快捷键快速停止脚本（兼容 Shizuku/Root/无障碍）；移除设置页分辨率切换栏；关于页及更新栏加入二次开发说明、Q群 `399688980`（点击复制）及「版本更新：暂未发布正式版」。

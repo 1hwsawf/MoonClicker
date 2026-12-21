@@ -4,6 +4,7 @@
 
 #include <opencv2/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
+#include <filesystem>
 #include <android/log.h>
 
 #include <algorithm>
@@ -460,3 +461,21 @@ std::vector<ColorHit> VisionMatcher::findMultiColor(const ColorSpec &firstColor,
     return hits;
 }
 
+
+
+bool VisionMatcher::saveSnapshot(const std::string &absPath, bool hasRoi, const cv::Rect &roi) {
+    cv::Mat frame = snapshot();
+    if (frame.empty()) return false;
+    cv::Mat out = frame;
+    if (hasRoi) {
+        cv::Rect area = clampRoi(frame, true, roi);
+        if (area.width <= 0 || area.height <= 0) return false;
+        out = frame(area);
+    }
+    std::error_code ec;
+    std::filesystem::path p(absPath);
+    if (p.has_parent_path()) {
+        std::filesystem::create_directories(p.parent_path(), ec);
+    }
+    return cv::imwrite(absPath, out);
+}

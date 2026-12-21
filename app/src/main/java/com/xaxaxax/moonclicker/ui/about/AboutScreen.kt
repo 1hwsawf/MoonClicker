@@ -1,5 +1,8 @@
 package com.xaxaxax.moonclicker.ui.about
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.clickable
@@ -41,6 +44,7 @@ import kotlin.time.Duration.Companion.milliseconds
 private const val REPO_URL = "https://github.com/kuomartin/MoonClicker"
 private const val ISSUES_URL = "$REPO_URL/issues"
 private const val LICENSE_URL = "$REPO_URL/blob/master/LICENSE"
+private const val QQ_GROUP_NUMBER = "399688980"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,20 +55,23 @@ fun AboutScreen(
     val context = LocalContext.current
     val message by viewModel.message.collectAsState()
 
-    // 連點解鎖時每一下都要立刻有回饋；系統的 Toast 佇列預設會排隊播放，快速連點會讓提示
-    // 卡在上一個還沒播完，感覺像「點了沒反應」。蓋掉前一個而不是排隊，比照 Android 系統
-    // 開發人員選項自己的做法。
     var activeToast by remember { mutableStateOf<Toast?>(null) }
     LaunchedEffect(message) {
         val text = message ?: return@LaunchedEffect
         activeToast?.cancel()
         activeToast = Toast.makeText(context, text, Toast.LENGTH_SHORT).apply { show() }
-        delay(2000.milliseconds) // 2000ms for LENGTH_SHORT, 3500 for LENGTH_LONG
+        delay(2000.milliseconds)
         viewModel.consumeMessage()
     }
 
     fun openUrl(url: String) {
         context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+    }
+
+    fun copyQqGroup() {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("QQ Group", QQ_GROUP_NUMBER))
+        Toast.makeText(context, "已复制 Q 群号：$QQ_GROUP_NUMBER", Toast.LENGTH_SHORT).show()
     }
 
     Scaffold(
@@ -86,15 +93,13 @@ fun AboutScreen(
                 .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // painterResource() 不支援 adaptive-icon XML（mipmap-anydpi/ic_launcher.xml），
-            // 用 Coil 的 AsyncImage 走 Drawable 載入才吃得下這個格式。
             AsyncImage(
                 model = R.mipmap.ic_launcher,
                 contentDescription = null,
                 modifier = Modifier.size(72.dp),
             )
             Text(
-                text = stringResource(R.string.app_name),
+                text = "${stringResource(R.string.app_name)} · 二次开发版",
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -106,6 +111,26 @@ fun AboutScreen(
             )
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+
+            AboutLinkRow(
+                label = "二次开发说明",
+                value = "基于开源 MoonClicker 二次开发（集成皮卡鱼 UCI 引擎、定时运行、变量规则编辑与精灵悬浮球）",
+                onClick = {},
+            )
+            AboutLinkRow(
+                label = "交流 Q 群（点击复制）",
+                value = QQ_GROUP_NUMBER,
+                onClick = ::copyQqGroup,
+            )
+            AboutLinkRow(
+                label = "版本更新",
+                value = "暂未发布正式版",
+                onClick = {
+                    Toast.makeText(context, "当前为二次开发版本，暂未发布正式版", Toast.LENGTH_SHORT).show()
+                },
+            )
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             AboutLinkRow(
                 label = stringResource(R.string.about_source_code),
@@ -132,7 +157,7 @@ private fun AboutLinkRow(label: String, value: String, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 12.dp),
+            .padding(vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(text = label, style = MaterialTheme.typography.bodyLarge)

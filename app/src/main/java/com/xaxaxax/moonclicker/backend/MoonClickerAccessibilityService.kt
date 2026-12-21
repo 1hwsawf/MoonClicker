@@ -45,6 +45,14 @@ class MoonClickerAccessibilityService : AccessibilityService() {
         // 僅按需查詢視窗樹與執行手勢，不主動消費事件。
     }
 
+    override fun onKeyEvent(event: KeyEvent?): Boolean {
+        if (event != null && event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.action == KeyEvent.ACTION_DOWN) {
+            val handled = onVolumeDownStop?.invoke() == true
+            if (handled) return true
+        }
+        return super.onKeyEvent(event)
+    }
+
     override fun onInterrupt() {
         Timber.w("MoonClickerAccessibilityService interrupted")
     }
@@ -259,6 +267,10 @@ class MoonClickerAccessibilityService : AccessibilityService() {
     companion object {
         private const val MAX_DEPTH = 48
         private const val MAX_NODES = 1500
+
+        /** 按下音量减时的全局停止回调，返回 true 表示已拦截并停止脚本。 */
+        @Volatile
+        var onVolumeDownStop: (() -> Boolean)? = null
 
         private val _instanceFlow = MutableStateFlow<MoonClickerAccessibilityService?>(null)
         val instanceFlow: StateFlow<MoonClickerAccessibilityService?> = _instanceFlow.asStateFlow()

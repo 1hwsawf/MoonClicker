@@ -141,6 +141,8 @@ class ReplSession private constructor(val target: ReplTarget) {
             // REPL 沒有跑完或出錯的終點，開關以 isOpen 表示。
             onEvent = { _, _ -> },
             onReplResult = ::onResult,
+            nativeLibDir = context.applicationInfo.nativeLibraryDir,
+            externalFilesDir = context.getExternalFilesDir(null) ?: context.filesDir,
         )
 
         synchronized(this) {

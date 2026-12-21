@@ -1461,6 +1461,191 @@ const luaL_Reg kHttp[] = {
         {nullptr,   nullptr},
 };
 
+static int lua_screen_save(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    requireVision(L, runtime);
+    std::string targetPath;
+    if (lua_isstring(L, 1)) {
+        std::string raw = lua_tostring(L, 1);
+        if (!raw.empty() && raw[0] == '/') {
+            targetPath = raw;
+        } else {
+            targetPath = runtime->vision().resolvePath(raw);
+        }
+    } else {
+        auto epochMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+        targetPath = runtime->vision().resolvePath("screenshots/shot_" + std::to_string(epochMs) + ".png");
+    }
+    cv::Rect roi;
+    bool hasRoi = false;
+    if (lua_istable(L, 2)) {
+        hasRoi = readRect(L, 2, roi);
+    }
+    bool ok = runtime->vision().saveSnapshot(targetPath, hasRoi, roi);
+    if (ok) {
+        lua_pushstring(L, targetPath.c_str());
+        return 1;
+    }
+    lua_pushnil(L);
+    lua_pushstring(L, "failed to save screenshot (no frame or invalid path)");
+    return 2;
+}
+
+static bool invokeHostUci(lua_State *L, ScriptRuntime *rt,
+                          const std::string &action,
+                          const std::string *arg1,
+                          const std::string *arg2,
+                          const std::string *arg3) {
+    JNIEnv *env = rt->env();
+    LocalRef<jstring> jAction(env, env->NewStringUTF(action.c_str()));
+    LocalRef<jstring> jArg1(env, arg1 ? env->NewStringUTF(arg1->c_str()) : nullptr);
+    LocalRef<jstring> jArg2(env, arg2 ? env->NewStringUTF(arg2->c_str()) : nullptr);
+    LocalRef<jstring> jArg3(env, arg3 ? env->NewStringUTF(arg3->c_str()) : nullptr);
+    LocalRef<jbyteArray> jResp(env, static_cast<jbyteArray>(
+            rt->hostObject(L, "uci", rt->host().uciRequest,
+                           jAction.get(), jArg1.get(), jArg2.get(), jArg3.get())));
+    if (jResp.get() == nullptr) return false;
+    jsize len = env->GetArrayLength(jResp.get());
+    std::string jsonStr(static_cast<size_t>(len), '\0');
+    if (len > 0) {
+        env->GetByteArrayRegion(jResp.get(), 0, len, reinterpret_cast<jbyte *>(jsonStr.data()));
+    }
+    lua_getglobal(L, "cjson");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        return false;
+    }
+    lua_getfield(L, -1, "decode");
+    lua_pushlstring(L, jsonStr.data(), jsonStr.size());
+    if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
+        lua_pop(L, 2);
+        return false;
+    }
+    lua_remove(L, -2);
+    return lua_istable(L, -1);
+}
+
+static int lua_uci_info(lua_State *L) {
+    auto *rt = self(L);
+    if (!invokeHostUci(L, rt, "info", nullptr, nullptr, nullptr)) {
+        lua_pushnil(L);
+        lua_pushstring(L, "uci bridge error");
+        return 2;
+    }
+    return 1;
+}
+
+static int lua_uci_start(lua_State *L) {
+    auto *rt = self(L);
+    std::string optsJson = lua_istable(L, 1) ? encodeHeadersTableToJson(L, 1) : "";
+    if (!invokeHostUci(L, rt, "start", optsJson.empty() ? nullptr : &optsJson, nullptr, nullptr)) {
+        lua_pushnil(L);
+        lua_pushstring(L, "uci bridge error");
+        return 2;
+    }
+    lua_getfield(L, -1, "ok");
+    bool ok = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    if (ok) {
+        lua_getfield(L, -1, "handle");
+        lua_remove(L, -2);
+        return 1;
+    }
+    lua_pushnil(L);
+    lua_getfield(L, -2, "error");
+    lua_remove(L, -3);
+    return 2;
+}
+
+static int lua_uci_bestmove(lua_State *L) {
+    auto *rt = self(L);
+    std::string handle = luaL_checkstring(L, 1);
+    std::string fen = luaL_checkstring(L, 2);
+    std::string optsJson = lua_istable(L, 3) ? encodeHeadersTableToJson(L, 3) : "";
+    if (!invokeHostUci(L, rt, "bestmove", &handle, &fen, optsJson.empty() ? nullptr : &optsJson)) {
+        lua_pushnil(L);
+        lua_pushstring(L, "uci bridge error");
+        return 2;
+    }
+    lua_getfield(L, -1, "ok");
+    bool ok = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    if (ok) {
+        return 1;
+    }
+    lua_pushnil(L);
+    lua_getfield(L, -2, "error");
+    lua_remove(L, -3);
+    return 2;
+}
+
+static int lua_uci_command(lua_State *L) {
+    auto *rt = self(L);
+    std::string handle = luaL_checkstring(L, 1);
+    std::string cmd = luaL_checkstring(L, 2);
+    std::string optsJson;
+    if (lua_istable(L, 3)) {
+        optsJson = encodeHeadersTableToJson(L, 3);
+    } else if (lua_isstring(L, 3)) {
+        lua_newtable(L);
+        lua_pushvalue(L, 3);
+        lua_setfield(L, -2, "wait_for");
+        if (lua_isnumber(L, 4)) {
+            lua_pushvalue(L, 4);
+            lua_setfield(L, -2, "timeout_ms");
+        }
+        optsJson = encodeHeadersTableToJson(L, lua_gettop(L));
+        lua_pop(L, 1);
+    }
+    if (!invokeHostUci(L, rt, "command", &handle, &cmd, optsJson.empty() ? nullptr : &optsJson)) {
+        lua_pushnil(L);
+        lua_pushstring(L, "uci bridge error");
+        return 2;
+    }
+    lua_getfield(L, -1, "ok");
+    bool ok = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    if (ok) {
+        lua_getfield(L, -1, "lines");
+        lua_remove(L, -2);
+        return 1;
+    }
+    lua_pushnil(L);
+    lua_getfield(L, -2, "error");
+    lua_remove(L, -3);
+    return 2;
+}
+
+static int lua_uci_stop(lua_State *L) {
+    auto *rt = self(L);
+    std::string handle;
+    bool hasHandle = false;
+    if (lua_isstring(L, 1)) {
+        handle = lua_tostring(L, 1);
+        hasHandle = true;
+    }
+    if (!invokeHostUci(L, rt, "stop", hasHandle ? &handle : nullptr, nullptr, nullptr)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    lua_getfield(L, -1, "ok");
+    bool ok = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 2);
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+const luaL_Reg kUci[] = {
+        {"info",     lua_uci_info},
+        {"start",    lua_uci_start},
+        {"bestmove", lua_uci_bestmove},
+        {"command",  lua_uci_command},
+        {"stop",     lua_uci_stop},
+        {nullptr,    nullptr},
+};
+
+
 
 }  // namespace
 
@@ -1485,6 +1670,10 @@ void registerApi(lua_State *L, ScriptRuntime *runtime) {
     lua_pushcclosure(L, lua_screen_stop_mirror, 1);
     lua_setfield(L, -2, "stop_mirror");
 
+    lua_pushlightuserdata(L, runtime);
+    lua_pushcclosure(L, lua_screen_save, 1);
+    lua_setfield(L, -2, "save");
+
     lua_newtable(L);
     lua_pushlightuserdata(L, runtime);
     lua_pushcclosure(L, lua_screen_index, 1);
@@ -1498,6 +1687,7 @@ void registerApi(lua_State *L, ScriptRuntime *runtime) {
     registerModule(L, runtime, "device", kDevice);
     registerModule(L, runtime, "data", kData);
     registerModule(L, runtime, "http", kHttp);
+    registerModule(L, runtime, "uci", kUci);
     registerUi(L, runtime);
 }
 

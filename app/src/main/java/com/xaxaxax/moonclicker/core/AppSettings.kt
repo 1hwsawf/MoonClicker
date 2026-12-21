@@ -218,6 +218,29 @@ class AppSettings @Inject constructor(
         _emulatorAdaptMode.value = enabled
     }
 
+    private val _autoScreenshotEnabled =
+        MutableStateFlow(prefs.getBoolean(KEY_AUTO_SCREENSHOT_ENABLED, false))
+
+    /** 是否开启自动定时截图（悬浮控制条运行时按间隔自动截图保存）。 */
+    val autoScreenshotEnabled: StateFlow<Boolean> = _autoScreenshotEnabled.asStateFlow()
+
+    fun setAutoScreenshotEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_AUTO_SCREENSHOT_ENABLED, enabled) }
+        _autoScreenshotEnabled.value = enabled
+    }
+
+    private val _autoScreenshotIntervalSec =
+        MutableStateFlow(prefs.getInt(KEY_AUTO_SCREENSHOT_INTERVAL_SEC, 5).coerceIn(1, 3600))
+
+    /** 自动截图间隔（秒）。 */
+    val autoScreenshotIntervalSec: StateFlow<Int> = _autoScreenshotIntervalSec.asStateFlow()
+
+    fun setAutoScreenshotIntervalSec(seconds: Int) {
+        val clamped = seconds.coerceIn(1, 3600)
+        prefs.edit { putInt(KEY_AUTO_SCREENSHOT_INTERVAL_SEC, clamped) }
+        _autoScreenshotIntervalSec.value = clamped
+    }
+
     companion object {
         private const val PREFS_NAME = "moonclicker_settings"
         private const val KEY_AUTO_FULLSCREEN = "auto_open_fullscreen"
@@ -236,6 +259,8 @@ class AppSettings @Inject constructor(
         private const val KEY_FLOATING_CONTROL_ENABLED = "floating_control_enabled"
         private const val KEY_SCREEN_OFF_HARDWARE_BACKLIGHT = "screen_off_hardware_backlight"
         private const val KEY_EMULATOR_ADAPT_MODE = "emulator_adapt_mode"
+        private const val KEY_AUTO_SCREENSHOT_ENABLED = "auto_screenshot_enabled"
+        private const val KEY_AUTO_SCREENSHOT_INTERVAL_SEC = "auto_screenshot_interval_sec"
 
         /**
          * [Activity.attachBaseContext] 跑在 Hilt 欄位注入完成之前，讀不到 [AppSettings] 實例，
