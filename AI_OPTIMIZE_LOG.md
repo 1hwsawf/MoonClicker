@@ -50,3 +50,17 @@
   - **P0**：修复既有单元测试 `ScriptSessionTest` 的 `ClassCastException`。
   - **P1**：优化 `LocalDisplayFramePump` 与 `FloatingScreenshotStore` 的内存复用与截屏帧率。
   - **P2**：补全 Lua 实用 API（如随机偏移防检测点击、多点找色 `findMultiColor` 等）。
+
+### 2026-12-22 02:37 (+09:00)
+- **【时间】** 2026-12-22 02:37 (+09:00)
+- **【优先级】** P0 稳定性与防崩溃
+- **【改动摘要】** 修复 `FloatingControlService.captureForMcp()` 中的三处稳定性隐患：将 `screenshotStore.record()` 的 PNG 写盘与旧文件清理移至 `Dispatchers.IO` 消除主线程磁盘 I/O 卡顿/ANR；引入 `isCapturing` 防连点重入保护并用 `try/finally` 确保异常或取消时必定恢复悬浮窗可见状态；优化 `removeOverlay()` 在主线程同步调用 `removeViewImmediate()` 避免服务销毁后触发 `WindowLeaked`。版本号递增至 `1.1.8` (`VERSION_CODE=10`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/FloatingControlService.kt`
+  - `version.properties`
+- **【验证结果】**
+  - `assembleDebug`（`arm64-v8a`）、`:app:testDebugUnitTest`（`backend.*`）及 `:engine:testDebugUnitTest` 全部通过。
+- **【遗留/下一步建议】**
+  - **P0**：修复既有单元测试 `ScriptSessionTest` 的 `ClassCastException`。
+  - **P1**：优化 `LocalDisplayFramePump` 与 `FloatingScreenshotStore` 的内存复用与截屏帧率。
+  - **P2**：补全 Lua 实用 API（如随机偏移防检测点击、多点找色 `findMultiColor` 等）。

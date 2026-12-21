@@ -67,6 +67,7 @@ class FloatingControlService : Service() {
     private var afkBtn: TextView? = null
     private var buttonsContainer: LinearLayout? = null
     private var expanded = true
+    private var isCapturing = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -258,21 +259,31 @@ class FloatingControlService : Service() {
     }
 
     private fun captureForMcp() {
+        // 防连点重入，避免并发截屏互相覆盖悬浮窗可见状态
+        if (isCapturing) return
+        isCapturing = true
         scope.launch {
             val view = rootView
-            // 截圖瞬間隱藏浮動列，避免遮擋目標畫面
-            view?.visibility = View.INVISIBLE
-            delay(120L)
             val displayId = scriptSession.activeDisplayId() ?: 0
-            val result = withContext(Dispatchers.IO) {
-                shizukuManager.withService { svc ->
-                    captureScreenshot(svc, displayId, maxEdge = 1920)
-                }.mapCatching { it.getOrThrow() }
+            val result = try {
+                // 截圖瞬間隱藏浮動列，避免遮擋目標畫面；finally 确保异常/取消时必定恢复可见
+                view?.visibility = View.INVISIBLE
+                delay(120L)
+                withContext(Dispatchers.IO) {
+                    shizukuManager.withService { svc ->
+                        captureScreenshot(svc, displayId, maxEdge = 1920)
+                    }.mapCatching { it.getOrThrow() }
+                }
+            } finally {
+                view?.visibility = View.VISIBLE
+                isCapturing = false
             }
-            view?.visibility = View.VISIBLE
 
             result.onSuccess { shot ->
-                val saved = screenshotStore.record(displayId, shot)
+                // 将 PNG 写盘与旧文件清理移至 IO 线程，防止阻塞主线程引发卡顿/ANR
+                val saved = withContext(Dispatchers.IO) {
+                    screenshotStore.record(displayId, shot)
+                }
                 Toast.makeText(
                     this@FloatingControlService,
                     "截图已保存 (${saved.width}x${saved.height})，可供电脑 MCP 调用",
@@ -292,8 +303,13 @@ class FloatingControlService : Service() {
     private fun removeOverlay() {
         val v = rootView ?: return
         rootView = null
-        mainHandler.post {
-            runCatching { windowManager.removeView(v) }
+        // 已在主线程时同步移除悬浮窗，避免 onDestroy 后异步 post 触发 WindowLeaked 异常
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { windowManager.removeViewImmediate(v) }
+        } else {
+            mainHandler.post {
+                runCatching { windowManager.removeViewImmediate(v) }
+            }
         }
     }
 
