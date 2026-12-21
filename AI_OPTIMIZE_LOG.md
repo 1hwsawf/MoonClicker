@@ -71,3 +71,17 @@
 - **脚本定时运行**：新增 `ScriptScheduler` + `ScriptScheduleReceiver`，支持每日固定时间与间隔循环自动触发，在脚本详情页可直接配置。
 - **脚本编辑与变量规则**：升级 `ScriptDetailScreen`，新增 `ScriptVariableRule`（支持 `-- @var` 规则注释与顶层简单变量自动识别、范围/选项/开关/文本可视化修改与校验写回）以及内嵌源码编辑保存。
 - **脚本精灵风格悬浮球 & 快捷键 & UI 调整**：重构 `FloatingControlService` 为脚本精灵风格矢量悬浮球，支持拖动自动贴边吸附、闲置半透明、切换脚本、启动/暂停/停止与熄屏挂机（移除悬浮截屏按钮）；支持音量减快捷键快速停止脚本（兼容 Shizuku/Root/无障碍）；移除设置页分辨率切换栏；关于页及更新栏加入二次开发说明、Q群 `399688980`（点击复制）及「版本更新：暂未发布正式版」。
+
+### 2026-12-22 03:36 (+09:00)
+- **【时间】** 2026-12-22 03:36 (+09:00)
+- **【优先级】** P0 稳定性与防崩溃
+- **【改动摘要】** 修复 `ScriptSession.resolveDisplay()` 在虚拟显示不可用回退至实体屏（`displayId == 0`）时仍调用 `setDisplayKeyboardEnabled(0, false)` 导致误禁用本机系统输入法的隐患；同步修复既有单元测试 `ScriptSessionTest` 中未 mock `emulatorAdaptMode`/`workMode` `StateFlow` 引发的 10 项 `ClassCastException` 并补充实体屏回退不改输入法断言。版本号递增至 `1.1.10` (`VERSION_CODE=12`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptSession.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptSessionTest.kt`
+  - `version.properties`
+- **【验证结果】**
+  - `:app:testDebugUnitTest`（全量 100% 通过）、`:engine:testDebugUnitTest` 与 `:app:assembleDebug` 全部编译通过。
+- **【遗留/下一步建议】**
+  - **P1**：优化 `VisionMatcher.cpp` 多点找色与 `FloatingScreenshotStore` 内存复用。
+  - **P2**：补全 Lua 随机偏移防检测点击与贝塞尔曲线滑动 API。

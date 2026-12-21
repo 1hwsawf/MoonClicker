@@ -2,6 +2,7 @@ package com.xaxaxax.moonclicker.script
 
 import com.xaxaxax.moonclicker.IMoonClickerService
 import com.xaxaxax.moonclicker.MoonClickerDisplayInfo
+import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.core.DisplayConfig
 import com.xaxaxax.moonclicker.core.OcrManager
@@ -26,6 +27,8 @@ class ScriptSessionTest {
         notifier = mockk<ScriptStatusNotifier>(relaxed = true),
         settings = mockk<AppSettings>(relaxed = true) {
             every { virtualDeviceEnabled } returns MutableStateFlow(false)
+            every { emulatorAdaptMode } returns MutableStateFlow(false)
+            every { workMode } returns MutableStateFlow(WorkMode.SHIZUKU)
         },
         ocrManager = mockk<OcrManager>(relaxed = true),
     )
@@ -165,15 +168,17 @@ class ScriptSessionTest {
     }
 
     @Test
-    fun `new virtual fails outright when resize fails, without falling back to recreate`() {
+    fun `new virtual falls back to physical display 0 when resize fails without recreating or altering keyboard`() {
         val service = mockk<IMoonClickerService>()
         every { service.virtualDisplays } returns intArrayOf(3)
         every { service.getDisplayInfo(3) } returns info(3, "daily-checkin", 1080, 1920, 440)
         every { service.resizeVirtualDisplay(3, 1080, 2400, 440) } returns false
 
-        val result = session().resolveDisplay(service, ScriptTarget.NewVirtual(config))
+        val result = session().resolveDisplay(service, ScriptTarget.NewVirtual(config.copy(keyboard = false)))
 
-        assertNull(result)
+        assertEquals(0, result)
+        verify(exactly = 0) { service.createVirtualDisplay(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { service.setDisplayKeyboardEnabled(0, any()) }
     }
 
     @Test

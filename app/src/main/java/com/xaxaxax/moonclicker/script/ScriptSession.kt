@@ -348,7 +348,8 @@ class ScriptSession @Inject constructor(
         resolveDisplayId(service, target)?.also { displayId ->
             // 在腳本啟動 app 之前設定：IME policy 只影響之後才開始的輸入。沿用的既有顯示器上
             // 已經開著的 app 不受影響，要重新啟動才會套用。
-            if (target is ScriptTarget.NewVirtual) {
+            // 仅对虚拟显示器调整虚拟键盘策略，回退到实体屏 (displayId == 0) 时不修改本机输入法
+            if (target is ScriptTarget.NewVirtual && displayId != 0) {
                 runCatching { service.setDisplayKeyboardEnabled(displayId, target.config.keyboard) }
                     .onFailure { Timber.e(it, "setDisplayKeyboardEnabled failed") }
             }
