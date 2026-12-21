@@ -35,8 +35,10 @@ internal class ScriptHost(
     private val onReplResult: (id: Long, status: Int, output: String) -> Unit = { _, _, _ -> },
     nativeLibDir: String = "",
     externalFilesDir: File? = null,
+    scriptDir: File? = null,
 ) : AutoCloseable {
     private val uciManager = UciEngineManager(nativeLibDir = nativeLibDir, externalFilesDir = externalFilesDir)
+    private val kvStore = ScriptKvStore(scriptDir = scriptDir, globalBaseDir = externalFilesDir)
     /** 記住每個 pointer 最後的位置，這樣 [pointerUp] 才知道要在哪裡放開。 */
     private val lastPoint = HashMap<Int, Pair<Int, Int>>()
 
@@ -237,6 +239,17 @@ internal class ScriptHost(
     @Keep
     fun uciRequest(action: String, arg1: String?, arg2: String?, arg3: String?): ByteArray =
         uciManager.dispatch(action, arg1, arg2, arg3)
+
+    /** 供 Lua `data.*` 读写本地持久化 KV 存储（UTF-8 JSON 协议）。 */
+    @Keep
+    fun kvRequest(action: String, namespace: String?, key: String?, valueJson: ByteArray?): ByteArray =
+        kvStore.dispatch(
+            action = action,
+            namespace = namespace,
+            key = key,
+            valueJson = valueJson,
+            onDefaultRemoved = { removedKey -> onData(removedKey, null) },
+        )
 
     override fun close() {
         runCatching { uciManager.close() }.onFailure { Timber.e(it, "uciManager.close failed") }

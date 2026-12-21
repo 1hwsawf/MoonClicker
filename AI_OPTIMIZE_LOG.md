@@ -181,3 +181,22 @@
   - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptVariableRuleTest.kt`
   - `version.properties`
 - **验证与构建**：`:engine:testDebugUnitTest`、`:app:testDebugUnitTest` 全部通过；已签名构建 `AutoLua_20261222_v1.1.17-arm64-v8a.apk`。
+
+### [2026-12-22 06:12] M2-2 本地持久化 KV 存储扩展 (`data.*`) · v1.1.18 (VERSION_CODE=20)
+- **所属里程碑**：M2 实战级 Lua 自动化生态
+- **核心新增/重构内容**：
+  - 新增纯 Kotlin 零依赖原子落盘 KV 存储 `ScriptKvStore`（`.tmp` -> `.json` 原子替换、损坏 JSON 自动恢复、路径穿越防护），默认按脚本目录隔离（`<scriptDir>/.moonclicker_kv.json`），支持传入自定义 `namespace` 实现跨脚本共享存储。
+  - 在 C++ JNI 桥接与 `LuaBindings` 完整扩展 `data.*` 模块：完全向后兼容既有 `data.set(key, val)` 的实时 `_sharedData` 语义，并新增持久化读写 `data.get(key [, default [, ns]])`、`data.remove(key [, ns])`、`data.has(key [, ns])`、`data.keys([ns])`、`data.all([ns])`、`data.clear([ns])`，原生支持 string / number / boolean / table 无损序列化。
+  - 补充 `ScriptKvStoreTest` 覆盖重启恢复、命名空间隔离、路径穿越防护、全操作分发协议与损坏自愈场景。
+- **修改文件清单**：
+  - `engine/src/main/java/com/xaxaxax/moonclicker/script/ScriptKvStore.kt`（新增）
+  - `engine/src/main/java/com/xaxaxax/moonclicker/script/ScriptHost.kt`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/engine/ScriptEngine.kt`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/engine/ReplSession.kt`
+  - `engine/src/main/cpp/ScriptRuntime.h`
+  - `engine/src/main/cpp/ScriptRuntime.cpp`
+  - `engine/src/main/cpp/LuaBindings.cpp`
+  - `engine/src/test/java/com/xaxaxax/moonclicker/script/ScriptKvStoreTest.kt`（新增）
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:engine:testDebugUnitTest` 全部通过；`:app:assembleDebug`（含 arm64-v8a NDK 编译）0 错误通过。
+- **下一轮接力计划**：推进 `M2-4 剪贴板与设备状态增强 (device.*)` 或 `M2-5 Lua 脚本异常精准堆栈定位`。

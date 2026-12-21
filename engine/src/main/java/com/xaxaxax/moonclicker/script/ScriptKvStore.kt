@@ -1,0 +1,349 @@
+package com.xaxaxax.moonclicker.script
+
+import java.io.File
+
+/**
+ * 面向 Lua `data.*` 的本地持久化 KV 存储。
+ *
+ * - 默认命名空间按脚本目录隔离（`<scriptDir>/.moonclicker_kv.json`），重启脚本或设备后自动恢复。
+ * - 显式指定命名空间时写入全局目录（`<globalBaseDir>/kv/<namespace>.json`），支持多脚本共享状态。
+ * - 采用临时文件写完后原子替换（`.tmp` -> `.json`），避免脚本强杀或断电导致数据损坏。
+ * - 纯 Kotlin 零第三方依赖实现顶层 JSON 对象编解码，所有值均为 Lua `cjson.encode` 产出的标准 JSON 片段，
+ *   可无损持久化 string / number / boolean / table，同时兼容 JVM 单元测试与 Android 运行时。
+ */
+internal class ScriptKvStore(
+    private val scriptDir: File?,
+    private val globalBaseDir: File?,
+) {
+    private val lock = Any()
+    private val cache = HashMap<File, LinkedHashMap<String, String>>()
+
+    fun dispatch(
+        action: String,
+        namespace: String?,
+        key: String?,
+        valueJson: ByteArray?,
+        onDefaultRemoved: ((String) -> Unit)? = null,
+    ): ByteArray {
+        val ns = namespace?.trim()?.takeIf { it.isNotEmpty() }
+        val respJson = when (action) {
+            "set" -> {
+                if (key.isNullOrEmpty()) {
+                    """{"ok":false,"error":"key is empty"}"""
+                } else if (valueJson == null) {
+                    val removed = remove(ns, key)
+                    if (ns == null && removed) onDefaultRemoved?.invoke(key)
+                    """{"ok":true,"removed":$removed}"""
+                } else {
+                    val raw = valueJson.decodeToString().trim()
+                    if (raw.isEmpty() || raw == "null") {
+                        val removed = remove(ns, key)
+                        if (ns == null && removed) onDefaultRemoved?.invoke(key)
+                        """{"ok":true,"removed":$removed}"""
+                    } else {
+                        setRaw(ns, key, raw)
+                        """{"ok":true}"""
+                    }
+                }
+            }
+            "get" -> {
+                if (key.isNullOrEmpty()) {
+                    """{"ok":true,"found":false}"""
+                } else {
+                    val raw = getRaw(ns, key)
+                    if (raw == null) {
+                        """{"ok":true,"found":false}"""
+                    } else {
+                        """{"ok":true,"found":true,"value":$raw}"""
+                    }
+                }
+            }
+            "remove" -> {
+                if (key.isNullOrEmpty()) {
+                    """{"ok":true,"removed":false}"""
+                } else {
+                    val removed = remove(ns, key)
+                    if (ns == null && removed) onDefaultRemoved?.invoke(key)
+                    """{"ok":true,"removed":$removed}"""
+                }
+            }
+            "has" -> {
+                val exists = !key.isNullOrEmpty() && has(ns, key)
+                """{"ok":true,"exists":$exists}"""
+            }
+            "keys" -> {
+                val list = keys(ns)
+                val body = list.joinToString(",") { escapeJsonString(it) }
+                """{"ok":true,"keys":[$body]}"""
+            }
+            "all" -> {
+                val map = allRaw(ns)
+                val body = map.entries.joinToString(",") { (k, v) -> "${escapeJsonString(k)}:$v" }
+                """{"ok":true,"data":{$body}}"""
+            }
+            "clear" -> {
+                val removedKeys = clear(ns)
+                if (ns == null) {
+                    removedKeys.forEach { onDefaultRemoved?.invoke(it) }
+                }
+                """{"ok":true,"removed":${removedKeys.size}}"""
+            }
+            else -> """{"ok":false,"error":${escapeJsonString("unknown action: $action")}}"""
+        }
+        return respJson.toByteArray(Charsets.UTF_8)
+    }
+
+    fun setRaw(namespace: String?, key: String, rawJsonValue: String) {
+        synchronized(lock) {
+            val file = resolveFile(namespace) ?: return
+            val map = loadLocked(file)
+            map[key] = rawJsonValue
+            saveLocked(file, map)
+        }
+    }
+
+    fun getRaw(namespace: String?, key: String): String? = synchronized(lock) {
+        val file = resolveFile(namespace) ?: return null
+        loadLocked(file)[key]
+    }
+
+    fun has(namespace: String?, key: String): Boolean = synchronized(lock) {
+        val file = resolveFile(namespace) ?: return false
+        loadLocked(file).containsKey(key)
+    }
+
+    fun remove(namespace: String?, key: String): Boolean = synchronized(lock) {
+        val file = resolveFile(namespace) ?: return false
+        val map = loadLocked(file)
+        val removed = map.remove(key) != null
+        if (removed) {
+            saveLocked(file, map)
+        }
+        removed
+    }
+
+    fun keys(namespace: String?): List<String> = synchronized(lock) {
+        val file = resolveFile(namespace) ?: return emptyList()
+        loadLocked(file).keys.sorted()
+    }
+
+    fun allRaw(namespace: String?): Map<String, String> = synchronized(lock) {
+        val file = resolveFile(namespace) ?: return emptyMap()
+        LinkedHashMap(loadLocked(file))
+    }
+
+    fun clear(namespace: String?): List<String> = synchronized(lock) {
+        val file = resolveFile(namespace) ?: return emptyList()
+        val map = loadLocked(file)
+        if (map.isEmpty()) return emptyList()
+        val removed = map.keys.toList()
+        map.clear()
+        saveLocked(file, map)
+        removed
+    }
+
+    internal fun resolveFile(namespace: String?): File? {
+        val cleanNs = namespace?.trim()?.takeIf { it.isNotEmpty() }
+        return if (cleanNs == null) {
+            when {
+                scriptDir != null -> File(scriptDir, DEFAULT_FILE_NAME)
+                globalBaseDir != null -> File(File(globalBaseDir, GLOBAL_KV_DIR), "default.json")
+                else -> null
+            }
+        } else {
+            val safe = sanitizeNamespace(cleanNs)
+            when {
+                globalBaseDir != null -> File(File(globalBaseDir, GLOBAL_KV_DIR), "$safe.json")
+                scriptDir != null -> File(scriptDir, ".moonclicker_kv_$safe.json")
+                else -> null
+            }
+        }
+    }
+
+    private fun loadLocked(file: File): LinkedHashMap<String, String> {
+        cache[file]?.let { return it }
+        val loaded = LinkedHashMap<String, String>()
+        if (file.isFile) {
+            runCatching {
+                val text = file.readText(Charsets.UTF_8)
+                loaded.putAll(parseTopLevelJsonObject(text))
+            }
+        }
+        cache[file] = loaded
+        return loaded
+    }
+
+    private fun saveLocked(file: File, map: Map<String, String>) {
+        val parent = file.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val sb = StringBuilder(64)
+        sb.append('{')
+        var first = true
+        for ((k, v) in map) {
+            if (!first) sb.append(',')
+            first = false
+            sb.append(escapeJsonString(k)).append(':').append(v)
+        }
+        sb.append('}')
+
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(sb.toString(), Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            // 部分文件系统跨目录或目标已存在时 renameTo 可能返回 false，回退覆盖写入并清理临时文件。
+            file.writeText(sb.toString(), Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    companion object {
+        private const val DEFAULT_FILE_NAME = ".moonclicker_kv.json"
+        private const val GLOBAL_KV_DIR = "kv"
+
+        internal fun sanitizeNamespace(raw: String): String {
+            val cleaned = raw.replace(Regex("[^a-zA-Z0-9_-]"), "_").trim('_')
+            return cleaned.ifEmpty { "ns" }.take(64)
+        }
+
+        internal fun escapeJsonString(value: String): String {
+            val sb = StringBuilder(value.length + 2)
+            sb.append('"')
+            for (ch in value) {
+                when (ch) {
+                    '"' -> sb.append("\\\"")
+                    '\\' -> sb.append("\\\\")
+                    '\b' -> sb.append("\\b")
+                    '\u000C' -> sb.append("\\f")
+                    '\n' -> sb.append("\\n")
+                    '\r' -> sb.append("\\r")
+                    '\t' -> sb.append("\\t")
+                    else -> if (ch.code < 0x20) {
+                        sb.append("\\u%04x".format(ch.code))
+                    } else {
+                        sb.append(ch)
+                    }
+                }
+            }
+            sb.append('"')
+            return sb.toString()
+        }
+
+        /**
+         * 解析顶层 JSON 对象，返回 key -> 原始 JSON 值子串。
+         * 若文件损坏或不是合法 JSON 对象则返回空 Map（防崩溃自愈）。
+         */
+        internal fun parseTopLevelJsonObject(json: String): LinkedHashMap<String, String> {
+            val result = LinkedHashMap<String, String>()
+            val len = json.length
+            var i = skipWs(json, 0)
+            if (i >= len || json[i] != '{') return result
+            i = skipWs(json, i + 1)
+            if (i < len && json[i] == '}') return result
+
+            while (i < len) {
+                if (json[i] != '"') return LinkedHashMap()
+                val (key, afterKey) = readJsonString(json, i) ?: return LinkedHashMap()
+                i = skipWs(json, afterKey)
+                if (i >= len || json[i] != ':') return LinkedHashMap()
+                i = skipWs(json, i + 1)
+                if (i >= len) return LinkedHashMap()
+
+                val valStart = i
+                val valEnd = skipJsonValue(json, valStart)
+                if (valEnd <= valStart) return LinkedHashMap()
+                result[key] = json.substring(valStart, valEnd).trim()
+
+                i = skipWs(json, valEnd)
+                if (i >= len) return LinkedHashMap()
+                when (json[i]) {
+                    ',' -> i = skipWs(json, i + 1)
+                    '}' -> return result
+                    else -> return LinkedHashMap()
+                }
+            }
+            return LinkedHashMap()
+        }
+
+        private fun skipWs(s: String, start: Int): Int {
+            var i = start
+            while (i < s.length && s[i].isWhitespace()) i++
+            return i
+        }
+
+        private fun readJsonString(s: String, start: Int): Pair<String, Int>? {
+            if (start >= s.length || s[start] != '"') return null
+            val sb = StringBuilder()
+            var i = start + 1
+            while (i < s.length) {
+                val ch = s[i]
+                if (ch == '"') return sb.toString() to (i + 1)
+                if (ch == '\\') {
+                    if (i + 1 >= s.length) return null
+                    when (val esc = s[i + 1]) {
+                        '"' -> { sb.append('"'); i += 2 }
+                        '\\' -> { sb.append('\\'); i += 2 }
+                        '/' -> { sb.append('/'); i += 2 }
+                        'b' -> { sb.append('\b'); i += 2 }
+                        'f' -> { sb.append('\u000C'); i += 2 }
+                        'n' -> { sb.append('\n'); i += 2 }
+                        'r' -> { sb.append('\r'); i += 2 }
+                        't' -> { sb.append('\t'); i += 2 }
+                        'u' -> {
+                            if (i + 6 > s.length) return null
+                            val code = s.substring(i + 2, i + 6).toIntOrNull(16) ?: return null
+                            sb.append(code.toChar())
+                            i += 6
+                        }
+                        else -> return null
+                    }
+                } else {
+                    sb.append(ch)
+                    i++
+                }
+            }
+            return null
+        }
+
+        private fun skipJsonValue(s: String, start: Int): Int {
+            val len = s.length
+            if (start >= len) return -1
+            return when (s[start]) {
+                '"' -> readJsonString(s, start)?.second ?: -1
+                '{', '[' -> {
+                    var depth = 0
+                    var i = start
+                    var inStr = false
+                    while (i < len) {
+                        val c = s[i]
+                        if (inStr) {
+                            if (c == '\\') {
+                                i += 2
+                                continue
+                            }
+                            if (c == '"') inStr = false
+                        } else {
+                            when (c) {
+                                '"' -> inStr = true
+                                '{', '[' -> depth++
+                                '}', ']' -> {
+                                    depth--
+                                    if (depth == 0) return i + 1
+                                }
+                            }
+                        }
+                        i++
+                    }
+                    -1
+                }
+                else -> {
+                    var i = start
+                    while (i < len && s[i] != ',' && s[i] != '}' && s[i] != ']' && !s[i].isWhitespace()) {
+                        i++
+                    }
+                    i
+                }
+            }
+        }
+    }
+}

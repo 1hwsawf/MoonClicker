@@ -1287,14 +1287,186 @@ int lua_device_open_uri(lua_State *L) {
     return 0;
 }
 
+static bool pushCjsonModule(lua_State *L);
+
+static bool encodeLuaValueToJson(lua_State *L, int idx, std::string &out) {
+    int absIdx = lua_absindex(L, idx);
+    if (!pushCjsonModule(L)) return false;
+    lua_getfield(L, -1, "encode");
+    lua_pushvalue(L, absIdx);
+    bool ok = false;
+    if (lua_pcall(L, 1, 1, 0) == LUA_OK && lua_isstring(L, -1)) {
+        size_t len = 0;
+        const char *str = lua_tolstring(L, -1, &len);
+        out.assign(str, len);
+        ok = true;
+    }
+    lua_pop(L, 2); // result/error + cjson module
+    return ok;
+}
+
+static bool invokeHostKv(lua_State *L, ScriptRuntime *rt,
+                         const char *fnName,
+                         const char *action,
+                         const char *ns,
+                         const char *key,
+                         const std::string *valueJson) {
+    JNIEnv *env = rt->env();
+    LocalRef<jstring> jAction(env, env->NewStringUTF(action));
+    LocalRef<jstring> jNs(env, ns != nullptr ? env->NewStringUTF(ns) : nullptr);
+    LocalRef<jstring> jKey(env, key != nullptr ? env->NewStringUTF(key) : nullptr);
+    jbyteArray rawVal = nullptr;
+    if (valueJson != nullptr) {
+        rawVal = env->NewByteArray(static_cast<jsize>(valueJson->size()));
+        if (rawVal != nullptr && !valueJson->empty()) {
+            env->SetByteArrayRegion(rawVal, 0, static_cast<jsize>(valueJson->size()),
+                                    reinterpret_cast<const jbyte *>(valueJson->data()));
+        }
+    }
+    LocalRef<jbyteArray> jVal(env, rawVal);
+    LocalRef<jbyteArray> jResp(env, static_cast<jbyteArray>(
+            rt->hostObject(L, fnName, rt->host().kvRequest,
+                           jAction.get(), jNs.get(), jKey.get(), jVal.get())));
+    if (jResp.get() == nullptr) return false;
+    jsize len = env->GetArrayLength(jResp.get());
+    std::string jsonStr(static_cast<size_t>(len), '\0');
+    if (len > 0) {
+        env->GetByteArrayRegion(jResp.get(), 0, len, reinterpret_cast<jbyte *>(jsonStr.data()));
+    }
+    if (!pushCjsonModule(L)) return false;
+    lua_getfield(L, -1, "decode");
+    lua_pushlstring(L, jsonStr.data(), jsonStr.size());
+    if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
+        lua_pop(L, 2);
+        return false;
+    }
+    lua_remove(L, -2); // leave decoded response table on top
+    return lua_istable(L, -1);
+}
+
 int lua_data_set(lua_State *L) {
     ScriptRuntime *runtime = self(L);
     const char *key = luaL_checkstring(L, 1);
+    const char *ns = luaL_optstring(L, 3, nullptr);
     JNIEnv *env = runtime->env();
-    LocalRef<jstring> jKey(env, env->NewStringUTF(key));
-    LocalRef<jobject> jValue(env, runtime->boxLuaValue(L, 2));
-    runtime->hostVoid(L, "data.set", runtime->host().setData, jKey.get(), jValue.get());
+
+    // 保留既有语义：默认命名空间同步推送至 _sharedData，兼容 Workbench 与所有旧脚本
+    if (ns == nullptr || ns[0] == '\0') {
+        LocalRef<jstring> jKey(env, env->NewStringUTF(key));
+        LocalRef<jobject> jValue(env, runtime->boxLuaValue(L, 2));
+        runtime->hostVoid(L, "data.set", runtime->host().setData, jKey.get(), jValue.get());
+    }
+
+    if (lua_isnoneornil(L, 2)) {
+        if (invokeHostKv(L, runtime, "data.set", "remove", ns, key, nullptr)) {
+            lua_pop(L, 1);
+        }
+        return 0;
+    }
+
+    std::string encoded;
+    if (encodeLuaValueToJson(L, 2, encoded)) {
+        if (invokeHostKv(L, runtime, "data.set", "set", ns, key, &encoded)) {
+            lua_pop(L, 1);
+        }
+    }
     return 0;
+}
+
+int lua_data_get(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    const char *key = luaL_checkstring(L, 1);
+    bool hasDefault = !lua_isnone(L, 2);
+    const char *ns = luaL_optstring(L, 3, nullptr);
+
+    if (invokeHostKv(L, runtime, "data.get", "get", ns, key, nullptr)) {
+        lua_getfield(L, -1, "found");
+        bool found = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+        if (found) {
+            lua_getfield(L, -1, "value");
+            lua_remove(L, -2); // remove response table, keep value
+            return 1;
+        }
+        lua_pop(L, 1);
+    }
+    if (hasDefault) {
+        lua_pushvalue(L, 2);
+    } else {
+        lua_pushnil(L);
+    }
+    return 1;
+}
+
+int lua_data_remove(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    const char *key = luaL_checkstring(L, 1);
+    const char *ns = luaL_optstring(L, 2, nullptr);
+    bool removed = false;
+    if (invokeHostKv(L, runtime, "data.remove", "remove", ns, key, nullptr)) {
+        lua_getfield(L, -1, "removed");
+        removed = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 2);
+    }
+    lua_pushboolean(L, removed ? 1 : 0);
+    return 1;
+}
+
+int lua_data_has(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    const char *key = luaL_checkstring(L, 1);
+    const char *ns = luaL_optstring(L, 2, nullptr);
+    bool exists = false;
+    if (invokeHostKv(L, runtime, "data.has", "has", ns, key, nullptr)) {
+        lua_getfield(L, -1, "exists");
+        exists = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 2);
+    }
+    lua_pushboolean(L, exists ? 1 : 0);
+    return 1;
+}
+
+int lua_data_keys(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    const char *ns = luaL_optstring(L, 1, nullptr);
+    if (invokeHostKv(L, runtime, "data.keys", "keys", ns, nullptr, nullptr)) {
+        lua_getfield(L, -1, "keys");
+        if (lua_istable(L, -1)) {
+            lua_remove(L, -2);
+            return 1;
+        }
+        lua_pop(L, 2);
+    }
+    lua_newtable(L);
+    return 1;
+}
+
+int lua_data_all(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    const char *ns = luaL_optstring(L, 1, nullptr);
+    if (invokeHostKv(L, runtime, "data.all", "all", ns, nullptr, nullptr)) {
+        lua_getfield(L, -1, "data");
+        if (lua_istable(L, -1)) {
+            lua_remove(L, -2);
+            return 1;
+        }
+        lua_pop(L, 2);
+    }
+    lua_newtable(L);
+    return 1;
+}
+
+int lua_data_clear(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    const char *ns = luaL_optstring(L, 1, nullptr);
+    lua_Integer removedCount = 0;
+    if (invokeHostKv(L, runtime, "data.clear", "clear", ns, nullptr, nullptr)) {
+        lua_getfield(L, -1, "removed");
+        removedCount = lua_tointeger(L, -1);
+        lua_pop(L, 2);
+    }
+    lua_pushinteger(L, removedCount);
+    return 1;
 }
 
 // --- ui --------------------------------------------------------------------
@@ -1400,8 +1572,14 @@ const luaL_Reg kDevice[] = {
 };
 
 const luaL_Reg kData[] = {
-        {"set", lua_data_set},
-        {nullptr, nullptr},
+        {"set",    lua_data_set},
+        {"get",    lua_data_get},
+        {"remove", lua_data_remove},
+        {"has",    lua_data_has},
+        {"keys",   lua_data_keys},
+        {"all",    lua_data_all},
+        {"clear",  lua_data_clear},
+        {nullptr,  nullptr},
 };
 
 static bool pushCjsonModule(lua_State *L) {

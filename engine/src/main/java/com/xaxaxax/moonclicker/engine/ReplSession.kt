@@ -143,6 +143,7 @@ class ReplSession private constructor(val target: ReplTarget) {
             onReplResult = ::onResult,
             nativeLibDir = context.applicationInfo.nativeLibraryDir,
             externalFilesDir = context.getExternalFilesDir(null) ?: context.filesDir,
+            scriptDir = target.baseDir,
         )
 
         synchronized(this) {
