@@ -159,3 +159,25 @@
   - `version.properties`（`VERSION_CODE=18`, `VERSION_NAME=1.1.16`）
   - `AI_OPTIMIZE_LOG.md`
 - **发版结果**：`AutoLua_20261222_v1.1.16-arm64-v8a.apk`（5MB 分卷 `.001`/`.002`）与 `MoonClicker-xq-v1.1.16-src.zip` 上传至 Google Drive `xq` 目录。
+
+### [2026-12-22] v1.1.17 (VERSION_CODE=19) — 01极简磨砂多屏悬浮窗、静止检测截图、Cronjob定时与Shizuku导航键防抢焦点优化
+- **核心新增/重构内容**：
+  1. **01 极简磨砂折叠胶囊悬浮窗**：默认收起态为极简磨砂胶囊（不展示画面），点击后展开卡片；顶部支持多虚拟屏切换（`屏1 | 屏2 | 屏3`），中部实时预览所选虚拟屏画面，底部极简四键（运行/暂停/停止/隐藏，单击隐藏收起回胶囊、长按关闭悬浮窗）。
+  2. **画面静止检测自动截图**：新增 `StaticFrameDetector`，当画面静止超过设定秒数时自动保存截图（画面再次变化后重新计时），设置页提供「静止触发时间（2~60秒）」与「画面静止检测阈值（1%~20%）」双参数调节。
+  3. **移除熄屏挂机（AFK）**：从悬浮窗与设置页移除熄屏挂机入口与控制项。
+  4. **Cronjob 语法定时任务**：`ScriptScheduler` 新增 5 段标准 Unix Cron 表达式解析器（`分 时 日 月 周`），支持实时校验、下次触发时间预览与常用预设，完全向后兼容既有每日/间隔任务。
+  5. **Shizuku 虚拟屏三大金刚键防抢焦点优化**：`VirtualDisplayLifecycle` 在 Android 14+ 为虚拟屏启用 `VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED`；`InputInjector` 将 `wakeDisplayGroupIfOwned` 节流至每 3 秒最多一次并补全键盘事件 `SOURCE_KEYBOARD`；悬浮窗移除 `FLAG_LAYOUT_IN_SCREEN` 并避让导航栏区域。
+- **修改文件清单**：
+  - `engine/src/main/java/com/xaxaxax/moonclicker/service/VirtualDisplayLifecycle.kt`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/service/InputInjector.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/StaticFrameDetector.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/FloatingControlService.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptScheduler.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/core/AppSettings.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/settings/SettingsViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/settings/SettingsScreen.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scriptdetail/ScriptDetailViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scriptdetail/ScriptDetailScreen.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptVariableRuleTest.kt`
+  - `version.properties`
+- **验证与构建**：`:engine:testDebugUnitTest`、`:app:testDebugUnitTest` 全部通过；已签名构建 `AutoLua_20261222_v1.1.17-arm64-v8a.apk`。

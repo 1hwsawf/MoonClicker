@@ -74,6 +74,7 @@ data class SettingsUiState(
     val floatingControlEnabled: Boolean = true,
     val autoScreenshotEnabled: Boolean = false,
     val autoScreenshotIntervalSec: Int = 5,
+    val autoScreenshotStaticThresholdPercent: Int = 3,
     val screenOffHardwareBacklight: Boolean = false,
     val hasOverlayPermission: Boolean = false,
     val isAfkActive: Boolean = false,
@@ -173,8 +174,9 @@ class SettingsViewModel @Inject constructor(
         currentScreenSummary,
         appSettings.autoScreenshotEnabled,
         appSettings.autoScreenshotIntervalSec,
-    ) { adapt, screenSummary, autoShot, autoShotSec ->
-        AutoShotAndEmulatorHolder(adapt, screenSummary, autoShot, autoShotSec)
+        appSettings.autoScreenshotStaticThresholdPercent,
+    ) { adapt, screenSummary, autoShot, autoShotSec, staticThreshold ->
+        AutoShotAndEmulatorHolder(adapt, screenSummary, autoShot, autoShotSec, staticThreshold)
     }
 
     private val localState = combine(
@@ -193,6 +195,7 @@ class SettingsViewModel @Inject constructor(
             emu.currentScreenSummary,
             emu.autoScreenshotEnabled,
             emu.autoScreenshotIntervalSec,
+            emu.autoScreenshotStaticThresholdPercent,
         )
     }
 
@@ -220,6 +223,7 @@ class SettingsViewModel @Inject constructor(
             floatingControlEnabled = local.extra.floatingControlEnabled,
             autoScreenshotEnabled = local.autoScreenshotEnabled,
             autoScreenshotIntervalSec = local.autoScreenshotIntervalSec,
+            autoScreenshotStaticThresholdPercent = local.autoScreenshotStaticThresholdPercent,
             screenOffHardwareBacklight = local.extra.screenOffHardwareBacklight,
             hasOverlayPermission = local.extra.hasOverlayPermission,
             isAfkActive = local.extra.isAfkActive,
@@ -390,6 +394,8 @@ class SettingsViewModel @Inject constructor(
 
     fun setAutoScreenshotIntervalSec(seconds: Int) = appSettings.setAutoScreenshotIntervalSec(seconds)
 
+    fun setAutoScreenshotStaticThresholdPercent(percent: Int) = appSettings.setAutoScreenshotStaticThresholdPercent(percent)
+
     fun showFloatingControlNow() {
         if (!Settings.canDrawOverlays(context)) {
             _message.value = context.getString(R.string.settings_overlay_permission_needed)
@@ -456,6 +462,7 @@ private data class AutoShotAndEmulatorHolder(
     val currentScreenSummary: String,
     val autoScreenshotEnabled: Boolean,
     val autoScreenshotIntervalSec: Int,
+    val autoScreenshotStaticThresholdPercent: Int,
 )
 
 private data class LocalStateHolder(
@@ -467,6 +474,7 @@ private data class LocalStateHolder(
     val currentScreenSummary: String,
     val autoScreenshotEnabled: Boolean,
     val autoScreenshotIntervalSec: Int,
+    val autoScreenshotStaticThresholdPercent: Int,
 )
 
 private data class PermissionsStateHolder(

@@ -55,6 +55,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
 import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.engine.state.EngineRunState
+import com.xaxaxax.moonclicker.script.CronExpression
 import com.xaxaxax.moonclicker.script.ScheduleMode
 import com.xaxaxax.moonclicker.script.ScriptSchedule
 import com.xaxaxax.moonclicker.script.ScriptVariable
@@ -96,12 +97,11 @@ fun ScriptDetailScreen(
     var showAddVarDialog by remember { mutableStateOf(false) }
     var deletingVariable by remember { mutableStateOf<ScriptVariable?>(null) }
 
-    // 定时任务编辑状态
+    // Cronjob 定时任务编辑状态
     var schedEnabled by remember(uiState.schedule) { mutableStateOf(uiState.schedule?.enabled ?: false) }
-    var schedMode by remember(uiState.schedule) { mutableStateOf(uiState.schedule?.mode ?: ScheduleMode.DAILY_TIME) }
-    var schedHour by remember(uiState.schedule) { mutableStateOf((uiState.schedule?.hour ?: 8).toString()) }
-    var schedMinute by remember(uiState.schedule) { mutableStateOf((uiState.schedule?.minute ?: 0).toString().padStart(2, '0')) }
-    var schedInterval by remember(uiState.schedule) { mutableStateOf((uiState.schedule?.intervalMinutes ?: 30).toString()) }
+    var schedCron by remember(uiState.schedule) {
+        mutableStateOf(uiState.schedule?.effectiveCron() ?: ScriptSchedule.DEFAULT_CRON)
+    }
     var schedRepeat by remember(uiState.schedule) { mutableStateOf(uiState.schedule?.repeat ?: true) }
 
     LaunchedEffect(message) {
@@ -204,9 +204,10 @@ fun ScriptDetailScreen(
                 }
             }
 
-            // 定时运行模块
+            // Cronjob 定时运行模块
             item {
-                Section("定时运行") {
+                Section("定时运行 (Cronjob)") {
+                    val cronPreview = remember(schedCron) { CronExpression.parse(schedCron) }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -219,75 +220,76 @@ fun ScriptDetailScreen(
                                 onCheckedChange = { schedEnabled = it },
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (schedMode == ScheduleMode.DAILY_TIME) {
-                                Button(onClick = { schedMode = ScheduleMode.DAILY_TIME }) { Text("每日定时") }
-                                OutlinedButton(onClick = { schedMode = ScheduleMode.INTERVAL }) { Text("间隔循环") }
-                            } else {
-                                OutlinedButton(onClick = { schedMode = ScheduleMode.DAILY_TIME }) { Text("每日定时") }
-                                Button(onClick = { schedMode = ScheduleMode.INTERVAL }) { Text("间隔循环") }
+                        OutlinedTextField(
+                            value = schedCron,
+                            onValueChange = { schedCron = it },
+                            label = { Text("Cron 表达式（分 时 日 月 周）") },
+                            placeholder = { Text("0 8 * * *") },
+                            singleLine = true,
+                            isError = cronPreview.isFailure,
+                            textStyle = TextStyle(fontFamily = MonoFontFamily),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "语法：分(0-59) 时(0-23) 日(1-31) 月(1-12) 周(0-6，0为周日)，支持 * / , -",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(
+                                "每15分" to "*/15 * * * *",
+                                "每30分" to "*/30 * * * *",
+                                "每小时" to "0 * * * *",
+                                "每天8点" to "0 8 * * *",
+                                "工作日9点" to "0 9 * * 1-5",
+                            ).forEach { (label, expr) ->
+                                OutlinedButton(onClick = { schedCron = expr }) {
+                                    Text(label)
+                                }
                             }
                         }
-                        if (schedMode == ScheduleMode.DAILY_TIME) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                OutlinedTextField(
-                                    value = schedHour,
-                                    onValueChange = { schedHour = it.filter(Char::isDigit).take(2) },
-                                    label = { Text("时 (0-23)") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(":")
-                                OutlinedTextField(
-                                    value = schedMinute,
-                                    onValueChange = { schedMinute = it.filter(Char::isDigit).take(2) },
-                                    label = { Text("分 (0-59)") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
+                        if (cronPreview.isFailure) {
+                            Text(
+                                text = cronPreview.exceptionOrNull()?.message ?: "Cron 表达式无效",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        } else {
+                            val nextMs = cronPreview.getOrNull()?.nextTriggerAfter(System.currentTimeMillis())
+                            if (nextMs != null) {
+                                val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm (EEE)", Locale.getDefault())
+                                Text(
+                                    text = "预计下次触发：${fmt.format(Date(nextMs))}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
                                 )
                             }
-                        } else {
-                            OutlinedTextField(
-                                value = schedInterval,
-                                onValueChange = { schedInterval = it.filter(Char::isDigit).take(4) },
-                                label = { Text("间隔分钟 (1-1440)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("重复执行", style = MaterialTheme.typography.bodyMedium)
+                            Text("循环重复执行", style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = schedRepeat, onCheckedChange = { schedRepeat = it })
-                        }
-                        uiState.schedule?.takeIf { it.enabled && it.nextTriggerAtMs > 0L }?.let { active ->
-                            val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
-                            Text(
-                                text = "下次触发：${fmt.format(Date(active.nextTriggerAtMs))}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
+                                enabled = cronPreview.isSuccess,
                                 onClick = {
-                                    viewModel.saveSchedule(
+                                    viewModel.saveCronSchedule(
                                         enabled = schedEnabled,
-                                        mode = schedMode,
-                                        hour = schedHour.toIntOrNull() ?: 8,
-                                        minute = schedMinute.toIntOrNull() ?: 0,
-                                        intervalMinutes = schedInterval.toIntOrNull() ?: 30,
+                                        cronExpression = schedCron,
                                         repeat = schedRepeat,
                                     )
                                 }
                             ) {
-                                Text("保存定时")
+                                Text("保存 Cron 定时")
                             }
                             if (uiState.schedule != null) {
                                 OutlinedButton(onClick = viewModel::removeSchedule) {

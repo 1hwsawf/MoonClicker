@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -88,7 +89,7 @@ enum class RationaleDialogType {
 /** 设置二级菜单分类定义。 */
 enum class SettingsCategory(val title: String) {
     EXECUTION_AND_PERMISSIONS("运行模式与权限"),
-    OVERLAY_AND_AFK("悬浮窗与挂机"),
+    OVERLAY_AND_AFK("悬浮窗与静止截图"),
     COMPONENTS_AND_ENGINES("扩展组件与引擎"),
     GENERAL_AND_DISPLAY("通用与显示");
 
@@ -166,11 +167,14 @@ private fun SettingsOverviewContent(
         }
     }
     val overlaySummary = buildString {
-        append(if (uiState.floatingControlEnabled) "悬浮窗已开启" else "悬浮窗已关闭")
+        append(if (uiState.floatingControlEnabled) "磨砂胶囊悬浮窗已开启" else "悬浮窗已关闭")
         append(" · ")
         append(
-            if (uiState.autoScreenshotEnabled) "定时截图(${uiState.autoScreenshotIntervalSec}s)"
-            else "定时截图关闭"
+            if (uiState.autoScreenshotEnabled) {
+                "静止截图(${uiState.autoScreenshotIntervalSec}s / 阈值${uiState.autoScreenshotStaticThresholdPercent}%)"
+            } else {
+                "静止截图关闭"
+            }
         )
     }
 
@@ -421,10 +425,9 @@ fun SettingsCategoryScreen(
         onFloatingControlEnabledChange = viewModel::setFloatingControlEnabled,
         onAutoScreenshotEnabledChange = viewModel::setAutoScreenshotEnabled,
         onAutoScreenshotIntervalSecChange = viewModel::setAutoScreenshotIntervalSec,
+        onAutoScreenshotThresholdChange = viewModel::setAutoScreenshotStaticThresholdPercent,
         onShowFloatingNow = viewModel::showFloatingControlNow,
         onHideFloatingNow = viewModel::hideFloatingControlNow,
-        onToggleAfk = viewModel::toggleScreenOffAfk,
-        onScreenOffHardwareBacklightChange = viewModel::setScreenOffHardwareBacklight,
         onEmulatorAdaptModeChange = viewModel::setEmulatorAdaptMode,
         ocrSection = { OcrSettingsSection() },
         pikafishSection = { PikafishSettingsSection() },
@@ -451,10 +454,9 @@ private fun SettingsCategoryContent(
     onFloatingControlEnabledChange: (Boolean) -> Unit = {},
     onAutoScreenshotEnabledChange: (Boolean) -> Unit = {},
     onAutoScreenshotIntervalSecChange: (Int) -> Unit = {},
+    onAutoScreenshotThresholdChange: (Int) -> Unit = {},
     onShowFloatingNow: () -> Unit = {},
     onHideFloatingNow: () -> Unit = {},
-    onToggleAfk: () -> Unit = {},
-    onScreenOffHardwareBacklightChange: (Boolean) -> Unit = {},
     onEmulatorAdaptModeChange: (Boolean) -> Unit = {},
     ocrSection: @Composable () -> Unit = {},
     pikafishSection: @Composable () -> Unit = {},
@@ -636,26 +638,29 @@ private fun SettingsCategoryContent(
                         }
 
                         item {
-                            Section(name = "自动定时截图") {
+                            Section(name = "画面静止自动截图") {
                                 ToggleSettingItem(
-                                    name = "自动定时截图",
-                                    description = "开启后按间隔自动截屏保存到 floating_screenshots（后台静默保存，不占用悬浮按钮）",
+                                    name = "画面静止自动截图",
+                                    description = "当画面变化幅度低于检测阈值并持续静止达到设定时间时，自动静默截图保存到 floating_screenshots（同一静止画面仅截一次）",
                                     checked = uiState.autoScreenshotEnabled,
                                     onCheckedChange = onAutoScreenshotEnabledChange,
                                 )
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                                Text(
+                                    text = "静止触发时间：${uiState.autoScreenshotIntervalSec} 秒",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Slider(
+                                    value = uiState.autoScreenshotIntervalSec.coerceIn(2, 60).toFloat(),
+                                    onValueChange = { onAutoScreenshotIntervalSecChange(it.toInt().coerceIn(2, 60)) },
+                                    valueRange = 2f..60f,
+                                    steps = 57,
+                                )
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 6.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(
-                                        text = "间隔:",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    listOf(3, 5, 10, 30, 60).forEach { sec ->
+                                    listOf(3, 5, 10, 20, 30).forEach { sec ->
                                         val selected = uiState.autoScreenshotIntervalSec == sec
                                         if (selected) {
                                             Button(onClick = { onAutoScreenshotIntervalSecChange(sec) }) {
@@ -668,39 +673,39 @@ private fun SettingsCategoryContent(
                                         }
                                     }
                                 }
-                            }
-                        }
 
-                        item {
-                            Section(name = "熄屏挂机") {
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                                Text(
+                                    text = "画面静止检测阈值：${uiState.autoScreenshotStaticThresholdPercent}%",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = "相邻画面变化 <= 该百分比判定为静止（数值越小越严格，调大可忽略轻微动态或噪点）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Slider(
+                                    value = uiState.autoScreenshotStaticThresholdPercent.coerceIn(1, 20).toFloat(),
+                                    onValueChange = { onAutoScreenshotThresholdChange(it.toInt().coerceIn(1, 20)) },
+                                    valueRange = 1f..20f,
+                                    steps = 18,
+                                )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                        Text(
-                                            text = stringResource(R.string.settings_afk_title),
-                                            style = MaterialTheme.typography.bodyLarge,
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.settings_afk_desc),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                    listOf(1, 3, 5, 10, 15).forEach { pct ->
+                                        val selected = uiState.autoScreenshotStaticThresholdPercent == pct
+                                        if (selected) {
+                                            Button(onClick = { onAutoScreenshotThresholdChange(pct) }) {
+                                                Text("${pct}%")
+                                            }
+                                        } else {
+                                            OutlinedButton(onClick = { onAutoScreenshotThresholdChange(pct) }) {
+                                                Text("${pct}%")
+                                            }
+                                        }
                                     }
-                                    Button(onClick = if (uiState.hasOverlayPermission) onToggleAfk else onRequestOverlayPermission) {
-                                        Text(stringResource(R.string.settings_afk_title))
-                                    }
-                                }
-                                if (uiState.workMode == WorkMode.ROOT) {
-                                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                                    ToggleSettingItem(
-                                        name = stringResource(R.string.settings_afk_root_backlight_title),
-                                        description = stringResource(R.string.settings_afk_root_backlight_desc),
-                                        checked = uiState.screenOffHardwareBacklight,
-                                        onCheckedChange = onScreenOffHardwareBacklightChange,
-                                    )
                                 }
                             }
                         }

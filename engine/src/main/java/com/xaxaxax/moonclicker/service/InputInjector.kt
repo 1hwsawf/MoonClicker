@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import dev.rikka.tools.refine.Refine
 import timber.log.Timber
+import java.util.concurrent.ConcurrentHashMap
 
 private fun MotionEvent.setDisplayId(displayId: Int): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -83,11 +84,24 @@ internal class InputInjector(
     }
 
 
+    private val lastWakeByDisplayMs = ConcurrentHashMap<Int, Long>()
+
+    /** 節流喚醒虛擬顯示器（每 3 秒最多一次），避免滑動/連點期間高頻 Binder 阻塞 InputDispatcher 導致導覽列按鍵遲鈍。 */
+    private fun wakeDisplayThrottled(displayId: Int) {
+        if (displayId <= 0) return
+        val now = SystemClock.uptimeMillis()
+        val prev = lastWakeByDisplayMs[displayId] ?: 0L
+        if (now - prev >= WAKE_THROTTLE_MS) {
+            lastWakeByDisplayMs[displayId] = now
+            virtualDisplayLifecycle.wakeDisplayGroupIfOwned(displayId)
+        }
+    }
+
     fun injectMotionEvent(event: MotionEvent, displayId: Int): Boolean {
         return try {
             if (displayId != 0 && !event.setDisplayId(displayId))
                 return false
-            virtualDisplayLifecycle.wakeDisplayGroupIfOwned(displayId)
+            wakeDisplayThrottled(displayId)
             inputManager.injectInputEvent(event, 0)
         } catch (t: Throwable) {
             Timber.d(t, "Failed to inject $event on display#$displayId.")
@@ -101,15 +115,35 @@ internal class InputInjector(
      * @throws IllegalStateException 注入本身失敗（hidden API、權限），見 [toBinderException]。
      */
     fun injectKeyEvent(event: KeyEvent, displayId: Int): Boolean {
-        if (displayId != 0 && !event.setDisplayId(displayId)) {
+        val targetEvent = if (event.source == InputDevice.SOURCE_UNKNOWN) {
+            KeyEvent(
+                event.downTime,
+                event.eventTime,
+                event.action,
+                event.keyCode,
+                event.repeatCount,
+                event.metaState,
+                event.deviceId,
+                event.scanCode,
+                event.flags,
+                InputDevice.SOURCE_KEYBOARD,
+            )
+        } else {
+            event
+        }
+        if (displayId != 0 && !targetEvent.setDisplayId(displayId)) {
             throw UnsupportedOperationException("this device can't send key events to display#$displayId")
         }
         return try {
-            virtualDisplayLifecycle.wakeDisplayGroupIfOwned(displayId)
-            inputManager.injectInputEvent(event, 0)
+            wakeDisplayThrottled(displayId)
+            inputManager.injectInputEvent(targetEvent, 0)
         } catch (t: Throwable) {
-            Timber.w(t, "Failed to inject $event on display#$displayId.")
+            Timber.w(t, "Failed to inject $targetEvent on display#$displayId.")
             throw t.toBinderException("injectKeyEvent")
         }
+    }
+
+    companion object {
+        private const val WAKE_THROTTLE_MS = 3_000L
     }
 }

@@ -4,7 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import com.xaxaxax.moonclicker.overlay.StaticFrameDetector
 import org.junit.Test
+import java.util.Calendar
 
 class ScriptVariableRuleTest {
 
@@ -98,5 +100,37 @@ class ScriptVariableRuleTest {
         val next = ScriptScheduler.computeNextTriggerAtMs(dailySched, now)
         assertTrue(next > now)
         assertTrue(next - now <= 24 * 60 * 60_000L)
+    }
+
+    @Test
+    fun cronExpressionParsesAndComputesNextTrigger() {
+        val base = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 22, 8, 10, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val every15 = CronExpression.parse("*/15 * * * *").getOrThrow()
+        val next15 = every15.nextTriggerAfter(base)!!
+        val cal15 = Calendar.getInstance().apply { timeInMillis = next15 }
+        assertEquals(8, cal15.get(Calendar.HOUR_OF_DAY))
+        assertEquals(15, cal15.get(Calendar.MINUTE))
+
+        val daily = CronExpression.parse("0 8 * * *").getOrThrow()
+        val nextDaily = daily.nextTriggerAfter(base)!!
+        val calDaily = Calendar.getInstance().apply { timeInMillis = nextDaily }
+        assertEquals(23, calDaily.get(Calendar.DAY_OF_MONTH))
+        assertEquals(8, calDaily.get(Calendar.HOUR_OF_DAY))
+        assertEquals(0, calDaily.get(Calendar.MINUTE))
+
+        assertTrue(CronExpression.parse("bad cron").isFailure)
+        assertTrue(CronExpression.parse("65 * * * *").isFailure)
+    }
+
+    @Test
+    fun staticFrameDetectorComputesDiffPercentAccurately() {
+        val black = IntArray(16) { 0xFF000000.toInt() }
+        val white = IntArray(16) { 0xFFFFFFFF.toInt() }
+        assertEquals(0f, StaticFrameDetector.diffPercent(black, black), 0.01f)
+        assertTrue(StaticFrameDetector.diffPercent(black, white) > 99f)
     }
 }

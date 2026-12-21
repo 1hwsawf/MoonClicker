@@ -10,38 +10,41 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.Shader
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
-import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.core.AppSettings
-import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
+import com.xaxaxax.moonclicker.workbench.captureFrame
 import com.xaxaxax.moonclicker.workbench.captureScreenshot
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +54,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -58,11 +62,12 @@ import javax.inject.Inject
 import kotlin.math.abs
 
 /**
- * 脚本精灵风格悬浮控制球：
- * - 自定义矢量精灵球图标，支持自由拖动与松手自动贴边吸附、闲置半透明贴边
- * - 展开面板支持：启动/暂停、停止、一键切换脚本、熄屏挂机（不包含截屏按钮）
- * - 支持音量减快捷键快速停止正在运行的脚本（同时兼容 Shizuku / Root / 无障碍模式）
- * - 后台仍静默遵循设置页中的「自动定时截图」开关
+ * 01 极简磨砂折叠胶囊悬浮窗：
+ * - 收起态：极简暗色磨砂小胶囊（状态点 + 屏幕预览图标），不占屏、不主动拉流预览；
+ * - 展开态：点击胶囊后展开，顶部支持多虚拟屏切换（屏1 | 屏2 | 屏3），中部实时预览所选虚拟屏画面，
+ *   底部提供极简四键（运行 / 暂停 / 停止 / 隐藏，长按隐藏可彻底关闭悬浮窗）；
+ * - 后台支持「画面静止自动截图」：按设置页的静止时间与静止阈值自动检测并保存，避免重复截屏；
+ * - 严格避让底部导航栏区域，防止干扰三大金刚按键触控响应。
  */
 @AndroidEntryPoint
 class FloatingControlService : Service() {
@@ -71,28 +76,35 @@ class FloatingControlService : Service() {
     @Inject lateinit var scriptStore: ScriptStore
     @Inject lateinit var shizukuManager: ShizukuManager
     @Inject lateinit var screenshotStore: FloatingScreenshotStore
-    @Inject lateinit var screenOffAfkManager: ScreenOffAfkManager
     @Inject lateinit var appSettings: AppSettings
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var windowManager: WindowManager
-    private var rootView: LinearLayout? = null
+    private var rootView: FrameLayout? = null
     private var layoutParams: WindowManager.LayoutParams? = null
-    private var spriteOrb: SpriteOrbView? = null
-    private var panelContainer: LinearLayout? = null
-    private var scriptNameLabel: TextView? = null
-    private var playPauseBtn: SpriteActionButton? = null
-    private var stopBtn: SpriteActionButton? = null
-    private var switchBtn: SpriteActionButton? = null
-    private var afkBtn: SpriteActionButton? = null
-    private var scriptListScroll: ScrollView? = null
-    private var scriptListContainer: LinearLayout? = null
+
+    // 收起态：极简磨砂胶囊
+    private var collapsedCapsule: LinearLayout? = null
+    private var collapsedStatusDot: View? = null
+
+    // 展开态：多屏预览 + 四键极简卡片
+    private var expandedCard: LinearLayout? = null
+    private var screenTabsRow: LinearLayout? = null
+    private var previewImageView: ImageView? = null
+    private var previewPlaceholder: TextView? = null
+    private var playBtn: MinimalActionButton? = null
+    private var pauseBtn: MinimalActionButton? = null
+    private var stopBtn: MinimalActionButton? = null
+    private var hideBtn: MinimalActionButton? = null
 
     private var expanded = false
-    private var pickerVisible = false
-    private var isCapturing = false
+    private var availableDisplayIds: List<Int> = emptyList()
+    private var selectedDisplayId: Int = 0
+    private var currentPreviewBitmap: Bitmap? = null
+
+    private var previewJob: Job? = null
     private var autoShotJob: Job? = null
     private var dimRunnable: Runnable? = null
     private var selectedScriptId: String? = null
@@ -102,7 +114,9 @@ class FloatingControlService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != VOLUME_CHANGED_ACTION) return
             val prev = intent.getIntExtra(EXTRA_PREV_VOLUME_STREAM_VALUE, -1)
-            val curr = intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, -1)
+            val curr = intent.getIntExtra(EXTRA_PREV_VOLUME_STREAM_VALUE, -1).let {
+                intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, -1)
+            }
             if (prev >= 0 && curr >= 0 && curr < prev && scriptSession.isAnyRunning.value) {
                 val now = System.currentTimeMillis()
                 if (now - lastVolumeStopMs > 600L) {
@@ -133,7 +147,7 @@ class FloatingControlService : Service() {
         registerVolumeReceiver()
         createOverlay()
         observeSession()
-        observeAutoScreenshot()
+        observeStaticAutoScreenshot()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -146,6 +160,8 @@ class FloatingControlService : Service() {
 
     override fun onDestroy() {
         cancelIdleDim()
+        stopPreviewLoop()
+        autoShotJob?.cancel()
         runCatching { unregisterReceiver(volumeReceiver) }
         removeOverlay()
         scope.cancel()
@@ -168,12 +184,10 @@ class FloatingControlService : Service() {
             combine(
                 scriptSession.isAnyRunning,
                 scriptSession.isAnyPaused,
-                screenOffAfkManager.isActive,
                 scriptStore.scripts,
-            ) { running, paused, afk, scripts ->
-                QuadState(running, paused, afk, scripts)
-            }.collect { (running, paused, afk, scripts) ->
-                // 默认选中第一个脚本或正在运行的脚本
+            ) { running, paused, scripts ->
+                Triple(running, paused, scripts)
+            }.collect { (running, paused, scripts) ->
                 val runningScript = scriptSession.states.value.values.firstOrNull { it.isRunning }?.script
                 if (runningScript != null) {
                     selectedScriptId = runningScript.id
@@ -181,54 +195,106 @@ class FloatingControlService : Service() {
                     selectedScriptId = scripts.firstOrNull()?.id
                 }
 
-                val activeName = runningScript?.name
-                    ?: scripts.firstOrNull { it.id == selectedScriptId }?.name
-                    ?: "未选择脚本"
-                scriptNameLabel?.text = activeName
+                val dotColor = when {
+                    running && !paused -> 0xFF34D399.toInt() // 运行中：翡翠绿
+                    running && paused -> 0xFFFBBF24.toInt()  // 已暂停：琥珀黄
+                    else -> 0xFF94A3B8.toInt()               // 空闲：柔和灰
+                }
+                (collapsedStatusDot?.background as? GradientDrawable)?.setColor(dotColor)
 
-                spriteOrb?.setStatus(running = running, paused = paused)
-                playPauseBtn?.setIconKind(
-                    when {
-                        !running -> ActionIcon.PLAY
-                        paused -> ActionIcon.PLAY
-                        else -> ActionIcon.PAUSE
-                    },
-                    tint = when {
-                        !running -> Color.WHITE
-                        paused -> 0xFF69F0AE.toInt()
-                        else -> 0xFFFFD54F.toInt()
-                    },
-                )
-                stopBtn?.visibility = if (running) View.VISIBLE else View.GONE
-                afkBtn?.setIconKind(
-                    ActionIcon.MOON,
-                    tint = if (afk) 0xFF80D8FF.toInt() else Color.WHITE,
-                )
+                playBtn?.setActiveTint(if (!running || paused) 0xFF6EE7B7.toInt() else 0x88FFFFFF.toInt())
+                pauseBtn?.setActiveTint(if (running && !paused) 0xFFFDE68A.toInt() else 0x88FFFFFF.toInt())
+                stopBtn?.setActiveTint(if (running) 0xFFFCA5A5.toInt() else 0x66FFFFFF.toInt())
+            }
+        }
+    }
 
-                if (pickerVisible) {
-                    rebuildScriptList(scripts)
+    /**
+     * 画面静止自动截图：按每秒采样一次缩略图，计算与上一帧的差异百分比。
+     * 当差异 <= 设定阈值且连续静止达到设定秒数时，自动保存一次高清截图；
+     * 画面重新变化后才会再次进入下一次静止计时，避免同一静止画面反复刷屏截图。
+     */
+    private fun observeStaticAutoScreenshot() {
+        scope.launch {
+            combine(
+                appSettings.autoScreenshotEnabled,
+                appSettings.autoScreenshotIntervalSec,
+                appSettings.autoScreenshotStaticThresholdPercent,
+            ) { enabled, staticSec, thresholdPct ->
+                Triple(enabled, staticSec, thresholdPct)
+            }.collect { (enabled, staticSec, thresholdPct) ->
+                autoShotJob?.cancel()
+                autoShotJob = null
+                if (!enabled) return@collect
+
+                autoShotJob = scope.launch(Dispatchers.IO) {
+                    var prevThumb: Bitmap? = null
+                    var staticSinceMs = System.currentTimeMillis()
+                    var capturedForCurrentStatic = false
+
+                    try {
+                        while (isActive) {
+                            delay(STATIC_POLL_INTERVAL_MS)
+                            val targetDisplay = resolvePreferredCaptureDisplayId()
+                            val thumbRes = shizukuManager.withService { svc ->
+                                captureFrame(svc, targetDisplay, maxEdge = 160)
+                            }.getOrNull()
+                            val currFrame = thumbRes?.getOrNull()
+                            if (currFrame == null) {
+                                continue
+                            }
+                            val currThumb = currFrame.bitmap
+                            val now = System.currentTimeMillis()
+                            val prev = prevThumb
+                            if (prev == null) {
+                                prevThumb = currThumb
+                                staticSinceMs = now
+                                capturedForCurrentStatic = false
+                                continue
+                            }
+
+                            val diffPct = StaticFrameDetector.diffPercent(prev, currThumb)
+                            if (diffPct <= thresholdPct.toFloat()) {
+                                // 画面静止：累计静止时长
+                                if (!capturedForCurrentStatic && (now - staticSinceMs) >= staticSec * 1000L) {
+                                    capturedForCurrentStatic = true
+                                    captureAndSaveFullShot(targetDisplay)
+                                }
+                                currThumb.recycle()
+                            } else {
+                                // 画面发生变化：重置静止计时器与参考帧
+                                prev.recycle()
+                                prevThumb = currThumb
+                                staticSinceMs = now
+                                capturedForCurrentStatic = false
+                            }
+                        }
+                    } finally {
+                        prevThumb?.recycle()
+                    }
                 }
             }
         }
     }
 
-    private fun observeAutoScreenshot() {
-        scope.launch {
-            combine(
-                appSettings.autoScreenshotEnabled,
-                appSettings.autoScreenshotIntervalSec,
-            ) { enabled, sec -> enabled to sec }.collect { (enabled, sec) ->
-                autoShotJob?.cancel()
-                autoShotJob = null
-                if (enabled) {
-                    autoShotJob = scope.launch {
-                        while (true) {
-                            delay(sec * 1000L)
-                            captureSilently()
-                        }
-                    }
-                }
-            }
+    private suspend fun resolvePreferredCaptureDisplayId(): Int {
+        if (expanded && selectedDisplayId > 0) return selectedDisplayId
+        val vds = shizukuManager.withService { svc ->
+            svc.virtualDisplays?.toList().orEmpty()
+        }.getOrNull().orEmpty()
+        return vds.firstOrNull() ?: 0
+    }
+
+    private suspend fun captureAndSaveFullShot(displayId: Int) {
+        val result = shizukuManager.withService { svc ->
+            captureScreenshot(svc, displayId, maxEdge = 1280)
+        }.getOrNull()
+        val shot = result?.getOrNull() ?: return
+        runCatching {
+            screenshotStore.record(displayId, shot)
+            Timber.i("Static auto-screenshot saved from display#%d (%dx%d)", displayId, shot.imageWidth, shot.imageHeight)
+        }.onFailure {
+            Timber.w(it, "Failed to save static auto-screenshot")
         }
     }
 
@@ -236,113 +302,181 @@ class FloatingControlService : Service() {
     private fun createOverlay() {
         if (rootView != null) return
 
-        val outer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.START
-        }
+        val container = FrameLayout(this)
 
-        val topRow = LinearLayout(this).apply {
+        // ─── (A) 收起态：01 极简磨砂折叠胶囊 ───
+        val capsule = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val orb = SpriteOrbView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
-        }
-
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply {
-                setColor(0xE8161C24.toInt())
-                cornerRadius = dp(24).toFloat()
-                setStroke(dp(1), 0x6600E5C3)
+                setColor(0xDC161D28.toInt())
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), 0x44E2E8F0)
             }
+            elevation = dp(6).toFloat()
+        }
+
+        val statusDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                marginEnd = dp(8)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xFF94A3B8.toInt())
+            }
+        }
+        val previewTriggerIcon = MinimalVectorIconView(this, MinimalIcon.PREVIEW_SCREEN, 0xFFE2E8F0.toInt()).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+        }
+        capsule.addView(statusDot)
+        capsule.addView(previewTriggerIcon)
+
+        // ─── (B) 展开态：极简磨砂多屏预览卡片 ───
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = GradientDrawable().apply {
+                setColor(0xE8141A24.toInt())
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), 0x4CE2E8F0)
+            }
+            elevation = dp(10).toFloat()
+            layoutParams = FrameLayout.LayoutParams(dp(196), FrameLayout.LayoutParams.WRAP_CONTENT)
+        }
+
+        // 顶部：多虚拟屏切换标签（屏1 | 屏2 | 屏3）
+        val tabsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val tabsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                marginStart = dp(6)
+                bottomMargin = dp(8)
+            }
+            addView(tabsRow)
+        }
+
+        // 中部：虚拟屏幕实时画面预览区（圆角裁剪）
+        val previewBox = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(210),
+            ).apply {
+                bottomMargin = dp(8)
+            }
+            background = GradientDrawable().apply {
+                setColor(0xFF0B0F17.toInt())
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), 0x26FFFFFF)
+            }
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(12).toFloat())
+                }
             }
         }
+        val previewImg = ImageView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        val placeholder = TextView(this).apply {
+            text = "正在连接虚拟屏..."
+            setTextColor(0xFF94A3B8.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+        }
+        previewBox.addView(previewImg)
+        previewBox.addView(placeholder)
 
-        val nameLabel = TextView(this).apply {
-            text = "未选择脚本"
-            setTextColor(0xFFCCFBF1.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            maxWidth = dp(86)
-            setPadding(dp(4), 0, dp(6), 0)
-            setOnClickListener { toggleScriptPicker() }
+        // 底部：极简四键控制栏（运行 / 暂停 / 停止 / 隐藏）
+        val controlBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(4), dp(4), dp(4), dp(2))
+            background = GradientDrawable().apply {
+                setColor(0x33FFFFFF)
+                cornerRadius = dp(14).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
         }
 
-        val playPause = SpriteActionButton(this, ActionIcon.PLAY, Color.WHITE) {
-            wakeOrb()
+        val btnPlay = MinimalActionButton(this, MinimalIcon.PLAY, 0xFF6EE7B7.toInt()) {
+            wakeCapsule()
             if (scriptSession.isAnyRunning.value) {
-                scriptSession.togglePauseAll()
+                if (scriptSession.isAnyPaused.value) {
+                    scriptSession.togglePauseAll()
+                }
             } else {
                 startSelectedOrLast()
             }
         }
-        val stop = SpriteActionButton(this, ActionIcon.STOP, 0xFFFF6E6E.toInt()) {
-            wakeOrb()
-            scriptSession.stopAll()
-            Toast.makeText(this, "已停止脚本", Toast.LENGTH_SHORT).show()
+        val btnPause = MinimalActionButton(this, MinimalIcon.PAUSE, 0xFFFDE68A.toInt()) {
+            wakeCapsule()
+            if (scriptSession.isAnyRunning.value && !scriptSession.isAnyPaused.value) {
+                scriptSession.togglePauseAll()
+            } else if (!scriptSession.isAnyRunning.value) {
+                Toast.makeText(this, "当前没有运行中的脚本", Toast.LENGTH_SHORT).show()
+            }
         }
-        val switcher = SpriteActionButton(this, ActionIcon.SWITCH_SCRIPT, 0xFF80F2D8.toInt()) {
-            wakeOrb()
-            toggleScriptPicker()
+        val btnStop = MinimalActionButton(this, MinimalIcon.STOP, 0xFFFCA5A5.toInt()) {
+            wakeCapsule()
+            if (scriptSession.isAnyRunning.value) {
+                scriptSession.stopAll()
+                Toast.makeText(this, "已停止脚本", Toast.LENGTH_SHORT).show()
+            }
         }
-        val afk = SpriteActionButton(this, ActionIcon.MOON, Color.WHITE) {
-            wakeOrb()
-            val active = screenOffAfkManager.toggle()
-            if (!active && !Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "请先授予悬浮窗权限", Toast.LENGTH_SHORT).show()
+        val btnHide = MinimalActionButton(this, MinimalIcon.HIDE, 0xFFE2E8F0.toInt()) {
+            // 单击收起预览回归极简胶囊
+            setExpandedState(false)
+        }.apply {
+            setOnLongClickListener {
+                // 长按彻底关闭悬浮窗
+                Toast.makeText(this@FloatingControlService, "已隐藏悬浮窗（可在设置页重新开启）", Toast.LENGTH_SHORT).show()
+                stopSelf()
+                true
             }
         }
 
-        panel.addView(nameLabel)
-        panel.addView(playPause)
-        panel.addView(stop)
-        panel.addView(switcher)
-        panel.addView(afk)
+        val btnLp = LinearLayout.LayoutParams(0, dp(34), 1f)
+        controlBar.addView(btnPlay, btnLp)
+        controlBar.addView(btnPause, btnLp)
+        controlBar.addView(btnStop, btnLp)
+        controlBar.addView(btnHide, btnLp)
 
-        topRow.addView(orb)
-        topRow.addView(panel)
+        card.addView(tabsScroll)
+        card.addView(previewBox)
+        card.addView(controlBar)
 
-        // 可折叠的脚本切换列表
-        val listContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-        }
-        val listScroll = ScrollView(this).apply {
-            visibility = View.GONE
-            background = GradientDrawable().apply {
-                setColor(0xF0161C24.toInt())
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), 0x5500E5C3)
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(200), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(6)
-            }
-            addView(listContainer)
-        }
+        container.addView(capsule)
+        container.addView(card)
 
-        outer.addView(topRow)
-        outer.addView(listScroll)
-
-        spriteOrb = orb
-        panelContainer = panel
-        scriptNameLabel = nameLabel
-        playPauseBtn = playPause
-        stopBtn = stop
-        switchBtn = switcher
-        afkBtn = afk
-        scriptListScroll = listScroll
-        scriptListContainer = listContainer
+        collapsedCapsule = capsule
+        collapsedStatusDot = statusDot
+        expandedCard = card
+        screenTabsRow = tabsRow
+        previewImageView = previewImg
+        previewPlaceholder = placeholder
+        playBtn = btnPlay
+        pauseBtn = btnPause
+        stopBtn = btnStop
+        hideBtn = btnHide
 
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -350,30 +484,51 @@ class FloatingControlService : Service() {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
+        // 不使用 FLAG_LAYOUT_IN_SCREEN，严格避让底部三大金刚导航栏，确保不拦截系统导航键触控
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 0
-            y = dp(200)
+            x = dp(8)
+            y = dp(180)
         }
 
+        attachDragAndTapHandler(capsule, container, params, toggleOnTap = true)
+        attachDragAndTapHandler(previewBox, container, params, toggleOnTap = false)
+
+        runCatching {
+            windowManager.addView(container, params)
+            rootView = container
+            layoutParams = params
+            scheduleIdleDim()
+        }.onFailure {
+            Timber.e(it, "Failed to add FloatingControlService view")
+            stopSelf()
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachDragAndTapHandler(
+        target: View,
+        container: View,
+        params: WindowManager.LayoutParams,
+        toggleOnTap: Boolean,
+    ) {
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
         var moved = false
 
-        orb.setOnTouchListener { _, event ->
+        target.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    wakeOrb()
+                    wakeCapsule()
                     initialX = params.x
                     initialY = params.y
                     initialTouchX = event.rawX
@@ -385,23 +540,20 @@ class FloatingControlService : Service() {
                     val dx = (event.rawX - initialTouchX).toInt()
                     val dy = (event.rawY - initialTouchY).toInt()
                     if (abs(dx) > 6 || abs(dy) > 6) moved = true
-                    val maxY = (resources.displayMetrics.heightPixels - dp(80)).coerceAtLeast(0)
-                    params.x = initialX + dx
+                    val maxX = (resources.displayMetrics.widthPixels - container.width.coerceAtLeast(dp(56))).coerceAtLeast(0)
+                    val navSafeBottom = dp(96)
+                    val maxY = (resources.displayMetrics.heightPixels - container.height.coerceAtLeast(dp(44)) - navSafeBottom)
+                        .coerceAtLeast(dp(24))
+                    params.x = (initialX + dx).coerceIn(0, maxX)
                     params.y = (initialY + dy).coerceIn(dp(24), maxY)
-                    runCatching { windowManager.updateViewLayout(outer, params) }
+                    runCatching { windowManager.updateViewLayout(container, params) }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) {
-                        expanded = !expanded
-                        panel.visibility = if (expanded) View.VISIBLE else View.GONE
-                        if (!expanded) {
-                            pickerVisible = false
-                            listScroll.visibility = View.GONE
-                        }
-                        snapToEdge(outer, params)
-                    } else {
-                        snapToEdge(outer, params)
+                    if (!moved && toggleOnTap) {
+                        setExpandedState(true)
+                    } else if (!expanded) {
+                        snapToEdge(container, params)
                     }
                     scheduleIdleDim()
                     true
@@ -409,28 +561,139 @@ class FloatingControlService : Service() {
                 else -> false
             }
         }
+    }
 
-        runCatching {
-            windowManager.addView(outer, params)
-            rootView = outer
-            layoutParams = params
-            scheduleIdleDim()
-        }.onFailure {
-            Timber.e(it, "Failed to add FloatingControlService view")
-            stopSelf()
+    private fun setExpandedState(expand: Boolean) {
+        if (expanded == expand) return
+        expanded = expand
+        collapsedCapsule?.visibility = if (expand) View.GONE else View.VISIBLE
+        expandedCard?.visibility = if (expand) View.VISIBLE else View.GONE
+
+        val container = rootView
+        val params = layoutParams
+        if (container != null && params != null) {
+            if (expand) {
+                // 展开时确保不超出右侧屏幕边缘
+                val screenW = resources.displayMetrics.widthPixels
+                val cardW = dp(196)
+                if (params.x + cardW > screenW - dp(8)) {
+                    params.x = (screenW - cardW - dp(8)).coerceAtLeast(dp(8))
+                }
+                runCatching { windowManager.updateViewLayout(container, params) }
+                wakeCapsule()
+                startPreviewLoop()
+            } else {
+                stopPreviewLoop()
+                container.post { snapToEdge(container, params) }
+                scheduleIdleDim()
+            }
+        }
+    }
+
+    /** 仅在展开态启动虚拟屏枚举与实时画面预览；收起后立刻停掉，零后台耗电。 */
+    private fun startPreviewLoop() {
+        stopPreviewLoop()
+        previewPlaceholder?.visibility = View.VISIBLE
+        previewPlaceholder?.text = "正在加载虚拟屏画面..."
+
+        previewJob = scope.launch {
+            while (isActive && expanded) {
+                val ids = withContext(Dispatchers.IO) {
+                    shizukuManager.withService { svc ->
+                        svc.virtualDisplays?.toList().orEmpty()
+                    }.getOrNull().orEmpty()
+                }
+                val displayList = if (ids.isNotEmpty()) ids else listOf(0)
+                if (displayList != availableDisplayIds) {
+                    availableDisplayIds = displayList
+                    if (selectedDisplayId !in availableDisplayIds) {
+                        selectedDisplayId = availableDisplayIds.first()
+                    }
+                    rebuildScreenTabs(ids.isNotEmpty())
+                }
+
+                val targetId = selectedDisplayId
+                val frame = withContext(Dispatchers.IO) {
+                    shizukuManager.withService { svc ->
+                        captureFrame(svc, targetId, maxEdge = 480)
+                    }.getOrNull()?.getOrNull()
+                }
+                if (!isActive || !expanded) {
+                    frame?.bitmap?.recycle()
+                    break
+                }
+                if (frame != null) {
+                    val old = currentPreviewBitmap
+                    currentPreviewBitmap = frame.bitmap
+                    previewImageView?.setImageBitmap(frame.bitmap)
+                    previewPlaceholder?.visibility = View.GONE
+                    old?.recycle()
+                } else if (currentPreviewBitmap == null) {
+                    previewPlaceholder?.visibility = View.VISIBLE
+                    previewPlaceholder?.text = if (ids.isEmpty()) "暂无虚拟屏（需开启主屏镜像）" else "等待屏#${availableDisplayIds.indexOf(targetId) + 1} 画面..."
+                }
+                delay(PREVIEW_REFRESH_MS)
+            }
+        }
+    }
+
+    private fun stopPreviewLoop() {
+        previewJob?.cancel()
+        previewJob = null
+        previewImageView?.setImageBitmap(null)
+        currentPreviewBitmap?.recycle()
+        currentPreviewBitmap = null
+    }
+
+    private fun rebuildScreenTabs(hasVirtualDisplays: Boolean) {
+        val row = screenTabsRow ?: return
+        row.removeAllViews()
+        availableDisplayIds.forEachIndexed { index, displayId ->
+            val selected = displayId == selectedDisplayId
+            val label = if (hasVirtualDisplays) "屏${index + 1}" else "主屏"
+            val tab = TextView(this).apply {
+                text = label
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextColor(if (selected) 0xFF0F172A.toInt() else 0xFFCBD5E1.toInt())
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                background = GradientDrawable().apply {
+                    setColor(if (selected) 0xFFE2E8F0.toInt() else 0x26FFFFFF)
+                    cornerRadius = dp(10).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    if (selectedDisplayId != displayId) {
+                        selectedDisplayId = displayId
+                        currentPreviewBitmap?.let {
+                            previewImageView?.setImageBitmap(null)
+                            it.recycle()
+                            currentPreviewBitmap = null
+                        }
+                        previewPlaceholder?.visibility = View.VISIBLE
+                        previewPlaceholder?.text = "切换至 ${label}..."
+                        rebuildScreenTabs(hasVirtualDisplays)
+                    }
+                }
+            }
+            row.addView(tab)
         }
     }
 
     private fun snapToEdge(container: View, params: WindowManager.LayoutParams) {
         val screenWidth = resources.displayMetrics.widthPixels
-        val viewWidth = container.width.takeIf { it > 0 } ?: dp(46)
+        val viewWidth = container.width.takeIf { it > 0 } ?: dp(56)
         val centerX = params.x + viewWidth / 2
-        val targetX = if (centerX < screenWidth / 2) 0 else (screenWidth - viewWidth).coerceAtLeast(0)
+        val targetX = if (centerX < screenWidth / 2) dp(6) else (screenWidth - viewWidth - dp(6)).coerceAtLeast(0)
         val startX = params.x
         if (startX == targetX) return
 
         ValueAnimator.ofInt(startX, targetX).apply {
-            duration = 220L
+            duration = 200L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 if (rootView !== container) return@addUpdateListener
@@ -441,190 +704,93 @@ class FloatingControlService : Service() {
         }
     }
 
-    private fun wakeOrb() {
+    private fun wakeCapsule() {
         cancelIdleDim()
         rootView?.alpha = 1.0f
     }
 
     private fun scheduleIdleDim() {
         cancelIdleDim()
-        if (expanded || pickerVisible) return
-        val r = Runnable {
-            if (!expanded && !pickerVisible) {
-                rootView?.animate()?.alpha(0.62f)?.setDuration(300L)?.start()
+        if (expanded) return
+        val task = Runnable {
+            if (!expanded) {
+                rootView?.animate()?.alpha(0.62f)?.setDuration(280L)?.start()
             }
         }
-        dimRunnable = r
-        mainHandler.postDelayed(r, 2500L)
+        dimRunnable = task
+        mainHandler.postDelayed(task, 3500L)
     }
 
     private fun cancelIdleDim() {
-        dimRunnable?.let(mainHandler::removeCallbacks)
+        dimRunnable?.let { mainHandler.removeCallbacks(it) }
         dimRunnable = null
-    }
-
-    private fun toggleScriptPicker() {
-        scriptStore.refresh()
-        pickerVisible = !pickerVisible
-        if (pickerVisible) {
-            rebuildScriptList(scriptStore.scripts.value)
-            scriptListScroll?.visibility = View.VISIBLE
-            cancelIdleDim()
-        } else {
-            scriptListScroll?.visibility = View.GONE
-            scheduleIdleDim()
-        }
-    }
-
-    private fun rebuildScriptList(scripts: List<Script>) {
-        val container = scriptListContainer ?: return
-        container.removeAllViews()
-        if (scripts.isEmpty()) {
-            container.addView(
-                TextView(this).apply {
-                    text = "暂无可用脚本"
-                    setTextColor(0xAAFFFFFF.toInt())
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
-                }
-            )
-            return
-        }
-        scripts.forEach { script ->
-            val isSelected = script.id == selectedScriptId
-            val row = TextView(this).apply {
-                text = if (isSelected) "● ${script.name}" else "○ ${script.name}"
-                setTextColor(if (isSelected) 0xFF69F0AE.toInt() else Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                setOnClickListener {
-                    selectedScriptId = script.id
-                    scriptNameLabel?.text = script.name
-                    pickerVisible = false
-                    scriptListScroll?.visibility = View.GONE
-                    val wasRunning = scriptSession.isAnyRunning.value
-                    if (wasRunning) {
-                        scriptSession.stopAll()
-                    }
-                    scriptSession.start(script, scriptSession.defaultTargetFor(script))
-                    Toast.makeText(
-                        this@FloatingControlService,
-                        "已切换并启动：${script.name}",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
-            }
-            container.addView(row)
-        }
+        rootView?.animate()?.cancel()
     }
 
     private fun startSelectedOrLast() {
-        scriptStore.refresh()
-        val chosen = scriptStore.scripts.value.firstOrNull { it.id == selectedScriptId }
-            ?: scriptStore.scripts.value.firstOrNull()
-        if (chosen != null) {
-            selectedScriptId = chosen.id
-            scriptSession.start(chosen, scriptSession.defaultTargetFor(chosen))
-        } else {
-            scriptSession.restartLastScript()
+        val scripts = scriptStore.scripts.value
+        val target = scripts.firstOrNull { it.id == selectedScriptId } ?: scripts.firstOrNull()
+        if (target == null) {
+            Toast.makeText(this, "暂无可运行的脚本", Toast.LENGTH_SHORT).show()
+            return
         }
-    }
-
-    private fun captureSilently() {
-        if (isCapturing) return
-        isCapturing = true
-        scope.launch {
-            val displayId = scriptSession.activeDisplayId() ?: 0
-            val result = try {
-                withContext(Dispatchers.IO) {
-                    shizukuManager.withService { svc ->
-                        captureScreenshot(svc, displayId, maxEdge = 1920)
-                    }.mapCatching { it.getOrThrow() }
-                }
-            } finally {
-                isCapturing = false
-            }
-            result.onSuccess { shot ->
-                withContext(Dispatchers.IO) {
-                    screenshotStore.record(displayId, shot)
-                }
-            }.onFailure { err ->
-                Timber.w(err, "Background auto-screenshot failed")
-            }
-        }
+        scriptSession.start(target, scriptSession.defaultTargetFor(target))
+        Toast.makeText(this, "已启动：${target.name}", Toast.LENGTH_SHORT).show()
     }
 
     private fun removeOverlay() {
-        val v = rootView ?: return
+        rootView?.let { runCatching { windowManager.removeView(it) } }
         rootView = null
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            runCatching { windowManager.removeViewImmediate(v) }
-        } else {
-            mainHandler.post {
-                runCatching { windowManager.removeViewImmediate(v) }
-            }
-        }
+        layoutParams = null
     }
 
-    private fun dp(value: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
-
     private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                nm.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ID,
-                        "脚本精灵悬浮球",
-                        NotificationManager.IMPORTANCE_LOW,
-                    )
-                )
-            }
-        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "悬浮控制胶囊",
+            NotificationManager.IMPORTANCE_MIN,
+        ).apply { setShowBadge(false) }
+        manager.createNotificationChannel(channel)
     }
 
     private fun buildNotification(): Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("MoonClicker 悬浮球运行中")
-            .setContentText("支持切换脚本、暂停停止、贴边吸附及音量减停止")
+            .setContentTitle("MoonClicker 悬浮胶囊运行中")
+            .setContentText("点击胶囊展开多虚拟屏预览与快捷控制")
             .setOngoing(true)
+            .setSilent(true)
             .build()
 
-    private data class QuadState(
-        val running: Boolean,
-        val paused: Boolean,
-        val afk: Boolean,
-        val scripts: List<Script>,
-    )
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private enum class ActionIcon { PLAY, PAUSE, STOP, SWITCH_SCRIPT, MOON }
+    private enum class MinimalIcon {
+        PREVIEW_SCREEN,
+        PLAY,
+        PAUSE,
+        STOP,
+        HIDE,
+    }
 
-    /** 脚本精灵风格渐变悬浮球（自定义矢量闪电星芒徽章，区分待机/运行/暂停状态）。 */
-    private class SpriteOrbView(context: Context) : View(context) {
-        private var isRunning = false
-        private var isPaused = false
-
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    /** 极简矢量图标视图：无依赖外部资源，高分屏清晰锐利。 */
+    private class MinimalVectorIconView(
+        context: Context,
+        private var kind: MinimalIcon,
+        private var tint: Int,
+    ) : View(context) {
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = 0xCCFFFFFF.toInt()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
         }
-        private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = Color.WHITE
-        }
-        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
 
-        fun setStatus(running: Boolean, paused: Boolean) {
-            if (isRunning == running && isPaused == paused) return
-            isRunning = running
-            isPaused = paused
+        fun setTint(color: Int) {
+            tint = color
             invalidate()
         }
 
@@ -632,134 +798,88 @@ class FloatingControlService : Service() {
             super.onDraw(canvas)
             val w = width.toFloat()
             val h = height.toFloat()
+            val s = minOf(w, h)
             val cx = w / 2f
             val cy = h / 2f
-            val r = minOf(w, h) / 2f - 3f
+            val r = s * 0.34f
+            strokePaint.color = tint
+            strokePaint.strokeWidth = (s * 0.10f).coerceAtLeast(2f)
+            fillPaint.color = tint
 
-            val (cStart, cEnd) = when {
-                isRunning && isPaused -> 0xFF26A69A.toInt() to 0xFF00796B.toInt()
-                isRunning -> 0xFFFFB300.toInt() to 0xFFE65100.toInt()
-                else -> 0xFF00E5C3.toInt() to 0xFF00838F.toInt()
+            when (kind) {
+                MinimalIcon.PREVIEW_SCREEN -> {
+                    val rect = RectF(cx - r * 1.15f, cy - r * 0.85f, cx + r * 1.15f, cy + r * 0.65f)
+                    canvas.drawRoundRect(rect, s * 0.12f, s * 0.12f, strokePaint)
+                    canvas.drawLine(cx - r * 0.55f, cy + r * 1.05f, cx + r * 0.55f, cy + r * 1.05f, strokePaint)
+                }
+                MinimalIcon.PLAY -> {
+                    val path = Path().apply {
+                        moveTo(cx - r * 0.65f, cy - r * 0.85f)
+                        lineTo(cx + r * 0.90f, cy)
+                        lineTo(cx - r * 0.65f, cy + r * 0.85f)
+                        close()
+                    }
+                    canvas.drawPath(path, fillPaint)
+                }
+                MinimalIcon.PAUSE -> {
+                    val barW = r * 0.42f
+                    canvas.drawRoundRect(cx - r * 0.72f, cy - r * 0.82f, cx - r * 0.72f + barW, cy + r * 0.82f, 2f, 2f, fillPaint)
+                    canvas.drawRoundRect(cx + r * 0.72f - barW, cy - r * 0.82f, cx + r * 0.72f, cy + r * 0.82f, 2f, 2f, fillPaint)
+                }
+                MinimalIcon.STOP -> {
+                    canvas.drawRoundRect(cx - r * 0.72f, cy - r * 0.72f, cx + r * 0.72f, cy + r * 0.72f, 3f, 3f, fillPaint)
+                }
+                MinimalIcon.HIDE -> {
+                    val eye = RectF(cx - r * 1.15f, cy - r * 0.65f, cx + r * 1.15f, cy + r * 0.65f)
+                    canvas.drawArc(eye, 0f, 360f, false, strokePaint)
+                    canvas.drawCircle(cx, cy, r * 0.28f, fillPaint)
+                    canvas.drawLine(cx - r * 1.05f, cy + r * 0.85f, cx + r * 1.05f, cy - r * 0.85f, strokePaint)
+                }
             }
-            bgPaint.shader = LinearGradient(0f, 0f, w, h, cStart, cEnd, Shader.TileMode.CLAMP)
-            canvas.drawCircle(cx, cy, r, bgPaint)
-
-            ringPaint.strokeWidth = r * 0.11f
-            canvas.drawCircle(cx, cy, r - ringPaint.strokeWidth / 2f, ringPaint)
-
-            // 绘制精灵闪电+星芒徽章（脚本精灵风格）
-            val s = r * 0.56f
-            val bolt = Path().apply {
-                moveTo(cx + s * 0.12f, cy - s)
-                lineTo(cx - s * 0.58f, cy + s * 0.08f)
-                lineTo(cx - s * 0.04f, cy + s * 0.08f)
-                lineTo(cx - s * 0.18f, cy + s)
-                lineTo(cx + s * 0.58f, cy - s * 0.12f)
-                lineTo(cx + s * 0.04f, cy - s * 0.12f)
-                close()
-            }
-            canvas.drawPath(bolt, glyphPaint)
-
-            // 右上角状态微光点
-            dotPaint.color = when {
-                isRunning && !isPaused -> 0xFF76FF03.toInt()
-                isRunning && isPaused -> 0xFFFFFF00.toInt()
-                else -> 0xFFE0F7FA.toInt()
-            }
-            canvas.drawCircle(cx + r * 0.42f, cy - r * 0.42f, r * 0.15f, dotPaint)
         }
     }
 
-    /** 展开控制条上的矢量图标按钮。 */
-    private class SpriteActionButton(
+    private class MinimalActionButton(
         context: Context,
-        private var kind: ActionIcon,
-        private var tint: Int,
+        kind: MinimalIcon,
+        tint: Int,
         onClick: () -> Unit,
-    ) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = tint
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
+    ) : FrameLayout(context) {
+        private val iconView = MinimalVectorIconView(context, kind, tint)
 
         init {
-            val size = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, 34f, context.resources.displayMetrics
-            ).toInt()
-            layoutParams = LinearLayout.LayoutParams(size, size)
+            val d = context.resources.displayMetrics.density
+            addView(
+                iconView,
+                LayoutParams((20 * d).toInt(), (20 * d).toInt(), Gravity.CENTER),
+            )
             setOnClickListener { onClick() }
         }
 
-        fun setIconKind(newKind: ActionIcon, tint: Int) {
-            this.kind = newKind
-            this.tint = tint
-            paint.color = tint
-            invalidate()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val cx = width / 2f
-            val cy = height / 2f
-            val r = minOf(width, height) * 0.27f
-            paint.color = tint
-            when (kind) {
-                ActionIcon.PLAY -> {
-                    paint.style = Paint.Style.FILL
-                    val p = Path().apply {
-                        moveTo(cx - r * 0.65f, cy - r)
-                        lineTo(cx + r * 0.95f, cy)
-                        lineTo(cx - r * 0.65f, cy + r)
-                        close()
-                    }
-                    canvas.drawPath(p, paint)
-                }
-                ActionIcon.PAUSE -> {
-                    paint.style = Paint.Style.FILL
-                    canvas.drawRoundRect(cx - r * 0.8f, cy - r, cx - r * 0.2f, cy + r, 3f, 3f, paint)
-                    canvas.drawRoundRect(cx + r * 0.2f, cy - r, cx + r * 0.8f, cy + r, 3f, 3f, paint)
-                }
-                ActionIcon.STOP -> {
-                    paint.style = Paint.Style.FILL
-                    canvas.drawRoundRect(cx - r * 0.8f, cy - r * 0.8f, cx + r * 0.8f, cy + r * 0.8f, 4f, 4f, paint)
-                }
-                ActionIcon.SWITCH_SCRIPT -> {
-                    paint.style = Paint.Style.STROKE
-                    paint.strokeWidth = r * 0.28f
-                    // 三条横线列表切换图标
-                    canvas.drawLine(cx - r, cy - r * 0.65f, cx + r, cy - r * 0.65f, paint)
-                    canvas.drawLine(cx - r, cy, cx + r * 0.6f, cy, paint)
-                    canvas.drawLine(cx - r, cy + r * 0.65f, cx + r, cy + r * 0.65f, paint)
-                }
-                ActionIcon.MOON -> {
-                    paint.style = Paint.Style.STROKE
-                    paint.strokeWidth = r * 0.26f
-                    canvas.drawCircle(cx, cy, r * 0.85f, paint)
-                    paint.style = Paint.Style.FILL
-                    canvas.drawCircle(cx + r * 0.25f, cy - r * 0.1f, r * 0.35f, paint)
-                }
-            }
+        fun setActiveTint(color: Int) {
+            iconView.setTint(color)
         }
     }
 
     companion object {
-        private const val CHANNEL_ID = "moonclicker_floating_control"
-        private const val NOTIFICATION_ID = 4102
-        private const val ACTION_HIDE = "com.xq.moonclicker.action.HIDE_FLOATING_CONTROL"
+        private const val CHANNEL_ID = "floating_control_channel"
+        private const val NOTIFICATION_ID = 2008
+        private const val ACTION_SHOW = "com.xq.moonclicker.action.SHOW_FLOATING"
+        private const val ACTION_HIDE = "com.xq.moonclicker.action.HIDE_FLOATING"
         private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
         private const val EXTRA_VOLUME_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
         private const val EXTRA_PREV_VOLUME_STREAM_VALUE = "android.media.EXTRA_PREV_VOLUME_STREAM_VALUE"
+        private const val PREVIEW_REFRESH_MS = 750L
+        private const val STATIC_POLL_INTERVAL_MS = 1000L
 
         fun show(context: Context) {
             if (!Settings.canDrawOverlays(context)) return
-            val intent = Intent(context, FloatingControlService::class.java)
-            runCatching { ContextCompat.startForegroundService(context, intent) }
-                .onFailure { Timber.w(it, "Could not start FloatingControlService") }
+            val intent = Intent(context, FloatingControlService::class.java).setAction(ACTION_SHOW)
+            ContextCompat.startForegroundService(context, intent)
         }
 
         fun hide(context: Context) {
-            runCatching { context.stopService(Intent(context, FloatingControlService::class.java)) }
+            context.stopService(Intent(context, FloatingControlService::class.java))
         }
     }
 }

@@ -12,6 +12,7 @@ import com.xaxaxax.moonclicker.ScriptDetailRoute
 import com.xaxaxax.moonclicker.core.DisplayConfig
 import com.xaxaxax.moonclicker.core.DisplayInfo
 import com.xaxaxax.moonclicker.core.readDisplayInfo
+import com.xaxaxax.moonclicker.script.CronExpression
 import com.xaxaxax.moonclicker.script.ScheduleMode
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.ScriptArchive
@@ -170,27 +171,27 @@ class ScriptDetailViewModel @Inject constructor(
         }
     }
 
-    /** 保存或更新该脚本的定时任务。 */
-    fun saveSchedule(
+    /** 保存或更新该脚本的 Cronjob 定时任务。 */
+    fun saveCronSchedule(
         enabled: Boolean,
-        mode: ScheduleMode,
-        hour: Int,
-        minute: Int,
-        intervalMinutes: Int,
+        cronExpression: String,
         repeat: Boolean,
     ) {
+        val parsed = CronExpression.parse(cronExpression)
+        if (parsed.isFailure) {
+            _message.value = parsed.exceptionOrNull()?.message ?: "Cron 表达式格式错误"
+            return
+        }
         scheduler.upsert(
             ScriptSchedule(
                 scriptId = scriptId,
                 enabled = enabled,
-                mode = mode,
-                hour = hour,
-                minute = minute,
-                intervalMinutes = intervalMinutes,
+                mode = ScheduleMode.CRON,
+                cronExpression = cronExpression.trim(),
                 repeat = repeat,
             )
         )
-        _message.value = if (enabled) "定时任务已保存并开启" else "定时任务已暂停"
+        _message.value = if (enabled) "Cron 定时任务已保存并开启" else "定时任务已暂停"
     }
 
     fun removeSchedule() {

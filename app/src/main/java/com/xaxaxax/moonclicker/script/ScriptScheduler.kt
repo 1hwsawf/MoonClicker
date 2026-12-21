@@ -24,27 +24,196 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 enum class ScheduleMode {
-    /** 每天固定时间触发（小时:分钟） */
+    /** 标准 5 段 Cronjob 表达式：分 时 日 月 周 */
+    CRON,
+
+    /** 兼容旧版：每天固定时间触发（小时:分钟） */
     DAILY_TIME,
 
-    /** 按固定间隔分钟循环触发 */
+    /** 兼容旧版：按固定间隔分钟循环触发 */
     INTERVAL,
 }
 
 data class ScriptSchedule(
     val scriptId: String,
     val enabled: Boolean = true,
-    val mode: ScheduleMode = ScheduleMode.DAILY_TIME,
+    val mode: ScheduleMode = ScheduleMode.CRON,
+    val cronExpression: String = DEFAULT_CRON,
     val hour: Int = 8,
     val minute: Int = 0,
     val intervalMinutes: Int = 30,
     val repeat: Boolean = true,
     val nextTriggerAtMs: Long = 0L,
-)
+) {
+    /** 返回当前调度对应的有效 Cron 表达式（兼容旧模式自动转换）。 */
+    fun effectiveCron(): String = when (mode) {
+        ScheduleMode.CRON -> cronExpression.trim().ifBlank { DEFAULT_CRON }
+        ScheduleMode.DAILY_TIME -> "${minute.coerceIn(0, 59)} ${hour.coerceIn(0, 23)} * * *"
+        ScheduleMode.INTERVAL -> {
+            val m = intervalMinutes.coerceIn(1, 1440)
+            when {
+                m < 60 -> "*/$m * * * *"
+                m % 60 == 0 && m / 60 < 24 -> "0 */${m / 60} * * *"
+                else -> "0 8 * * *"
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_CRON = "0 8 * * *"
+    }
+}
 
 /**
- * 脚本定时调度器：支持「每日固定时间」与「固定间隔循环」两种模式。
- * 同时结合应用内协程轮询（15s）与系统 [AlarmManager] 兜底，确保定时触发稳定可靠。
+ * 标准 5 段 Unix Cron 表达式解析器与下一次触发时间计算器。
+ * 格式：`分(0-59) 时(0-23) 日(1-31) 月(1-12) 周(0-6，0/7均为周日)`
+ * 支持通配符 `*`、步长（每 n 单位）、范围 `a-b`、带步长范围 `a-b/n` 及逗号列表 `a,b,c`。
+ */
+class CronExpression private constructor(
+    val raw: String,
+    private val minutes: BooleanArray,
+    private val hours: BooleanArray,
+    private val daysOfMonth: BooleanArray,
+    private val months: BooleanArray,
+    private val daysOfWeek: BooleanArray,
+    private val domWildcard: Boolean,
+    private val dowWildcard: Boolean,
+) {
+    /** 计算严格晚于 [afterMs] 的下一次触发毫秒时间戳，若 4 年内无匹配则返回 null。 */
+    fun nextTriggerAfter(afterMs: Long): Long? {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = afterMs
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            add(Calendar.MINUTE, 1)
+        }
+        val maxYear = cal.get(Calendar.YEAR) + 4
+        while (cal.get(Calendar.YEAR) <= maxYear) {
+            val month = cal.get(Calendar.MONTH) + 1 // 1..12
+            if (!months[month]) {
+                cal.add(Calendar.MONTH, 1)
+                cal.set(Calendar.DAY_OF_MONTH, 1)
+                cal.set(Calendar.HOUR_OF_DAY, 0)
+                cal.set(Calendar.MINUTE, 0)
+                continue
+            }
+            val dom = cal.get(Calendar.DAY_OF_MONTH)
+            val dow = cal.get(Calendar.DAY_OF_WEEK) - 1 // Calendar.SUNDAY(1) -> 0
+            val dayMatched = when {
+                domWildcard && dowWildcard -> true
+                domWildcard -> daysOfWeek[dow]
+                dowWildcard -> daysOfMonth[dom]
+                else -> daysOfMonth[dom] || daysOfWeek[dow]
+            }
+            if (!dayMatched) {
+                cal.add(Calendar.DAY_OF_MONTH, 1)
+                cal.set(Calendar.HOUR_OF_DAY, 0)
+                cal.set(Calendar.MINUTE, 0)
+                continue
+            }
+            val hour = cal.get(Calendar.HOUR_OF_DAY)
+            if (!hours[hour]) {
+                cal.add(Calendar.HOUR_OF_DAY, 1)
+                cal.set(Calendar.MINUTE, 0)
+                continue
+            }
+            val minute = cal.get(Calendar.MINUTE)
+            if (!minutes[minute]) {
+                cal.add(Calendar.MINUTE, 1)
+                continue
+            }
+            return cal.timeInMillis
+        }
+        return null
+    }
+
+    companion object {
+        fun parse(expression: String): Result<CronExpression> {
+            val trimmed = expression.trim()
+            val parts = trimmed.split(Regex("\\s+"))
+            if (parts.size != 5) {
+                return Result.failure(
+                    IllegalArgumentException("Cron 表达式必须包含 5 段（分 时 日 月 周），当前为 ${parts.size} 段")
+                )
+            }
+            return runCatching {
+                val minutes = parseField(parts[0], 0, 59, "分钟")
+                val hours = parseField(parts[1], 0, 23, "小时")
+                val dom = parseField(parts[2], 1, 31, "日期")
+                val months = parseField(parts[3], 1, 12, "月份")
+                val dow = parseField(parts[4], 0, 7, "星期", wrapSevenToZero = true)
+                CronExpression(
+                    raw = trimmed,
+                    minutes = minutes,
+                    hours = hours,
+                    daysOfMonth = dom,
+                    months = months,
+                    daysOfWeek = dow,
+                    domWildcard = parts[2] == "*",
+                    dowWildcard = parts[4] == "*",
+                )
+            }
+        }
+
+        private fun parseField(
+            field: String,
+            min: Int,
+            max: Int,
+            label: String,
+            wrapSevenToZero: Boolean = false,
+        ): BooleanArray {
+            val size = if (wrapSevenToZero) 7 else max + 1
+            val bits = BooleanArray(size)
+            val segments = field.split(',')
+            if (segments.isEmpty()) throw IllegalArgumentException("${label}字段不能为空")
+
+            for (seg in segments) {
+                if (seg.isBlank()) throw IllegalArgumentException("${label}字段存在空项")
+                val slashParts = seg.split('/')
+                if (slashParts.size > 2) throw IllegalArgumentException("${label}字段步长语法错误：$seg")
+                val step = if (slashParts.size == 2) {
+                    slashParts[1].toIntOrNull()?.takeIf { it > 0 }
+                        ?: throw IllegalArgumentException("${label}步长必须为正整数：$seg")
+                } else {
+                    1
+                }
+                val base = slashParts[0]
+                val (start, end) = when {
+                    base == "*" -> min to max
+                    '-' in base -> {
+                        val range = base.split('-')
+                        if (range.size != 2) throw IllegalArgumentException("${label}范围语法错误：$seg")
+                        val a = range[0].toIntOrNull() ?: throw IllegalArgumentException("${label}数值无效：$seg")
+                        val b = range[1].toIntOrNull() ?: throw IllegalArgumentException("${label}数值无效：$seg")
+                        if (a < min || b > max || a > b) {
+                            throw IllegalArgumentException("${label}范围超出允许值 ($min-$max)：$seg")
+                        }
+                        a to b
+                    }
+                    else -> {
+                        val v = base.toIntOrNull() ?: throw IllegalArgumentException("${label}数值无效：$seg")
+                        if (v < min || v > max) {
+                            throw IllegalArgumentException("${label}数值超出允许值 ($min-$max)：$seg")
+                        }
+                        if (slashParts.size == 2) v to max else v to v
+                    }
+                }
+                var cur = start
+                while (cur <= end) {
+                    val idx = if (wrapSevenToZero && cur == 7) 0 else cur
+                    if (idx in bits.indices) bits[idx] = true
+                    cur += step
+                }
+            }
+            if (bits.none { it }) throw IllegalArgumentException("${label}字段未匹配任何有效值")
+            return bits
+        }
+    }
+}
+
+/**
+ * 脚本定时调度器：全面支持标准 5 段 Cronjob 表达式，同时向下兼容旧版定时配置。
+ * 结合应用内协程轮询（15s）与系统 [AlarmManager] 兜底，确保定时触发稳定可靠。
  */
 @Singleton
 class ScriptScheduler @Inject constructor(
@@ -74,6 +243,7 @@ class ScriptScheduler @Inject constructor(
     fun upsert(raw: ScriptSchedule) {
         val now = System.currentTimeMillis()
         val normalized = raw.copy(
+            cronExpression = raw.effectiveCron(),
             hour = raw.hour.coerceIn(0, 23),
             minute = raw.minute.coerceIn(0, 59),
             intervalMinutes = raw.intervalMinutes.coerceIn(1, 1440),
@@ -143,6 +313,7 @@ class ScriptScheduler @Inject constructor(
                     put("scriptId", s.scriptId)
                     put("enabled", s.enabled)
                     put("mode", s.mode.name)
+                    put("cronExpression", s.effectiveCron())
                     put("hour", s.hour)
                     put("minute", s.minute)
                     put("intervalMinutes", s.intervalMinutes)
@@ -164,19 +335,32 @@ class ScriptScheduler @Inject constructor(
                 val o = arr.optJSONObject(i) ?: continue
                 val scriptId = o.optString("scriptId", "")
                 if (scriptId.isBlank()) continue
-                val mode = runCatching { ScheduleMode.valueOf(o.optString("mode", "DAILY_TIME")) }
-                    .getOrDefault(ScheduleMode.DAILY_TIME)
-                val s = ScriptSchedule(
+                val mode = runCatching { ScheduleMode.valueOf(o.optString("mode", "CRON")) }
+                    .getOrDefault(ScheduleMode.CRON)
+                val hour = o.optInt("hour", 8).coerceIn(0, 23)
+                val minute = o.optInt("minute", 0).coerceIn(0, 59)
+                val interval = o.optInt("intervalMinutes", 30).coerceIn(1, 1440)
+                val savedCron = o.optString("cronExpression", "").trim()
+                val base = ScriptSchedule(
                     scriptId = scriptId,
                     enabled = o.optBoolean("enabled", false),
                     mode = mode,
-                    hour = o.optInt("hour", 8).coerceIn(0, 23),
-                    minute = o.optInt("minute", 0).coerceIn(0, 59),
-                    intervalMinutes = o.optInt("intervalMinutes", 30).coerceIn(1, 1440),
+                    cronExpression = savedCron.ifBlank {
+                        ScriptSchedule(
+                            scriptId = scriptId,
+                            mode = mode,
+                            hour = hour,
+                            minute = minute,
+                            intervalMinutes = interval,
+                        ).effectiveCron()
+                    },
+                    hour = hour,
+                    minute = minute,
+                    intervalMinutes = interval,
                     repeat = o.optBoolean("repeat", true),
                     nextTriggerAtMs = o.optLong("nextTriggerAtMs", 0L),
                 )
-                out[scriptId] = s
+                out[scriptId] = base
             }
         }.onFailure { Timber.w(it, "Failed to parse saved script schedules") }
         return out
@@ -216,6 +400,12 @@ class ScriptScheduler @Inject constructor(
         /** 纯函数计算下一次触发时间戳（毫秒），便于单元测试验证。 */
         fun computeNextTriggerAtMs(schedule: ScriptSchedule, nowMs: Long): Long {
             return when (schedule.mode) {
+                ScheduleMode.CRON -> {
+                    CronExpression.parse(schedule.effectiveCron())
+                        .getOrNull()
+                        ?.nextTriggerAfter(nowMs)
+                        ?: 0L
+                }
                 ScheduleMode.INTERVAL -> {
                     val mins = schedule.intervalMinutes.coerceIn(1, 1440)
                     nowMs + mins * 60_000L

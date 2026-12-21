@@ -71,9 +71,10 @@ internal class VirtualDisplayLifecycle(
                 DisplayManagerHidden.VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or
                 DisplayManagerHidden.VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT
 
-        /** API 34 起，兩者都依賴顯示器是 trusted。 */
+        /** API 34 起，均依賴顯示器是 trusted；加入 STEAL_TOP_FOCUS_DISABLED 防止虛擬屏觸控搶佔主屏焦點導致三大金剛鍵失靈。 */
         const val ADD_FLAGS_34 = DisplayManagerHidden.VIRTUAL_DISPLAY_FLAG_OWN_FOCUS or
-                DisplayManagerHidden.VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP
+                DisplayManagerHidden.VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP or
+                DisplayManagerHidden.VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED
 
         /** `Display.DEFAULT_DISPLAY_GROUP`，@hide。 */
         private const val DEFAULT_DISPLAY_GROUP = 0
