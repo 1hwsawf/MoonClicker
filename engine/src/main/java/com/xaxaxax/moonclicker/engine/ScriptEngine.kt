@@ -112,6 +112,11 @@ class ScriptEngine private constructor(val run: ScriptRun) {
     }
 
     private fun onEvent(type: Int, payload: String) {
+        if (type == com.xaxaxax.moonclicker.engine.state.EngineEventType.ERROR && payload.isNotBlank()) {
+            payload.lines().forEach { line ->
+                _logLines.tryEmit("[错误] $line")
+            }
+        }
         repository.onEvent(type, payload)
         // 事件來自 Lua 執行緒；stop() 要 join 它，所以換條執行緒收尾。
         if (state.value.runState.isTerminal) thread(name = "ScriptEngine-cleanup") { stop() }

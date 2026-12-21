@@ -15,7 +15,7 @@
 - [x] **M2-2 本地持久化 KV 存储扩展 (`data.*`)**：在保留 `data.set` 兼容性的前提下，新增 `data.get`、`data.remove`、`data.keys`、`data.clear` 支持跨脚本重启持久化读写。
 - [ ] **M2-3 无障碍节点链式查询与超时等待 (`node.*`)**：支持按 `text`/`desc`/`id`/`className` 查找、点击、读取边界与 `waitFor` 超时重试。
 - [ ] **M2-4 剪贴板与设备状态增强 (`device.*`)**：新增 `device.get_clipboard`、`device.set_clipboard`、`device.battery`、`device.screen_size`、`device.vibrate` 等实用系统 API。
-- [ ] **M2-5 Lua 脚本异常精准堆栈定位**：捕获并结构化输出出错的 Lua 文件名、行号与前后 3 行源码上下文，方便真机排错。
+- [x] **M2-5 Lua 脚本异常精准堆栈定位**：捕获并结构化输出出错的 Lua 文件名、行号与前后 3 行源码上下文，方便真机排错。
 - [ ] **M2-6 多点找色快捷封装与色差工具**：支持常见 `0xRRGGBB` 十六进制与偏移字符串语法，降低脚本编写门槛。
 
 ## M3 交互与调试生产力升级

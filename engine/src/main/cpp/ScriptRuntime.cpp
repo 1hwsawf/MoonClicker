@@ -4,6 +4,10 @@
 #include <android/native_window_jni.h>
 
 #include <cstdarg>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <vector>
 
 ScriptRuntime::ScriptRuntime(JNIEnv *env, jobject host) {
     env->GetJavaVM(&javaVM);
@@ -456,9 +460,160 @@ void ScriptRuntime::stopHook(lua_State *L, lua_Debug *ar) {
 }
 
 /** pcall 的訊息處理器，把 traceback 接在錯誤訊息後面。 */
+static std::string stripScriptDirPrefix(const std::string &path, const std::string &scriptDir) {
+    if (!scriptDir.empty() && path.size() > scriptDir.size() &&
+        path.compare(0, scriptDir.size(), scriptDir) == 0) {
+        return path.substr(scriptDir.size());
+    }
+    auto slash = path.find_last_of('/');
+    return (slash != std::string::npos && slash + 1 < path.size()) ? path.substr(slash + 1) : path;
+}
+
+static std::string readSourceContextSnippet(const std::string &fullPath, int targetLine, int radius = 3) {
+    if (fullPath.empty() || targetLine <= 0) return "";
+    std::ifstream ifs(fullPath);
+    if (!ifs.is_open()) return "";
+
+    std::vector<std::pair<int, std::string>> snippet;
+    int startLine = std::max(1, targetLine - radius);
+    int endLine = targetLine + radius;
+    std::string lineText;
+    int cur = 0;
+    while (std::getline(ifs, lineText)) {
+        ++cur;
+        if (cur < startLine) continue;
+        if (cur > endLine) break;
+        if (!lineText.empty() && lineText.back() == '\r') lineText.pop_back();
+        snippet.emplace_back(cur, std::move(lineText));
+    }
+    if (snippet.empty()) return "";
+
+    int width = std::max(3, static_cast<int>(std::to_string(snippet.back().first).size()));
+    std::ostringstream oss;
+    for (size_t i = 0; i < snippet.size(); ++i) {
+        if (i > 0) oss << '\n';
+        oss << (snippet[i].first == targetLine ? ">>" : "  ")
+            << std::setw(width) << snippet[i].first << " | " << snippet[i].second;
+    }
+    return oss.str();
+}
+
+static std::string stripLeadingFileLine(const std::string &msg) {
+    // 去掉 Lua 默认拼在前面的 `...path.lua:123: `，保留纯原因文本
+    auto luaPos = msg.find(".lua:");
+    if (luaPos == std::string::npos) return msg;
+    size_t i = luaPos + 5;
+    size_t digitsStart = i;
+    while (i < msg.size() && msg[i] >= '0' && msg[i] <= '9') ++i;
+    if (i > digitsStart && i < msg.size() && msg[i] == ':') {
+        ++i;
+        while (i < msg.size() && msg[i] == ' ') ++i;
+        if (i < msg.size()) return msg.substr(i);
+    }
+    return msg;
+}
+
+static std::string formatLoadErrorWithContext(const std::string &rawMessage,
+                                              const std::string &mainPath,
+                                              const std::string &scriptDir) {
+    // 解析 `<file>:<line>: <reason>`
+    auto luaPos = rawMessage.find(".lua:");
+    if (luaPos == std::string::npos) return rawMessage;
+    size_t lineStart = luaPos + 5;
+    size_t lineEnd = lineStart;
+    while (lineEnd < rawMessage.size() && rawMessage[lineEnd] >= '0' && rawMessage[lineEnd] <= '9') {
+        ++lineEnd;
+    }
+    if (lineEnd == lineStart) return rawMessage;
+    int lineNum = std::atoi(rawMessage.substr(lineStart, lineEnd - lineStart).c_str());
+    std::string reason = stripLeadingFileLine(rawMessage);
+    std::string displayFile = stripScriptDirPrefix(mainPath, scriptDir);
+    std::string snippet = readSourceContextSnippet(mainPath, lineNum, 3);
+
+    std::ostringstream oss;
+    oss << "[定位] " << displayFile << ':' << lineNum << " (语法加载)\n"
+        << "[原因] " << reason;
+    if (!snippet.empty()) {
+        oss << "\n[源码上下文]\n" << snippet;
+    }
+    return oss.str();
+}
+
 static int traceback(lua_State *L) {
-    const char *message = lua_tostring(L, 1);
-    luaL_traceback(L, L, message ? message : "(non-string error)", 1);
+    const char *raw = lua_tostring(L, 1);
+    std::string rawMsg = raw ? raw : "(non-string error)";
+
+    std::string scriptDir;
+    lua_getfield(L, LUA_REGISTRYINDEX, moonclicker::kRuntimeRegistryKey);
+    if (auto *rt = static_cast<ScriptRuntime *>(lua_touserdata(L, -1))) {
+        scriptDir = rt->scriptDirectory();
+    }
+    lua_pop(L, 1);
+
+    std::string primaryFullPath;
+    std::string primaryDisplayFile;
+    int primaryLine = 0;
+    std::string primaryFn;
+    std::vector<std::string> frames;
+
+    lua_Debug ar{};
+    for (int level = 1; level <= 24 && lua_getstack(L, level, &ar); ++level) {
+        if (!lua_getinfo(L, "Slnt", &ar)) continue;
+        std::string src = ar.source ? ar.source : "";
+        bool isFileChunk = !src.empty() && src[0] == '@';
+        std::string fullPath = isFileChunk ? src.substr(1) : "";
+        std::string displaySrc = isFileChunk
+                ? stripScriptDirPrefix(fullPath, scriptDir)
+                : (ar.short_src[0] ? std::string(ar.short_src) : std::string("?"));
+
+        std::string fnLabel;
+        if (ar.name && ar.name[0] != '\0') {
+            fnLabel = ar.name;
+        } else if (ar.what && std::string(ar.what) == "main") {
+            fnLabel = "main chunk";
+        } else if (ar.what && std::string(ar.what) == "C") {
+            fnLabel = "C";
+        } else {
+            fnLabel = "anonymous";
+        }
+
+        if (isFileChunk && primaryFullPath.empty() && ar.currentline > 0) {
+            primaryFullPath = fullPath;
+            primaryDisplayFile = displaySrc;
+            primaryLine = ar.currentline;
+            primaryFn = fnLabel;
+        }
+
+        std::ostringstream frameOss;
+        frameOss << displaySrc;
+        if (ar.currentline > 0) frameOss << ':' << ar.currentline;
+        frameOss << " in " << fnLabel;
+        frames.push_back(frameOss.str());
+    }
+
+    if (primaryFullPath.empty()) {
+        luaL_traceback(L, L, rawMsg.c_str(), 1);
+        return 1;
+    }
+
+    std::string reason = stripLeadingFileLine(rawMsg);
+    std::string snippet = readSourceContextSnippet(primaryFullPath, primaryLine, 3);
+
+    std::ostringstream oss;
+    oss << "[定位] " << primaryDisplayFile << ':' << primaryLine;
+    if (!primaryFn.empty()) oss << " (函数 " << primaryFn << ')';
+    oss << "\n[原因] " << reason;
+    if (!snippet.empty()) {
+        oss << "\n[源码上下文]\n" << snippet;
+    }
+    if (!frames.empty()) {
+        oss << "\n[调用栈]";
+        for (size_t i = 0; i < frames.size(); ++i) {
+            oss << "\n  #" << (i + 1) << ' ' << frames[i];
+        }
+    }
+    std::string formatted = oss.str();
+    lua_pushlstring(L, formatted.data(), formatted.size());
     return 1;
 }
 
@@ -498,8 +653,9 @@ void ScriptRuntime::runScript() {
 
     std::string mainPath = scriptDir + "main.lua";
     if (luaL_loadfile(L, mainPath.c_str()) != LUA_OK) {
-        std::string message = lua_tostring(L, -1) ? lua_tostring(L, -1) : "unknown load error";
+        std::string rawMessage = lua_tostring(L, -1) ? lua_tostring(L, -1) : "unknown load error";
         lua_pop(L, 1);
+        std::string message = formatLoadErrorWithContext(rawMessage, mainPath, scriptDir);
         LOGE("Failed to load %s: %s", mainPath.c_str(), message.c_str());
         running.store(false);
         pushEvent(EngineEventType::ERROR, message);

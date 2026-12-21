@@ -54,7 +54,16 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
 import com.xaxaxax.moonclicker.R
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CardDefaults
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import com.xaxaxax.moonclicker.engine.state.EngineRunState
+import com.xaxaxax.moonclicker.script.LuaErrorFormatter
 import com.xaxaxax.moonclicker.script.CronExpression
 import com.xaxaxax.moonclicker.script.ScheduleMode
 import com.xaxaxax.moonclicker.script.ScriptSchedule
@@ -197,10 +206,23 @@ fun ScriptDetailScreen(
 
             item {
                 Section(stringResource(R.string.common_status)) {
-                    Text(
-                        text = statusText(uiState),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    val runErr = (uiState.session.runState as? EngineRunState.Error)?.message
+                        ?: uiState.session.startFailure?.takeIf { !uiState.session.isRunning }
+                    if (runErr != null) {
+                        LuaErrorDiagnosticCard(
+                            rawError = runErr,
+                            onCopy = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("MoonClicker Error", runErr))
+                                Toast.makeText(context, "已复制错误堆栈与源码上下文", Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                    } else {
+                        Text(
+                            text = statusText(uiState),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
             }
 
@@ -829,5 +851,106 @@ private fun statusText(uiState: ScriptDetailUiState): String {
         is EngineRunState.Finished -> stringResource(R.string.scripts_status_finished, target)
         is EngineRunState.Stopped -> stringResource(R.string.scripts_status_stopped, target)
         is EngineRunState.Error -> stringResource(R.string.scripts_status_error, state.message)
+    }
+}
+
+
+@Composable
+private fun LuaErrorDiagnosticCard(
+    rawError: String,
+    onCopy: () -> Unit,
+) {
+    val diag = remember(rawError) { LuaErrorFormatter.parse(rawError) }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = diag.locationLabel?.let { "异常定位：$it" } ?: "脚本运行异常",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onCopy) {
+                    Text("复制报错")
+                }
+            }
+
+            if (!diag.functionName.isNullOrBlank()) {
+                Text(
+                    text = diag.functionName!!,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Text(
+                text = diag.reason,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+
+            if (diag.contextLines.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                        .horizontalScroll(rememberScrollState())
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    val width = diag.contextLines.maxOf { it.lineNumber }.toString().length.coerceAtLeast(3)
+                    diag.contextLines.forEach { item ->
+                        val prefix = if (item.isErrorLine) ">>" else "  "
+                        val lineStr = "$prefix${item.lineNumber.toString().padStart(width, ' ')} | ${item.text}"
+                        Text(
+                            text = lineStr,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            fontWeight = if (item.isErrorLine) FontWeight.Bold else FontWeight.Normal,
+                            color = if (item.isErrorLine) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                            modifier = if (item.isErrorLine) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f))
+                            } else {
+                                Modifier
+                            },
+                        )
+                    }
+                }
+            }
+
+            if (diag.stackFrames.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "调用栈",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    diag.stackFrames.forEachIndexed { idx, frame ->
+                        Text(
+                            text = "#${idx + 1} $frame",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

@@ -185,6 +185,8 @@ public:
 
     bool isPhysicalDisplay() const { return isPhysical; }
 
+    const std::string &scriptDirectory() const { return scriptDir; }
+
     bool isMirrorActive(lua_State *L);
 
     /** 取不到鏡像或掛不上 reader 時拋 Lua error。 */

@@ -200,3 +200,20 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:engine:testDebugUnitTest` 全部通过；`:app:assembleDebug`（含 arm64-v8a NDK 编译）0 错误通过。
 - **下一轮接力计划**：推进 `M2-4 剪贴板与设备状态增强 (device.*)` 或 `M2-5 Lua 脚本异常精准堆栈定位`。
+
+### [2026-12-22 06:26] M2-5 Lua 脚本异常精准堆栈定位 · v1.1.19 (VERSION_CODE=21)
+- **所属里程碑**：M2 实战级 Lua 自动化生态
+- **核心新增/重构内容**：
+  - 重构 C++ `ScriptRuntime.cpp` 的 `traceback()` 与 `luaL_loadfile` 错误报告：遍历 `lua_getstack` 还原完整未截断的脚本相对路径与精确行号，自动读取出错文件前后 3 行源码上下文并用 `>>` 标记报错行，同时输出精简调用栈（兼容 REPL 原始回退）。
+  - 在 `ScriptEngine.onEvent` 将 `EngineEventType.ERROR` 诊断同步写入 `_logLines` 实时日志流。
+  - 新增 `LuaErrorDiagnostic` / `LuaErrorFormatter` 及单元测试，并在 `ScriptDetailScreen` 落地等宽字体异常诊断卡片（高亮报错行 + 调用栈 + 一键复制报错）。
+- **修改文件清单**：
+  - `engine/src/main/cpp/ScriptRuntime.h`
+  - `engine/src/main/cpp/ScriptRuntime.cpp`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/engine/ScriptEngine.kt`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/script/LuaErrorDiagnostic.kt`（新增）
+  - `engine/src/test/java/com/xaxaxax/moonclicker/script/LuaErrorDiagnosticTest.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scriptdetail/ScriptDetailScreen.kt`
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:engine:testDebugUnitTest` 全部通过；`:app:assembleDebug`（含 arm64-v8a NDK 编译）0 错误通过。
+- **下一轮接力计划**：推进 `M2-4 剪贴板与设备状态增强 (device.*)`。
