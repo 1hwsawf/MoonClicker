@@ -60,6 +60,35 @@ class ScriptVariableRuleTest {
     }
 
     @Test
+    fun removeAndApplyDeletedVariablesRemovesDeclarationsCleanly() {
+        val src = """
+            -- 象棋自动脚本
+            -- @var move_time number min=100 max=5000 step=100 label="思考时间(ms)"
+            local move_time = 1000
+            -- @var side select options="auto,red,black" label="执子阵营"
+            local side = "auto"
+            local auto_shot = true
+
+            function main()
+                log("ok")
+            end
+        """.trimIndent()
+
+        // 删除带 @var 注释的变量
+        val afterRemoveAnnotated = ScriptVariableRule.remove(src, "move_time")
+        assertTrue(!afterRemoveAnnotated.contains("move_time"))
+        assertTrue(afterRemoveAnnotated.contains("local side = \"auto\""))
+        assertTrue(afterRemoveAnnotated.contains("local auto_shot = true"))
+        assertEquals(2, ScriptVariableRule.parse(afterRemoveAnnotated).size)
+
+        // 删除未带注释的自动识别变量
+        val afterRemovePlain = ScriptVariableRule.remove(afterRemoveAnnotated, "auto_shot")
+        assertTrue(!afterRemovePlain.contains("auto_shot"))
+        assertTrue(afterRemovePlain.contains("function main()"))
+        assertEquals(listOf("side"), ScriptVariableRule.parse(afterRemovePlain).map { it.name })
+    }
+
+    @Test
     fun schedulerComputesNextIntervalAndDailyTime() {
         val now = 1_700_000_000_000L
         val intervalSched = ScriptSchedule("s1", enabled = true, mode = ScheduleMode.INTERVAL, intervalMinutes = 15)

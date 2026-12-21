@@ -94,6 +94,7 @@ fun ScriptDetailScreen(
     }
     var editingRuleIndex by remember { mutableStateOf<Int?>(null) }
     var showAddVarDialog by remember { mutableStateOf(false) }
+    var deletingVariable by remember { mutableStateOf<ScriptVariable?>(null) }
 
     // 定时任务编辑状态
     var schedEnabled by remember(uiState.schedule) { mutableStateOf(uiState.schedule?.enabled ?: false) }
@@ -321,6 +322,7 @@ fun ScriptDetailScreen(
                                         varDrafts[idx] = variable.copy(value = newVal)
                                     },
                                     onEditRule = { editingRuleIndex = idx },
+                                    onDelete = { deletingVariable = variable },
                                 )
                             }
                         }
@@ -329,7 +331,7 @@ fun ScriptDetailScreen(
                                 Icon(Icons.Default.Add, contentDescription = null)
                                 Text("新增变量规则")
                             }
-                            if (varDrafts.isNotEmpty()) {
+                            if (varDrafts.isNotEmpty() || uiState.variables.isNotEmpty()) {
                                 Button(onClick = { viewModel.saveVariables(varDrafts.toList()) }) {
                                     Text("保存参数")
                                 }
@@ -494,6 +496,38 @@ fun ScriptDetailScreen(
         )
     }
 
+    val pendingDeleteVar = deletingVariable
+    if (pendingDeleteVar != null) {
+        val displayTitle = if (pendingDeleteVar.label.isNotBlank()) {
+            "${pendingDeleteVar.label} (${pendingDeleteVar.name})"
+        } else {
+            pendingDeleteVar.name
+        }
+        AlertDialog(
+            onDismissRequest = { deletingVariable = null },
+            title = { Text("删除变量") },
+            text = { Text("确定要删除变量「$displayTitle」吗？将同步从 main.lua 中移除对应的变量声明与规则注释。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deletingVariable = null
+                        varDrafts.removeAll { it.name == pendingDeleteVar.name }
+                        if (uiState.variables.any { it.name == pendingDeleteVar.name }) {
+                            viewModel.deleteVariable(pendingDeleteVar.name)
+                        } else {
+                            Toast.makeText(context, "已移除未保存的变量「${pendingDeleteVar.name}」", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingVariable = null }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
+
     if (showTargetPicker) {
         TargetPicker(
             displays = uiState.virtualDisplays,
@@ -533,6 +567,7 @@ private fun VariableRuleCard(
     variable: ScriptVariable,
     onValueChange: (String) -> Unit,
     onEditRule: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -567,8 +602,17 @@ private fun VariableRuleCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = onEditRule) {
-                    Icon(Icons.Default.Edit, contentDescription = "修改规则")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onEditRule) {
+                        Icon(Icons.Default.Edit, contentDescription = "修改规则")
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = "删除变量",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
 

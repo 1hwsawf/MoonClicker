@@ -28,6 +28,8 @@ import com.xaxaxax.moonclicker.ui.displaydetail.FullscreenDisplayActivity
 import com.xaxaxax.moonclicker.ui.displays.DisplaysScreen
 import com.xaxaxax.moonclicker.ui.scriptdetail.ScriptDetailScreen
 import com.xaxaxax.moonclicker.ui.scripts.ScriptsScreen
+import com.xaxaxax.moonclicker.ui.setting.SettingsCategory
+import com.xaxaxax.moonclicker.ui.setting.SettingsCategoryScreen
 import com.xaxaxax.moonclicker.ui.setting.SettingsScreen
 
 @Composable
@@ -139,8 +141,18 @@ fun MoonClickerNavGraph(
             // --- SETTINGS 群組 ---
             composable<SettingsRoute> {
                 SettingsScreen(
+                    onNavigateToCategory = { category ->
+                        navController.navigate(SettingsSubRoute(category.name))
+                    },
                     onNavigateToAbout = { navController.navigate(AboutRoute) },
                     onNavigateToDeveloperOptions = { navController.navigate(DeveloperOptionsRoute) },
+                )
+            }
+            composable<SettingsSubRoute> { backStackEntry ->
+                val subRoute = backStackEntry.toRoute<SettingsSubRoute>()
+                SettingsCategoryScreen(
+                    category = SettingsCategory.fromRouteName(subRoute.category),
+                    onNavigateBack = { navController.popBackStack() },
                 )
             }
             composable<AboutRoute> {

@@ -37,6 +37,9 @@ data class DisplayDetailRoute(val id: String)
 data class ScriptDetailRoute(val id: String)
 
 @Serializable
+data class SettingsSubRoute(val category: String)
+
+@Serializable
 object AboutRoute
 
 @Serializable

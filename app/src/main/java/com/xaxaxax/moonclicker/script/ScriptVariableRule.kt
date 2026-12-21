@@ -141,17 +141,27 @@ object ScriptVariableRule {
         }
     }
 
+    /** 从 Lua 源码中删除指定名称的顶层变量（含对应的 `-- @var` 规则注释）。 */
+    fun remove(source: String, name: String): String =
+        apply(source, emptyList(), setOf(name))
+
     /**
      * 将修改后的变量列表写回 Lua 源码：
      * - 已有变量原地更新其赋值行与 `-- @var` 规则注释；
+     * - 在 [removedNames] 中且未出现在 [variables] 中的变量将连同规则注释一并移除；
      * - 新增变量自动插入到脚本顶部（跳过开头的连续注释行）。
      */
-    fun apply(source: String, variables: List<ScriptVariable>): String {
+    fun apply(
+        source: String,
+        variables: List<ScriptVariable>,
+        removedNames: Set<String> = emptySet(),
+    ): String {
         val lines = source.lines().toMutableList()
         val byName = variables.associateBy { it.name }
         val updatedNames = HashSet<String>()
 
         var i = 0
+        var scannedOriginalLines = 0
         while (i < lines.size) {
             val line = lines[i]
             val ruleMatch = RULE_COMMENT_REGEX.matchEntire(line)
@@ -165,16 +175,26 @@ object ScriptVariableRule {
                         lines[i] = formatRuleComment(v)
                         lines[i + 1] = "${assignMatch.groupValues[1]}${v.name}${assignMatch.groupValues[3]}${formatLuaLiteral(v)}${assignMatch.groupValues[5]}"
                         updatedNames.add(name)
+                        i += 2
+                        scannedOriginalLines += 2
+                        continue
+                    } else if (name in removedNames) {
+                        lines.removeAt(i + 1)
+                        lines.removeAt(i)
+                        scannedOriginalLines += 2
+                        continue
                     }
                     i += 2
+                    scannedOriginalLines += 2
                     continue
                 }
             }
 
-            if (i < AUTO_DETECT_SCAN_LINES && !line.startsWith(" ") && !line.startsWith("\t")) {
+            if (scannedOriginalLines < AUTO_DETECT_SCAN_LINES && !line.startsWith(" ") && !line.startsWith("\t")) {
                 val assignMatch = ASSIGN_REGEX.matchEntire(line)
                 if (assignMatch != null) {
                     val name = assignMatch.groupValues[2]
+                    val rawVal = assignMatch.groupValues[4].trim()
                     val v = byName[name]
                     if (v != null && name !in updatedNames) {
                         lines[i] = "${assignMatch.groupValues[1]}${v.name}${assignMatch.groupValues[3]}${formatLuaLiteral(v)}${assignMatch.groupValues[5]}"
@@ -183,10 +203,15 @@ object ScriptVariableRule {
                             i += 1
                         }
                         updatedNames.add(name)
+                    } else if (v == null && name in removedNames && inferSimpleLiteral(rawVal) != null) {
+                        lines.removeAt(i)
+                        scannedOriginalLines += 1
+                        continue
                     }
                 }
             }
             i++
+            scannedOriginalLines++
         }
 
         // 新增变量插入顶部

@@ -142,3 +142,20 @@
   - `AI_OPTIMIZE_LOG.md`
 - **发版结果**：`AutoLua_20261222_v1.1.15-arm64-v8a.apk`（已签名 + 5MB 分卷 `.001`/`.002`）与 `MoonClicker-xq-v1.1.15-src.zip` 上传至 Google Drive `xq` 目录。
 - **下一轮接力计划**：继续按 `AI_ROADMAP.md` 推进 `M2-2 本地持久化 KV 存储扩展 (data.*)`。
+
+## 2026-12-22（用户需求迭代 · v1.1.16）
+- **所属里程碑**：M3 交互与配置体验优化
+- **核心新增/重构内容**：
+  - **脚本变量支持删除**：在 `ScriptVariableRule` 新增 `remove()` 及 `apply(..., removedNames)`，支持删除带 `-- @var` 规则注释及自动识别的顶层变量声明；在 `ScriptDetailScreen` 卡片操作栏新增删除按钮与二次确认弹窗，同步写回 `main.lua` 并补充单元测试。
+  - **设置页重构为分类二级菜单**：将原单页长列表拆分为「运行模式与权限」「悬浮窗与挂机」「扩展组件与引擎」「通用与显示」四个二级子页面，首页仅展示分类入口与实时状态摘要及系统/关于入口。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptVariableRule.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scriptdetail/ScriptDetailViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scriptdetail/ScriptDetailScreen.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/MoonClickerNavigation.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/MoonClickerNavGraph.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/setting/SettingsScreen.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptVariableRuleTest.kt`
+  - `version.properties`（`VERSION_CODE=18`, `VERSION_NAME=1.1.16`）
+  - `AI_OPTIMIZE_LOG.md`
+- **发版结果**：`AutoLua_20261222_v1.1.16-arm64-v8a.apk`（5MB 分卷 `.001`/`.002`）与 `MoonClicker-xq-v1.1.16-src.zip` 上传至 Google Drive `xq` 目录。

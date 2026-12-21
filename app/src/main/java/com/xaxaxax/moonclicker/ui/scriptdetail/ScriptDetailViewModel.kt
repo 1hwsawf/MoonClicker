@@ -138,7 +138,7 @@ class ScriptDetailViewModel @Inject constructor(
         }
     }
 
-    /** 校验变量规则并将参数修改写回 `main.lua`。 */
+    /** 校验变量规则并将参数修改（含新增、修改、删除）写回 `main.lua`。 */
     fun saveVariables(variables: List<ScriptVariable>) {
         val script = uiState.value.script ?: return
         val currentSource = uiState.value.source ?: return
@@ -149,10 +149,24 @@ class ScriptDetailViewModel @Inject constructor(
                 return
             }
         }
-        val updatedSource = ScriptVariableRule.apply(currentSource, variables)
+        val existingNames = uiState.value.variables.map { it.name }.toSet()
+        val keptNames = variables.map { it.name }.toSet()
+        val removedNames = existingNames - keptNames
+        val updatedSource = ScriptVariableRule.apply(currentSource, variables, removedNames)
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) { store.writeSource(script, updatedSource) }
             _message.value = if (ok) "变量规则已保存并同步到脚本" else "写入脚本失败"
+        }
+    }
+
+    /** 从 `main.lua` 直接删除指定变量声明与规则注释。 */
+    fun deleteVariable(name: String) {
+        val script = uiState.value.script ?: return
+        val currentSource = uiState.value.source ?: return
+        val updatedSource = ScriptVariableRule.remove(currentSource, name)
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { store.writeSource(script, updatedSource) }
+            _message.value = if (ok) "已删除变量「$name」并同步到脚本" else "删除变量失败"
         }
     }
 

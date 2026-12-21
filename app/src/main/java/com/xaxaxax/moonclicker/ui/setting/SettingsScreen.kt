@@ -10,25 +10,36 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.DeveloperMode
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -44,6 +55,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -73,11 +85,235 @@ enum class RationaleDialogType {
     LOCAL_NETWORK,
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** 设置二级菜单分类定义。 */
+enum class SettingsCategory(val title: String) {
+    EXECUTION_AND_PERMISSIONS("运行模式与权限"),
+    OVERLAY_AND_AFK("悬浮窗与挂机"),
+    COMPONENTS_AND_ENGINES("扩展组件与引擎"),
+    GENERAL_AND_DISPLAY("通用与显示");
+
+    companion object {
+        fun fromRouteName(name: String): SettingsCategory =
+            entries.firstOrNull { it.name == name } ?: GENERAL_AND_DISPLAY
+    }
+}
+
+/**
+ * 一级设置首页：按功能模块进行分类导航，避免单页堆叠过多选项。
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SettingsScreen(
+    onNavigateToCategory: (SettingsCategory) -> Unit = {},
     onNavigateToAbout: () -> Unit = {},
     onNavigateToDeveloperOptions: () -> Unit = {},
+    viewModel: SettingsViewModel = hiltViewModel(),
+) {
+    val uiState by viewModel.uiState.collectAsState()
+    val message by viewModel.message.collectAsState()
+    val context = LocalContext.current
+
+    LaunchedEffect(message) {
+        val text = message ?: return@LaunchedEffect
+        Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+        viewModel.consumeMessage()
+    }
+
+    val updateViewModel: UpdateSettingsViewModel = hiltViewModel()
+    UpdateSettingsHost(updateViewModel)
+
+    SettingsOverviewContent(
+        uiState = uiState,
+        onRefresh = { viewModel.refreshPermissions(true) },
+        onNavigateToCategory = onNavigateToCategory,
+        onCheckUpdate = {
+            Toast.makeText(context, "当前为二次开发版本，暂未发布正式版", Toast.LENGTH_SHORT).show()
+        },
+        onNavigateToAbout = onNavigateToAbout,
+        onNavigateToDeveloperOptions = onNavigateToDeveloperOptions,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SettingsOverviewContent(
+    uiState: SettingsUiState,
+    onRefresh: () -> Unit,
+    onNavigateToCategory: (SettingsCategory) -> Unit,
+    onCheckUpdate: () -> Unit,
+    onNavigateToAbout: () -> Unit,
+    onNavigateToDeveloperOptions: () -> Unit,
+) {
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val pullRefreshState = rememberPullToRefreshState()
+
+    val workModeLabel = when (uiState.workMode) {
+        WorkMode.SHIZUKU -> stringResource(R.string.settings_work_mode_shizuku)
+        WorkMode.ROOT -> stringResource(R.string.settings_work_mode_root)
+        WorkMode.ACCESSIBILITY -> stringResource(R.string.settings_work_mode_accessibility)
+    }
+    val (shizukuLabel, _) = shizukuStatusAppearance(uiState.shizukuStatus)
+    val permissionSummary = buildString {
+        append(workModeLabel)
+        append(" · ")
+        append(
+            if (uiState.workMode == WorkMode.SHIZUKU) shizukuLabel
+            else if (uiState.shizukuStatus.isConnected) stringResource(R.string.permission_granted)
+            else stringResource(R.string.permission_not_granted)
+        )
+        if (!uiState.hasNotificationPermission) {
+            append(" · 通知未授权")
+        }
+    }
+    val overlaySummary = buildString {
+        append(if (uiState.floatingControlEnabled) "悬浮窗已开启" else "悬浮窗已关闭")
+        append(" · ")
+        append(
+            if (uiState.autoScreenshotEnabled) "定时截图(${uiState.autoScreenshotIntervalSec}s)"
+            else "定时截图关闭"
+        )
+    }
+
+    Scaffold(
+        topBar = {
+            MediumTopAppBar(
+                title = { Text(stringResource(R.string.nav_settings)) },
+                scrollBehavior = scrollBehavior,
+            )
+        }
+    ) { innerPadding ->
+        PullToRefreshBox(
+            state = pullRefreshState,
+            isRefreshing = uiState.isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullRefreshState,
+                    isRefreshing = uiState.isRefreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            },
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(scrollBehavior.nestedScrollConnection),
+            ) {
+                item {
+                    Section(name = "功能分类") {
+                        SettingsMenuRow(
+                            icon = Icons.Default.AdminPanelSettings,
+                            title = SettingsCategory.EXECUTION_AND_PERMISSIONS.title,
+                            subtitle = permissionSummary,
+                            onClick = { onNavigateToCategory(SettingsCategory.EXECUTION_AND_PERMISSIONS) },
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                        SettingsMenuRow(
+                            icon = Icons.Default.Layers,
+                            title = SettingsCategory.OVERLAY_AND_AFK.title,
+                            subtitle = overlaySummary,
+                            onClick = { onNavigateToCategory(SettingsCategory.OVERLAY_AND_AFK) },
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                        SettingsMenuRow(
+                            icon = Icons.Default.Extension,
+                            title = SettingsCategory.COMPONENTS_AND_ENGINES.title,
+                            subtitle = "文字识别 (OCR)、皮卡鱼 NNUE 权重",
+                            onClick = { onNavigateToCategory(SettingsCategory.COMPONENTS_AND_ENGINES) },
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                        SettingsMenuRow(
+                            icon = Icons.Default.Tune,
+                            title = SettingsCategory.GENERAL_AND_DISPLAY.title,
+                            subtitle = "语言、默认启动页、自动全屏、模拟器适配",
+                            onClick = { onNavigateToCategory(SettingsCategory.GENERAL_AND_DISPLAY) },
+                        )
+                    }
+                }
+
+                item {
+                    Section(name = "系统与关于") {
+                        SettingsMenuRow(
+                            icon = Icons.Default.SystemUpdate,
+                            title = "版本更新",
+                            subtitle = "暂未发布正式版",
+                            showArrow = false,
+                            onClick = onCheckUpdate,
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                        SettingsMenuRow(
+                            icon = Icons.Default.Info,
+                            title = stringResource(R.string.settings_about),
+                            subtitle = "版本信息、交流 Q 群与开源协议",
+                            onClick = onNavigateToAbout,
+                        )
+                        if (uiState.isDeveloperOptionsUnlocked) {
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                            SettingsMenuRow(
+                                icon = Icons.Default.DeveloperMode,
+                                title = stringResource(R.string.about_developer_options),
+                                subtitle = "Workbench 调试服务与高级选项",
+                                onClick = onNavigateToDeveloperOptions,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsMenuRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    showArrow: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(24.dp),
+        )
+        Spacer(modifier = Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (showArrow) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * 二级设置子菜单页面：按分类展示对应配置项，保留原有全部交互与权限引导能力。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsCategoryScreen(
+    category: SettingsCategory,
+    onNavigateBack: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -100,17 +336,11 @@ fun SettingsScreen(
     ) {
         viewModel.refreshPermissions()
     }
-    // targetSdk 37（Android 17）起，接受區網的 inbound TCP 連線需要這個 runtime permission，
-    // 不然 VS Code 端連得上 TCP 卻永遠讀不到回應。拒絕不影響 Workbench 開關本身——本機診斷用途
-    // 還是能動，只是外部連不進來，不因為這個權限擋住整個功能。
     val localNetworkPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
         viewModel.refreshPermissions()
     }
-
-    val updateViewModel: UpdateSettingsViewModel = hiltViewModel()
-    UpdateSettingsHost(updateViewModel)
 
     var activeRationale by remember { mutableStateOf<RationaleDialogType?>(null) }
     var showShizukuSetup by rememberSaveable { mutableStateOf(false) }
@@ -157,8 +387,10 @@ fun SettingsScreen(
         null -> {}
     }
 
-    SettingsScreenContent(
+    SettingsCategoryContent(
+        category = category,
         uiState = uiState,
+        onNavigateBack = onNavigateBack,
         onShizukuSetup = { showShizukuSetup = true },
         onRequestNotificationPermission = {
             if (uiState.hasNotificationPermission) {
@@ -194,40 +426,17 @@ fun SettingsScreen(
         onToggleAfk = viewModel::toggleScreenOffAfk,
         onScreenOffHardwareBacklightChange = viewModel::setScreenOffHardwareBacklight,
         onEmulatorAdaptModeChange = viewModel::setEmulatorAdaptMode,
-        onApplyEmulatorResolution = viewModel::applyEmulatorResolution,
-        onResetEmulatorResolution = viewModel::resetEmulatorResolution,
-        onNavigateToAbout = onNavigateToAbout,
-        onNavigateToDeveloperOptions = onNavigateToDeveloperOptions,
         ocrSection = { OcrSettingsSection() },
         pikafishSection = { PikafishSettingsSection() },
-        updateRow = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        Toast.makeText(context, "当前为二次开发版本，暂未发布正式版", Toast.LENGTH_SHORT).show()
-                    }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(text = "版本更新", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        text = "暂未发布正式版",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        },
     )
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun SettingsScreenContent(
+private fun SettingsCategoryContent(
+    category: SettingsCategory,
     uiState: SettingsUiState,
+    onNavigateBack: () -> Unit,
     onShizukuSetup: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestLocalNetworkPermission: () -> Unit = {},
@@ -247,341 +456,336 @@ private fun SettingsScreenContent(
     onToggleAfk: () -> Unit = {},
     onScreenOffHardwareBacklightChange: (Boolean) -> Unit = {},
     onEmulatorAdaptModeChange: (Boolean) -> Unit = {},
-    onApplyEmulatorResolution: (Int, Int, Int) -> Unit = { _, _, _ -> },
-    onResetEmulatorResolution: () -> Unit = {},
-    onNavigateToAbout: () -> Unit = {},
-    onNavigateToDeveloperOptions: () -> Unit = {},
-    /** 自帶 ViewModel 的區塊以 slot 傳入，預覽不需要 Hilt。 */
     ocrSection: @Composable () -> Unit = {},
     pikafishSection: @Composable () -> Unit = {},
-    updateRow: @Composable () -> Unit = {},
 ) {
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val pullRefreshState = rememberPullToRefreshState()
 
     Scaffold(
-        modifier = Modifier,
         topBar = {
-            MediumTopAppBar(
-                title = { Text(stringResource(R.string.nav_settings)) },
-                scrollBehavior = scrollBehavior
+            TopAppBar(
+                title = { Text(category.title) },
+                navigationIcon = {
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.common_back),
+                        )
+                    }
+                },
             )
         }
     ) { innerPadding ->
-        PullToRefreshBox(
-            state = pullRefreshState,
-            isRefreshing = uiState.isRefreshing,
-            onRefresh = onRefresh,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            indicator = {
-                PullToRefreshDefaults.Indicator(
-                    state = pullRefreshState,
-                    isRefreshing = uiState.isRefreshing,
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
-            },
-        ) {
+        val body: @Composable () -> Unit = {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .nestedScroll(scrollBehavior.nestedScrollConnection),
+                    .padding(bottom = 16.dp),
             ) {
-                item {
-                    Section(name = stringResource(R.string.settings_work_mode_section)) {
-                        WorkModeSettingItem(
-                            value = uiState.workMode,
-                            onChange = onWorkModeChange,
-                        )
-                        if (uiState.workMode != WorkMode.SHIZUKU) {
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                            val connected = uiState.shizukuStatus.isConnected
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = if (connected) stringResource(R.string.permission_granted) else stringResource(R.string.permission_not_granted),
-                                    color = if (connected) SuccessColor else MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.bodyMedium,
+                when (category) {
+                    SettingsCategory.EXECUTION_AND_PERMISSIONS -> {
+                        item {
+                            Section(name = stringResource(R.string.settings_work_mode_section)) {
+                                WorkModeSettingItem(
+                                    value = uiState.workMode,
+                                    onChange = onWorkModeChange,
                                 )
-                                OutlinedButton(onClick = onRequestWorkModeAuth) {
-                                    Text(
-                                        stringResource(
-                                            if (uiState.workMode == WorkMode.ROOT) R.string.settings_work_mode_action_root
-                                            else R.string.settings_work_mode_action_a11y
+                                if (uiState.workMode != WorkMode.SHIZUKU) {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                                    val connected = uiState.shizukuStatus.isConnected
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = if (connected) stringResource(R.string.permission_granted) else stringResource(R.string.permission_not_granted),
+                                            color = if (connected) SuccessColor else MaterialTheme.colorScheme.error,
+                                            style = MaterialTheme.typography.bodyMedium,
                                         )
+                                        OutlinedButton(onClick = onRequestWorkModeAuth) {
+                                            Text(
+                                                stringResource(
+                                                    if (uiState.workMode == WorkMode.ROOT) R.string.settings_work_mode_action_root
+                                                    else R.string.settings_work_mode_action_a11y
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Section(name = stringResource(R.string.settings_shizuku)) {
+                                val (shizukuLabel, shizukuTint) = shizukuStatusAppearance(uiState.shizukuStatus)
+                                PermissionRow(
+                                    painter = painterResource(R.drawable.ic_shizuku_icon),
+                                    title = stringResource(R.string.permission_shizuku_title),
+                                    description = stringResource(R.string.permission_shizuku_desc),
+                                    statusText = shizukuLabel,
+                                    statusColor = shizukuTint,
+                                    isGranted = uiState.shizukuStatus.isAuthorized,
+                                    actionLabel = stringResource(R.string.shizuku_setup_title)
+                                        .takeUnless { uiState.shizukuStatus.isAuthorized },
+                                    onAction = onShizukuSetup,
+                                    warningText = if (uiState.isShizukuUidWarning) {
+                                        stringResource(R.string.permission_shizuku_uid_warning)
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
+                        }
+
+                        item {
+                            Section(name = stringResource(R.string.settings_permissions_title)) {
+                                PermissionRow(
+                                    painter = painterResource(R.drawable.ic_launcher_foreground),
+                                    title = stringResource(R.string.permission_notification_title),
+                                    description = stringResource(R.string.permission_notification_desc),
+                                    statusText = if (uiState.hasNotificationPermission) {
+                                        stringResource(R.string.permission_granted)
+                                    } else {
+                                        stringResource(R.string.permission_not_granted)
+                                    },
+                                    statusColor = if (uiState.hasNotificationPermission) SuccessColor else MaterialTheme.colorScheme.error,
+                                    isGranted = uiState.hasNotificationPermission,
+                                    actionLabel = if (uiState.hasNotificationPermission) {
+                                        stringResource(R.string.permission_action_settings)
+                                    } else {
+                                        stringResource(R.string.permission_action_grant)
+                                    },
+                                    onAction = onRequestNotificationPermission,
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
+                                PermissionRow(
+                                    painter = painterResource(R.drawable.ic_picture_in_picture_off),
+                                    title = stringResource(R.string.permission_secondary_displays_title),
+                                    description = stringResource(R.string.permission_secondary_displays_desc),
+                                    statusText = if (uiState.osAllowSecondaryDisplays) {
+                                        stringResource(R.string.permission_secondary_displays_enabled)
+                                    } else {
+                                        stringResource(R.string.permission_secondary_displays_disabled)
+                                    },
+                                    statusColor = if (uiState.osAllowSecondaryDisplays) SuccessColor else MaterialTheme.colorScheme.error,
+                                    isGranted = uiState.osAllowSecondaryDisplays,
+                                    actionLabel = null,
+                                    onAction = null,
+                                )
+
+                                if (uiState.isDeveloperOptionsUnlocked) {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
+                                    PermissionRow(
+                                        painter = painterResource(R.drawable.ic_launcher_foreground),
+                                        title = stringResource(R.string.permission_local_network_title),
+                                        description = stringResource(R.string.permission_local_network_desc),
+                                        statusText = if (uiState.hasLocalNetworkPermission) {
+                                            stringResource(R.string.permission_granted)
+                                        } else {
+                                            stringResource(R.string.permission_not_granted)
+                                        },
+                                        statusColor = if (uiState.hasLocalNetworkPermission) SuccessColor else MaterialTheme.colorScheme.error,
+                                        isGranted = uiState.hasLocalNetworkPermission,
+                                        actionLabel = if (uiState.hasLocalNetworkPermission) {
+                                            null
+                                        } else {
+                                            stringResource(R.string.permission_action_grant)
+                                        },
+                                        onAction = onRequestLocalNetworkPermission,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsCategory.OVERLAY_AND_AFK -> {
+                        item {
+                            Section(name = "悬浮窗控制") {
+                                ToggleSettingItem(
+                                    name = stringResource(R.string.settings_floating_control_title),
+                                    description = stringResource(R.string.settings_floating_control_desc),
+                                    checked = uiState.floatingControlEnabled,
+                                    onCheckedChange = onFloatingControlEnabledChange,
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (!uiState.hasOverlayPermission) {
+                                        Button(onClick = onRequestOverlayPermission) {
+                                            Text(stringResource(R.string.settings_overlay_permission_needed))
+                                        }
+                                    } else {
+                                        OutlinedButton(onClick = onShowFloatingNow) {
+                                            Text(stringResource(R.string.settings_floating_show_now))
+                                        }
+                                        OutlinedButton(onClick = onHideFloatingNow) {
+                                            Text(stringResource(R.string.settings_floating_hide_now))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Section(name = "自动定时截图") {
+                                ToggleSettingItem(
+                                    name = "自动定时截图",
+                                    description = "开启后按间隔自动截屏保存到 floating_screenshots（后台静默保存，不占用悬浮按钮）",
+                                    checked = uiState.autoScreenshotEnabled,
+                                    onCheckedChange = onAutoScreenshotEnabledChange,
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "间隔:",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    listOf(3, 5, 10, 30, 60).forEach { sec ->
+                                        val selected = uiState.autoScreenshotIntervalSec == sec
+                                        if (selected) {
+                                            Button(onClick = { onAutoScreenshotIntervalSecChange(sec) }) {
+                                                Text("${sec}s")
+                                            }
+                                        } else {
+                                            OutlinedButton(onClick = { onAutoScreenshotIntervalSecChange(sec) }) {
+                                                Text("${sec}s")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Section(name = "熄屏挂机") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                        Text(
+                                            text = stringResource(R.string.settings_afk_title),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.settings_afk_desc),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Button(onClick = if (uiState.hasOverlayPermission) onToggleAfk else onRequestOverlayPermission) {
+                                        Text(stringResource(R.string.settings_afk_title))
+                                    }
+                                }
+                                if (uiState.workMode == WorkMode.ROOT) {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                                    ToggleSettingItem(
+                                        name = stringResource(R.string.settings_afk_root_backlight_title),
+                                        description = stringResource(R.string.settings_afk_root_backlight_desc),
+                                        checked = uiState.screenOffHardwareBacklight,
+                                        onCheckedChange = onScreenOffHardwareBacklightChange,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsCategory.COMPONENTS_AND_ENGINES -> {
+                        item { ocrSection() }
+                        item { HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+                        item { pikafishSection() }
+                    }
+
+                    SettingsCategory.GENERAL_AND_DISPLAY -> {
+                        item {
+                            Section(name = stringResource(R.string.settings_general)) {
+                                ToggleSettingItem(
+                                    name = stringResource(R.string.settings_auto_fullscreen),
+                                    description = stringResource(R.string.settings_auto_fullscreen_note),
+                                    checked = uiState.autoOpenFullscreen,
+                                    onCheckedChange = onAutoOpenFullscreenChange,
+                                )
+                                DefaultStartPageSettingItem(
+                                    value = uiState.defaultStartPage,
+                                    onChange = onDefaultStartPageChange,
+                                )
+                                AppLanguageSettingItem(
+                                    value = uiState.appLanguage,
+                                    onChange = onAppLanguageChange,
+                                )
+                            }
+                        }
+
+                        item {
+                            Section(name = stringResource(R.string.settings_emulator_section)) {
+                                ToggleSettingItem(
+                                    name = stringResource(R.string.settings_emulator_adapt_title),
+                                    description = stringResource(R.string.settings_emulator_adapt_desc),
+                                    checked = uiState.emulatorAdaptMode,
+                                    onCheckedChange = onEmulatorAdaptModeChange,
+                                )
+                            }
+                        }
+
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            item {
+                                Section(name = stringResource(R.string.settings_experimental)) {
+                                    ToggleSettingItem(
+                                        name = stringResource(R.string.settings_virtual_device),
+                                        description = stringResource(R.string.settings_virtual_device_note),
+                                        checked = uiState.virtualDeviceEnabled,
+                                        onCheckedChange = onVirtualDeviceChange,
+                                        enabled = uiState.shizukuStatus.isAuthorized && !uiState.virtualDeviceBusy,
                                     )
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
 
-                item {
-                    Section(name = stringResource(R.string.settings_emulator_section)) {
-                        ToggleSettingItem(
-                            name = stringResource(R.string.settings_emulator_adapt_title),
-                            description = stringResource(R.string.settings_emulator_adapt_desc),
-                            checked = uiState.emulatorAdaptMode,
-                            onCheckedChange = onEmulatorAdaptModeChange,
-                        )
-
-                    }
-                }
-
-                item {
-                    Section(name = stringResource(R.string.settings_overlay_afk_section)) {
-                        ToggleSettingItem(
-                            name = stringResource(R.string.settings_floating_control_title),
-                            description = stringResource(R.string.settings_floating_control_desc),
-                            checked = uiState.floatingControlEnabled,
-                            onCheckedChange = onFloatingControlEnabledChange,
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                        ToggleSettingItem(
-                            name = "自动定时截图",
-                            description = "开启后按间隔自动截屏保存到 floating_screenshots（后台静默保存，不占用悬浮按钮）",
-                            checked = uiState.autoScreenshotEnabled,
-                            onCheckedChange = onAutoScreenshotEnabledChange,
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "间隔:",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            listOf(3, 5, 10, 30, 60).forEach { sec ->
-                                val selected = uiState.autoScreenshotIntervalSec == sec
-                                if (selected) {
-                                    Button(onClick = { onAutoScreenshotIntervalSecChange(sec) }) {
-                                        Text("${sec}s")
-                                    }
-                                } else {
-                                    OutlinedButton(onClick = { onAutoScreenshotIntervalSecChange(sec) }) {
-                                        Text("${sec}s")
-                                    }
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (!uiState.hasOverlayPermission) {
-                                Button(onClick = onRequestOverlayPermission) {
-                                    Text(stringResource(R.string.settings_overlay_permission_needed))
-                                }
-                            } else {
-                                OutlinedButton(onClick = onShowFloatingNow) {
-                                    Text(stringResource(R.string.settings_floating_show_now))
-                                }
-                                OutlinedButton(onClick = onHideFloatingNow) {
-                                    Text(stringResource(R.string.settings_floating_hide_now))
-                                }
-                            }
-                        }
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    text = stringResource(R.string.settings_afk_title),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                                Text(
-                                    text = stringResource(R.string.settings_afk_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Button(onClick = if (uiState.hasOverlayPermission) onToggleAfk else onRequestOverlayPermission) {
-                                Text(stringResource(R.string.settings_afk_title))
-                            }
-                        }
-                        if (uiState.workMode == WorkMode.ROOT) {
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                            ToggleSettingItem(
-                                name = stringResource(R.string.settings_afk_root_backlight_title),
-                                description = stringResource(R.string.settings_afk_root_backlight_desc),
-                                checked = uiState.screenOffHardwareBacklight,
-                                onCheckedChange = onScreenOffHardwareBacklightChange,
-                            )
-                        }
-                    }
-                }
-
-                item {
-                    // 這是整個 App 能不能動的前提，排最前面。UserService 由 App 自動啟停，這裡只管授權。
-                    Section(name = stringResource(R.string.settings_shizuku)) {
-                        val (shizukuLabel, shizukuTint) = shizukuStatusAppearance(uiState.shizukuStatus)
-                        PermissionRow(
-                            painter = painterResource(R.drawable.ic_shizuku_icon),
-                            title = stringResource(R.string.permission_shizuku_title),
-                            description = stringResource(R.string.permission_shizuku_desc),
-                            statusText = shizukuLabel,
-                            statusColor = shizukuTint,
-                            isGranted = uiState.shizukuStatus.isAuthorized,
-                            actionLabel = stringResource(R.string.shizuku_setup_title)
-                                .takeUnless { uiState.shizukuStatus.isAuthorized },
-                            onAction = onShizukuSetup,
-                            warningText = if (uiState.isShizukuUidWarning) {
-                                stringResource(R.string.permission_shizuku_uid_warning)
-                            } else {
-                                null
-                            },
-                        )
-                    }
-                }
-
-                item {
-                    Section(name = stringResource(R.string.settings_permissions_title)) {
-                        PermissionRow(
-                            painter = painterResource(R.drawable.ic_launcher_foreground),
-                            title = stringResource(R.string.permission_notification_title),
-                            description = stringResource(R.string.permission_notification_desc),
-                            statusText = if (uiState.hasNotificationPermission) {
-                                stringResource(R.string.permission_granted)
-                            } else {
-                                stringResource(R.string.permission_not_granted)
-                            },
-                            statusColor = if (uiState.hasNotificationPermission) SuccessColor else MaterialTheme.colorScheme.error,
-                            isGranted = uiState.hasNotificationPermission,
-                            actionLabel = if (uiState.hasNotificationPermission) {
-                                stringResource(R.string.permission_action_settings)
-                            } else {
-                                stringResource(R.string.permission_action_grant)
-                            },
-                            onAction = onRequestNotificationPermission,
-                        )
-
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-
-                        PermissionRow(
-                            painter = painterResource(R.drawable.ic_picture_in_picture_off),
-                            title = stringResource(R.string.permission_secondary_displays_title),
-                            description = stringResource(R.string.permission_secondary_displays_desc),
-                            statusText = if (uiState.osAllowSecondaryDisplays) {
-                                stringResource(R.string.permission_secondary_displays_enabled)
-                            } else {
-                                stringResource(R.string.permission_secondary_displays_disabled)
-                            },
-                            statusColor = if (uiState.osAllowSecondaryDisplays) SuccessColor else MaterialTheme.colorScheme.error,
-                            isGranted = uiState.osAllowSecondaryDisplays,
-                            actionLabel = null,
-                            onAction = null,
-                        )
-
-                        // 只有開發人員選項解鎖時才顯示：這個權限只跟 Workbench（開發人員選項
-                        // 裡的功能）對外連線有沒有用有關，一般使用者用不到 Workbench 也就不用看到它。
-                        if (uiState.isDeveloperOptionsUnlocked) {
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-
-                            PermissionRow(
-                                painter = painterResource(R.drawable.ic_launcher_foreground),
-                                title = stringResource(R.string.permission_local_network_title),
-                                description = stringResource(R.string.permission_local_network_desc),
-                                statusText = if (uiState.hasLocalNetworkPermission) {
-                                    stringResource(R.string.permission_granted)
-                                } else {
-                                    stringResource(R.string.permission_not_granted)
-                                },
-                                statusColor = if (uiState.hasLocalNetworkPermission) SuccessColor else MaterialTheme.colorScheme.error,
-                                isGranted = uiState.hasLocalNetworkPermission,
-                                actionLabel = if (uiState.hasLocalNetworkPermission) {
-                                    null
-                                } else {
-                                    stringResource(R.string.permission_action_grant)
-                                },
-                                onAction = onRequestLocalNetworkPermission,
-                            )
-                        }
-                    }
-                }
-
-                item {
-                    Section(name = stringResource(R.string.settings_general)) {
-                        ToggleSettingItem(
-                            name = stringResource(R.string.settings_auto_fullscreen),
-                            description = stringResource(R.string.settings_auto_fullscreen_note),
-                            checked = uiState.autoOpenFullscreen,
-                            onCheckedChange = onAutoOpenFullscreenChange,
-                        )
-                        DefaultStartPageSettingItem(
-                            value = uiState.defaultStartPage,
-                            onChange = onDefaultStartPageChange,
-                        )
-                        AppLanguageSettingItem(
-                            value = uiState.appLanguage,
-                            onChange = onAppLanguageChange,
-                        )
-                    }
-                }
-
-                item { ocrSection() }
-
-                item { pikafishSection() }
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    item {
-                        Section(name = stringResource(R.string.settings_experimental)) {
-                            ToggleSettingItem(
-                                name = stringResource(R.string.settings_virtual_device),
-                                description = stringResource(R.string.settings_virtual_device_note),
-                                checked = uiState.virtualDeviceEnabled,
-                                onCheckedChange = onVirtualDeviceChange,
-                                enabled = uiState.shizukuStatus.isAuthorized && !uiState.virtualDeviceBusy,
-                            )
-                        }
-                    }
-                }
-
-                item { updateRow() }
-
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onNavigateToAbout)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(stringResource(R.string.settings_about), style = MaterialTheme.typography.bodyLarge)
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
-                    }
-                }
-
-                if (uiState.isDeveloperOptionsUnlocked) {
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onNavigateToDeveloperOptions)
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(stringResource(R.string.about_developer_options), style = MaterialTheme.typography.bodyLarge)
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
-                        }
-                    }
-                }
+        if (category == SettingsCategory.EXECUTION_AND_PERMISSIONS) {
+            PullToRefreshBox(
+                state = pullRefreshState,
+                isRefreshing = uiState.isRefreshing,
+                onRefresh = onRefresh,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullRefreshState,
+                        isRefreshing = uiState.isRefreshing,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                },
+            ) {
+                body()
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                body()
             }
         }
     }
@@ -676,11 +880,31 @@ private fun AppLanguageSettingItem(
 private fun SettingsScreenPreview() {
     MoonClickerTheme {
         Surface {
+            val uiState by remember { mutableStateOf(SettingsUiState()) }
+            SettingsOverviewContent(
+                uiState = uiState,
+                onRefresh = {},
+                onNavigateToCategory = {},
+                onCheckUpdate = {},
+                onNavigateToAbout = {},
+                onNavigateToDeveloperOptions = {},
+            )
+        }
+    }
+}
+
+@Preview(uiMode = Configuration.UI_MODE_NIGHT_YES or Configuration.UI_MODE_TYPE_NORMAL)
+@Composable
+private fun SettingsCategoryPreview() {
+    MoonClickerTheme {
+        Surface {
             var uiState by remember { mutableStateOf(SettingsUiState()) }
             val coroutineScope = rememberCoroutineScope()
 
-            SettingsScreenContent(
+            SettingsCategoryContent(
+                category = SettingsCategory.EXECUTION_AND_PERMISSIONS,
                 uiState = uiState,
+                onNavigateBack = {},
                 onShizukuSetup = {
                     when (uiState.shizukuStatus) {
                         ShizukuConnectionStatus.NOT_INSTALLED ->
@@ -703,12 +927,11 @@ private fun SettingsScreenPreview() {
                 onRefresh = { uiState = SettingsUiState() },
                 onAutoOpenFullscreenChange = { isChecked ->
                     uiState = uiState.copy(autoOpenFullscreen = isChecked)
-                }
+                },
             )
         }
     }
 }
-
 
 @Composable
 private fun WorkModeSettingItem(
