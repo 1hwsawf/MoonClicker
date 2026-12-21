@@ -21,7 +21,10 @@ import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import timber.log.Timber
+import java.io.File
 import java.io.StringReader
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -71,12 +74,13 @@ class RootMoonClickerService(
 
     fun captureScreenBitmap(): Bitmap? {
         return runCatching {
-            val proc = ProcessBuilder("su", "-c", "screencap -p").start()
-            val bytes = proc.inputStream.use { it.readBytes() }
-            if (!proc.waitFor(3, TimeUnit.SECONDS)) {
-                proc.destroyForcibly()
-            }
-            val bmp = if (bytes.isEmpty()) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            // 将 stderr 重定向到 /dev/null，避免错误输出撑满管道阻塞子进程或污染 PNG 字节流
+            val proc = ProcessBuilder("su", "-c", "screencap -p")
+                .redirectError(File("/dev/null"))
+                .start()
+            val (finished, bytes) = readProcessBytesWithTimeout(proc, 3_000L)
+            if (!finished || bytes.isEmpty()) return@runCatching null
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             if (bmp != null && bmp.width > 0 && bmp.height > 0) {
                 lastCaptureWidth = bmp.width
                 lastCaptureHeight = bmp.height
@@ -293,6 +297,43 @@ class RootMoonClickerService(
     companion object {
         private val BOUNDS_REGEX = Regex("""\[(\d+),(\d+)]\[(\d+),(\d+)]""")
 
+        // 守护线程池用于异步排空子进程 stdout，防止同步 readBytes()/readText() 在 waitFor 前无限阻塞
+        private val processReaderExecutor: ExecutorService = Executors.newCachedThreadPool { r ->
+            Thread(r, "RootProcessReader").apply { isDaemon = true }
+        }
+
+        /**
+         * 带真实超时保护的子进程输出读取：先异步读取 stdout 防止管道写满死锁，再在当前线程 waitFor 超时强杀。
+         */
+        internal fun readProcessBytesWithTimeout(proc: Process, timeoutMs: Long): Pair<Boolean, ByteArray> {
+            val readerFuture = processReaderExecutor.submit<ByteArray> {
+                proc.inputStream.use { it.readBytes() }
+            }
+            return try {
+                val finished = proc.waitFor(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                    readerFuture.cancel(true)
+                    false to ByteArray(0)
+                } else {
+                    val bytes = runCatching { readerFuture.get(1_000L, TimeUnit.MILLISECONDS) }
+                        .getOrDefault(ByteArray(0))
+                    true to bytes
+                }
+            } catch (t: Throwable) {
+                proc.destroyForcibly()
+                readerFuture.cancel(true)
+                if (t is InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                false to ByteArray(0)
+            } finally {
+                if (proc.isAlive) {
+                    proc.destroyForcibly()
+                }
+            }
+        }
+
         fun isRootAvailable(): Boolean {
             val (code, out) = runSu("id")
             return code == 0 && out.contains("uid=0")
@@ -303,13 +344,11 @@ class RootMoonClickerService(
                 val proc = ProcessBuilder("su", "-c", command)
                     .redirectErrorStream(true)
                     .start()
-                val out = proc.inputStream.bufferedReader().use { it.readText() }
-                val finished = proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+                val (finished, bytes) = readProcessBytesWithTimeout(proc, timeoutSeconds * 1_000L)
                 if (!finished) {
-                    proc.destroyForcibly()
                     -1 to "timeout"
                 } else {
-                    proc.exitValue() to out
+                    proc.exitValue() to bytes.toString(Charsets.UTF_8)
                 }
             }.getOrElse { -1 to (it.message ?: "su failed") }
         }

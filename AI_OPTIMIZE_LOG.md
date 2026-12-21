@@ -34,3 +34,19 @@
   - **P0**：修复 `RootMoonClickerService.captureScreenBitmap()` 中 `proc.inputStream.readBytes()` 在 `waitFor` 之前无限阻塞的超时失效风险。
   - **P0**：修复既有单元测试 `ScriptSessionTest` 的 `ClassCastException`。
   - **P1**：优化 `LocalDisplayFramePump` 与 `FloatingScreenshotStore` 的内存复用与截屏帧率。
+
+### 2026-12-22 00:29 (+09:00)
+- **【时间】** 2026-12-22 00:29 (+09:00)
+- **【优先级】** P0 稳定性与防崩溃（含每日凌晨 APK 构建上传）
+- **【改动摘要】** 修复 `RootMoonClickerService.captureScreenBitmap()` 与 `runSu()` 中同步调用 `inputStream.readBytes()/readText()` 在 `waitFor` 之前无限阻塞导致超时机制失效与僵尸进程问题；新增守护线程池 `processReaderExecutor` 与 `readProcessBytesWithTimeout()` 工具方法，异步排空 stdout 并在超时或中断时立即 `destroyForcibly()` 强杀子进程；同时将 `screencap -p` 的 stderr 重定向至 `/dev/null` 防止管道写满死锁或污染 PNG 字节流，并补充子进程超时中断回归单测。版本号递增至 `1.1.7` (`VERSION_CODE=9`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/RootMoonClickerService.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/backend/RootMoonClickerServiceTest.kt`
+  - `version.properties`
+- **【验证结果】**
+  - `assembleDebug` 编译通过，新增 `RootMoonClickerServiceTest`、`LocalDisplayFramePumpTest` 及 `:engine:testDebugUnitTest` 全部通过。
+  - 已执行每日凌晨 APK 构建并上传 `arm64-v8a`、`x86` Debug APK 及 `v1.1.7` 源码包至谷歌云盘 `xq` 目录（因沙盒 `/working_dir` 磁盘空间不足，Release 原生链接受限，已改传已签名的 Debug APK）。
+- **【遗留/下一步建议】**
+  - **P0**：修复既有单元测试 `ScriptSessionTest` 的 `ClassCastException`。
+  - **P1**：优化 `LocalDisplayFramePump` 与 `FloatingScreenshotStore` 的内存复用与截屏帧率。
+  - **P2**：补全 Lua 实用 API（如随机偏移防检测点击、多点找色 `findMultiColor` 等）。
