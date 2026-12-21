@@ -130,3 +130,15 @@
   3. 配套优化 `engine.lua`（`threads=2`, `hash=32`, `movetime=800`, `timeout_ms=15000`，仅在进程真正退出时重建句柄）。
 - **修改文件**：`engine/src/main/java/com/xaxaxax/moonclicker/uci/UciEngineManager.kt`, `version.properties`, `AI_OPTIMIZE_LOG.md`
 - **验证结果**：`:engine:testDebugUnitTest`、`:app:testDebugUnitTest`、`:app:assembleRelease` 全部通过。
+
+## 2026-12-22（用户反馈修复 · v1.1.15）
+- **所属里程碑**：P0 稳定性与皮卡鱼本地引擎兼容修复
+- **核心新增/重构内容**：
+  - 修复内置 `libpikafish.so`（基于 `official-pikafish/Pikafish` master 编译）加载 `1hwsawf/luaegg` 旧版权重报 `The network file ... was not loaded successfully` 退出的问题。
+  - 将 `PikafishNnueManager.DEFAULT_NNUE_RELEASE_URL` 切换为官方兼容权重源 `https://github.com/official-pikafish/Networks/releases/download/master-net/pikafish.nnue`（50,308,806 bytes）。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/core/PikafishNnueManager.kt`
+  - `version.properties`（`VERSION_CODE=17`, `VERSION_NAME=1.1.15`）
+  - `AI_OPTIMIZE_LOG.md`
+- **发版结果**：`AutoLua_20261222_v1.1.15-arm64-v8a.apk`（已签名 + 5MB 分卷 `.001`/`.002`）与 `MoonClicker-xq-v1.1.15-src.zip` 上传至 Google Drive `xq` 目录。
+- **下一轮接力计划**：继续按 `AI_ROADMAP.md` 推进 `M2-2 本地持久化 KV 存储扩展 (data.*)`。

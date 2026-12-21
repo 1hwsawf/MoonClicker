@@ -207,8 +207,9 @@ class PikafishNnueManager @Inject constructor(
     }
 
     companion object {
+        // 必须与内置 libpikafish.so（official-pikafish/Pikafish master）架构版本一致
         const val DEFAULT_NNUE_RELEASE_URL =
-            "https://github.com/1hwsawf/luaegg/releases/download/pikafish.nnue/pikafish.nnue"
+            "https://github.com/official-pikafish/Networks/releases/download/master-net/pikafish.nnue"
         const val RELEASES_API_URL =
             "https://api.github.com/repos/1hwsawf/luaegg/releases"
         private const val MIN_VALID_NNUE_BYTES = 1_000_000L
