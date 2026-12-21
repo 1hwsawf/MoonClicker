@@ -141,6 +141,8 @@ internal class UciEngineManager(
                 }
             } catch (_: Throwable) {
                 // 进程退出或线程中断
+            } finally {
+                queue.offer(EOF_SENTINEL)
             }
         }, "MoonClicker-UCI-$handle").apply {
             isDaemon = true
@@ -148,14 +150,16 @@ internal class UciEngineManager(
         }
 
         val session = EngineSession(handle, process, writer, queue, readerThread)
-        val initTimeoutMs = opts.optLong("timeout_ms", 10_000L).coerceIn(1000L, 60_000L)
+        val initTimeoutMs = opts.optLong("timeout_ms", 25_000L).coerceIn(1000L, 60_000L)
 
         try {
             synchronized(session.lock) {
                 session.sendLine("uci")
-                val uciLines = readUntilPrefix(session, "uciok", initTimeoutMs)
-                    ?: throw IllegalStateException("UCI handshake timeout waiting for uciok")
-                uciLines.firstOrNull { it.startsWith("id name ") }?.let {
+                val uciRes = readUntilPrefix(session, "uciok", initTimeoutMs)
+                if (!uciRes.matched) {
+                    throw IllegalStateException("UCI uciok 握手失败: ${uciRes.describeFailure(process)}")
+                }
+                uciRes.lines.firstOrNull { it.startsWith("id name ") }?.let {
                     session.name = it.removePrefix("id name ").trim()
                 }
 
@@ -188,8 +192,19 @@ internal class UciEngineManager(
                 }
 
                 session.sendLine("isready")
-                readUntilPrefix(session, "readyok", initTimeoutMs)
-                    ?: throw IllegalStateException("UCI engine timeout waiting for readyok (check EvalFile)")
+                val readyRes = readUntilPrefix(session, "readyok", initTimeoutMs)
+                if (!readyRes.matched) {
+                    throw IllegalStateException("UCI readyok 失败: ${readyRes.describeFailure(process)}")
+                }
+                // 预热一次 1 节点搜索，迫使 Pikafish 在启动阶段完成 48MB ZSTD pikafish.nnue 解压加载，
+                // 避免首次实战走棋时因解压耗时触发 bestmove 超时
+                session.lines.clear()
+                session.sendLine("position startpos")
+                session.sendLine("go nodes 1")
+                val warmRes = readUntilPrefix(session, "bestmove ", initTimeoutMs)
+                if (!warmRes.matched) {
+                    throw IllegalStateException("UCI 预热加载权重失败: ${warmRes.describeFailure(process)}")
+                }
             }
         } catch (t: Throwable) {
             session.closeQuietly()
@@ -241,11 +256,15 @@ internal class UciEngineManager(
             }
             session.sendLine(goCmd)
 
-            val lines = readUntilPrefix(session, "bestmove ", timeoutMs)
-            if (lines == null) {
+            val bmRes = readUntilPrefix(session, "bestmove ", timeoutMs)
+            if (!bmRes.matched) {
                 runCatching { session.sendLine("stop") }
-                return errorJson("UCI bestmove timeout after ${timeoutMs}ms")
+                if (bmRes.eof) {
+                    sessions.remove(handle)?.closeQuietly()
+                }
+                return errorJson("UCI bestmove 失败(${timeoutMs}ms): ${bmRes.describeFailure(session.process)}")
             }
+            val lines = bmRes.lines
 
             val bestLine = lines.lastOrNull { it.startsWith("bestmove ") }.orEmpty()
             val tokens = bestLine.split(Regex("\\s+"))
@@ -297,8 +316,11 @@ internal class UciEngineManager(
             session.lines.clear()
             session.sendLine(cmd)
             val collected = if (waitFor.isNotEmpty()) {
-                readUntilPrefix(session, waitFor, timeoutMs)
-                    ?: return errorJson("UCI command timeout waiting for '$waitFor'")
+                val cmdRes = readUntilPrefix(session, waitFor, timeoutMs)
+                if (!cmdRes.matched) {
+                    return errorJson("UCI command 等待 '$waitFor' 失败: ${cmdRes.describeFailure(session.process)}")
+                }
+                cmdRes.lines
             } else {
                 // 短暂收集立即可读行
                 val out = ArrayList<String>()
@@ -326,15 +348,36 @@ internal class UciEngineManager(
         return JSONObject().put("ok", removed != null)
     }
 
-    private fun readUntilPrefix(session: EngineSession, prefix: String, timeoutMs: Long): List<String>? {
+    private data class ReadResult(
+        val matched: Boolean,
+        val lines: List<String>,
+        val eof: Boolean = false,
+    ) {
+        fun describeFailure(process: Process): String {
+            val tail = lines.takeLast(4).joinToString(" | ").ifBlank { "无引擎输出" }
+            val state = if (eof || !process.isAlive) {
+                val code = runCatching { process.exitValue() }.getOrNull()
+                "引擎进程已退出(code=${code ?: "?"})"
+            } else {
+                "超时"
+            }
+            return "$state: $tail"
+        }
+    }
+
+    private fun readUntilPrefix(session: EngineSession, prefix: String, timeoutMs: Long): ReadResult {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         val collected = ArrayList<String>()
         while (true) {
             val remainingNs = deadline - System.nanoTime()
-            if (remainingNs <= 0L) return null
-            val line = session.lines.poll(remainingNs, TimeUnit.NANOSECONDS) ?: return null
+            if (remainingNs <= 0L) return ReadResult(matched = false, lines = collected, eof = false)
+            val line = session.lines.poll(remainingNs, TimeUnit.NANOSECONDS)
+                ?: return ReadResult(matched = false, lines = collected, eof = false)
+            if (line == EOF_SENTINEL) {
+                return ReadResult(matched = false, lines = collected, eof = true)
+            }
             collected.add(line)
-            if (line.startsWith(prefix)) return collected
+            if (line.startsWith(prefix)) return ReadResult(matched = true, lines = collected, eof = false)
         }
     }
 
@@ -351,5 +394,9 @@ internal class UciEngineManager(
     private fun errorJson(msg: String): JSONObject = JSONObject().apply {
         put("ok", false)
         put("error", msg)
+    }
+
+    companion object {
+        private const val EOF_SENTINEL = "\u0000__UCI_EOF__"
     }
 }

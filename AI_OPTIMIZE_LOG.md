@@ -122,3 +122,11 @@
 - **修改文件清单**：`AI_ROADMAP.md`, `engine/src/main/cpp/HumanTouch.h`, `engine/src/main/cpp/HumanTouch.cpp`, `engine/src/main/cpp/CMakeLists.txt`, `engine/src/main/cpp/LuaBindings.cpp`, `version.properties`, `AI_OPTIMIZE_LOG.md`
 - **验证结果**：C++ 数学断言测试、`:engine:testDebugUnitTest`、`:app:testDebugUnitTest`（216/216 全部通过）、`:app:assembleDebug`、`:app:assembleRelease` 全部通过。
 - **下一轮接力计划**：推进 **M2-2 本地持久化 KV 存储扩展 (`data.*`)**。
+
+## 2026-12-22 04:55 (+09:00) v1.1.14 [P0修复] 修复皮卡鱼首次 bestmove 超时 6000ms 与进程退出诊断
+- **改动摘要**：
+  1. `UciEngineManager` 启动阶段新增 `position startpos` + `go nodes 1` 预热（超时 25s），提前完成 48 MB ZSTD `pikafish.nnue` 解压，避免实战首步因解压耗时触发 6000ms 超时。
+  2. `readerThread` 退出时写入 `EOF_SENTINEL`，`readUntilPrefix` 立即感知引擎进程退出并返回最后 4 行引擎真实输出与退出码，不再盲等超时。
+  3. 配套优化 `engine.lua`（`threads=2`, `hash=32`, `movetime=800`, `timeout_ms=15000`，仅在进程真正退出时重建句柄）。
+- **修改文件**：`engine/src/main/java/com/xaxaxax/moonclicker/uci/UciEngineManager.kt`, `version.properties`, `AI_OPTIMIZE_LOG.md`
+- **验证结果**：`:engine:testDebugUnitTest`、`:app:testDebugUnitTest`、`:app:assembleRelease` 全部通过。
