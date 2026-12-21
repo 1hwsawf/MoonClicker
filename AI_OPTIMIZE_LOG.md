@@ -19,3 +19,18 @@
   - **P0**：修复 `RootMoonClickerService.captureScreenBitmap()` 中 `proc.inputStream.readBytes()` 在 `waitFor` 之前无限阻塞的超时失效风险。
   - **P0**：修复既有单元测试 `ScriptSessionTest` 的 `ClassCastException`。
   - **P1**：优化 `LocalDisplayFramePump` 与 `FloatingScreenshotStore` 的内存复用与截屏帧率。
+
+### 2026-12-21 23:30 (+09:00)
+- **【时间】** 2026-12-21 23:30 (+09:00)
+- **【优先级】** P0 稳定性与防崩溃
+- **【改动摘要】** 修复 `LocalDisplayFramePump` 帧泵线程启停竞态条件：引入 `workerLock` 与单调递增的 `workerGeneration` 代数编号，防止旧线程退出时误停新启动的工作线程，并在退出瞬间检测到新 `sink` 挂载时自动补启；修复 `Bitmap.Config.HARDWARE` 拷贝失败时回退原硬件 Bitmap 导致软件 `Canvas.drawBitmap()` 崩溃及泄漏问题，并补充 `lockCanvas` 判空保护与回归单元测试。版本号递增至 `1.1.6` (`VERSION_CODE=8`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/LocalDisplayFramePump.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/backend/LocalDisplayFramePumpTest.kt`
+  - `version.properties`
+- **【验证结果】**
+  - `assembleDebug` 编译通过，新增 `LocalDisplayFramePumpTest` 及 `:engine:testDebugUnitTest` 全部通过。
+- **【遗留/下一步建议】**
+  - **P0**：修复 `RootMoonClickerService.captureScreenBitmap()` 中 `proc.inputStream.readBytes()` 在 `waitFor` 之前无限阻塞的超时失效风险。
+  - **P0**：修复既有单元测试 `ScriptSessionTest` 的 `ClassCastException`。
+  - **P1**：优化 `LocalDisplayFramePump` 与 `FloatingScreenshotStore` 的内存复用与截屏帧率。

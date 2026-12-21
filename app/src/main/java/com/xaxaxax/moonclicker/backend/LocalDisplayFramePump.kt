@@ -6,7 +6,6 @@ import android.os.IBinder
 import android.view.Surface
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 本機（Root / 無障礙模式）物理螢幕影格推送器：
@@ -24,8 +23,9 @@ class LocalDisplayFramePump(
     )
 
     private val sinks = ConcurrentHashMap<IBinder, SinkEntry>()
-    private val running = AtomicBoolean(false)
+    private val workerLock = Any()
     @Volatile
+    private var workerGeneration: Long = 0L
     private var worker: Thread? = null
 
     fun attach(surface: Surface, token: IBinder): Boolean {
@@ -50,69 +50,100 @@ class LocalDisplayFramePump(
         stopWorker()
     }
 
+    /**
+     * 使用代数编号（workerGeneration）同步管理推送线程生命周期，
+     * 避免旧线程退出时误停新启动线程，以及最后一个 sink 刚卸载又挂载时的漏启动竞态。
+     */
     private fun ensureRunning() {
-        if (running.compareAndSet(false, true)) {
-            val t = Thread({ loop() }, "LocalDisplayFramePump").apply {
+        synchronized(workerLock) {
+            if (worker != null || sinks.isEmpty()) return
+            val gen = ++workerGeneration
+            worker = Thread({ loop(gen) }, "LocalDisplayFramePump-$gen").apply {
                 isDaemon = true
                 start()
             }
-            worker = t
         }
     }
 
     private fun stopWorker() {
-        running.set(false)
-        worker?.interrupt()
-        worker = null
+        synchronized(workerLock) {
+            workerGeneration++
+            worker?.interrupt()
+            worker = null
+        }
     }
 
-    private fun loop() {
-        while (running.get() && sinks.isNotEmpty()) {
-            val start = System.currentTimeMillis()
-            val bmp = runCatching { captureFrame() }.onFailure {
-                Timber.w(it, "LocalDisplayFramePump capture failed")
-            }.getOrNull()
+    private fun loop(myGen: Long) {
+        try {
+            while (workerGeneration == myGen && sinks.isNotEmpty()) {
+                val start = System.currentTimeMillis()
+                val bmp = runCatching { captureFrame() }.onFailure {
+                    Timber.w(it, "LocalDisplayFramePump capture failed")
+                }.getOrNull()
 
-            if (bmp != null) {
-                val drawableBmp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
-                    bmp.config == Bitmap.Config.HARDWARE
-                ) {
-                    bmp.copy(Bitmap.Config.ARGB_8888, false)?.also { bmp.recycle() } ?: bmp
-                } else {
-                    bmp
-                }
-                try {
-                    val entries = sinks.values.toList()
-                    for (entry in entries) {
-                        if (!entry.surface.isValid) {
-                            detach(entry.token)
-                            continue
+                if (bmp != null) {
+                    // 硬件 Bitmap 必须先拷贝为软件 ARGB_8888；若拷贝失败则安全回收并跳过本帧，避免软件 Canvas 崩溃
+                    val drawableBmp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                        bmp.config == Bitmap.Config.HARDWARE
+                    ) {
+                        try {
+                            bmp.copy(Bitmap.Config.ARGB_8888, false)
+                        } catch (t: Throwable) {
+                            Timber.w(t, "Failed to copy HARDWARE bitmap to software ARGB_8888")
+                            null
+                        } finally {
+                            if (!bmp.isRecycled) bmp.recycle()
                         }
-                        runCatching {
-                            val canvas = entry.surface.lockCanvas(null)
-                            try {
-                                val dst = Rect(0, 0, canvas.width, canvas.height)
-                                canvas.drawBitmap(drawableBmp, null, dst, null)
-                            } finally {
-                                entry.surface.unlockCanvasAndPost(canvas)
+                    } else {
+                        bmp
+                    }
+
+                    if (drawableBmp != null) {
+                        try {
+                            val entries = sinks.values.toList()
+                            for (entry in entries) {
+                                if (workerGeneration != myGen) break
+                                if (!entry.surface.isValid) {
+                                    detach(entry.token)
+                                    continue
+                                }
+                                runCatching {
+                                    val canvas = entry.surface.lockCanvas(null) ?: return@runCatching
+                                    try {
+                                        val dst = Rect(0, 0, canvas.width, canvas.height)
+                                        canvas.drawBitmap(drawableBmp, null, dst, null)
+                                    } finally {
+                                        entry.surface.unlockCanvasAndPost(canvas)
+                                    }
+                                }.onFailure {
+                                    Timber.w(it, "Failed to draw frame to sink surface")
+                                }
                             }
-                        }.onFailure {
-                            Timber.w(it, "Failed to draw frame to sink surface")
+                        } finally {
+                            if (!drawableBmp.isRecycled) drawableBmp.recycle()
                         }
                     }
-                } finally {
-                    if (!drawableBmp.isRecycled) drawableBmp.recycle()
+                }
+
+                if (workerGeneration != myGen || sinks.isEmpty()) break
+                val elapsed = System.currentTimeMillis() - start
+                val sleepMs = (intervalMs - elapsed).coerceAtLeast(30L)
+                try {
+                    Thread.sleep(sleepMs)
+                } catch (_: InterruptedException) {
+                    if (workerGeneration != myGen) break
                 }
             }
-
-            val elapsed = System.currentTimeMillis() - start
-            val sleepMs = (intervalMs - elapsed).coerceAtLeast(30L)
-            try {
-                Thread.sleep(sleepMs)
-            } catch (_: InterruptedException) {
-                if (!running.get()) break
+        } finally {
+            synchronized(workerLock) {
+                if (workerGeneration == myGen) {
+                    worker = null
+                    // 若退出瞬间有新 sink 挂载，立即补启新线程，防止帧泵静默停摆
+                    if (sinks.isNotEmpty()) {
+                        ensureRunning()
+                    }
+                }
             }
         }
-        running.set(false)
     }
 }
