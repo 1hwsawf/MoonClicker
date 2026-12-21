@@ -199,6 +199,7 @@ fun SettingsScreen(
         onNavigateToAbout = onNavigateToAbout,
         onNavigateToDeveloperOptions = onNavigateToDeveloperOptions,
         ocrSection = { OcrSettingsSection() },
+        pikafishSection = { PikafishSettingsSection() },
         updateRow = {
             Row(
                 modifier = Modifier
@@ -252,6 +253,7 @@ private fun SettingsScreenContent(
     onNavigateToDeveloperOptions: () -> Unit = {},
     /** 自帶 ViewModel 的區塊以 slot 傳入，預覽不需要 Hilt。 */
     ocrSection: @Composable () -> Unit = {},
+    pikafishSection: @Composable () -> Unit = {},
     updateRow: @Composable () -> Unit = {},
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -532,6 +534,8 @@ private fun SettingsScreenContent(
                 }
 
                 item { ocrSection() }
+
+                item { pikafishSection() }
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     item {

@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.script.BundledExamples
+import com.xaxaxax.moonclicker.script.RemoteZipItem
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.ScriptArchive
 import com.xaxaxax.moonclicker.script.ScriptSession
@@ -30,20 +31,30 @@ import kotlinx.coroutines.withContext
 import timber.log.Timber
 import javax.inject.Inject
 
+data class RemoteZipPickerState(
+    val subscriptionId: String,
+    val repoName: String,
+    val zips: List<RemoteZipItem>,
+    val downloadingPath: String? = null,
+    val downloadedPaths: Set<String> = emptySet(),
+)
+
 data class ScriptsUiState(
     val scripts: List<Script> = emptyList(),
-    /** 以腳本 id 為鍵；不在裡面的腳本沒執行過。 */
+    /** 以脚本 id 为键；不在里面的脚本没执行过。 */
     val sessions: Map<String, ScriptSessionState> = emptyMap(),
     val shizukuStatus: ShizukuConnectionStatus = ShizukuConnectionStatus.NOT_RUNNING,
     val scriptsPath: String = "",
-    /** 匯入的 zip 撞了裝置上既有腳本的 uniqueId，等使用者選覆蓋還是取消。 */
+    /** 导入的 zip 撞了设备上既有脚本的 uniqueId，等用户选覆盖还是取消。 */
     val importConflict: ScriptArchive.ImportResult.Conflict? = null,
-    /** [importConflict] 來自加入內建範例而不是匯入 zip：對話框要說明覆蓋會蓋掉使用者的修改。 */
+    /** [importConflict] 来自加入内置范例而不是导入 zip：对话框要说明覆盖会盖掉用户的修改。 */
     val importConflictIsExample: Boolean = false,
-    /** null 代表範例清單沒開。 */
+    /** null 代表范例清单没开。 */
     val examples: List<ExampleItem>? = null,
     val subscriptions: List<ScriptSubscription> = emptyList(),
     val isSyncingSubscriptions: Boolean = false,
+    /** 点击仓库订阅更新时扫描到的 .zip 压缩包弹窗状态。 */
+    val remoteZipPicker: RemoteZipPickerState? = null,
 )
 
 data class ExampleItem(val example: BundledExamples.Example, val installed: Boolean)
@@ -58,25 +69,26 @@ class ScriptsViewModel @Inject constructor(
     private val subscriptionManager: ScriptSubscriptionManager,
 ) : ViewModel() {
 
-    /** 匯入結果之類的一次性訊息。 */
+    /** 导入结果之类的一次性讯息。 */
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
     private data class PendingConflict(val conflict: ScriptArchive.ImportResult.Conflict, val isExample: Boolean)
 
     private val _importConflict = MutableStateFlow<PendingConflict?>(null)
-
     private val _examples = MutableStateFlow<List<BundledExamples.Example>?>(null)
     private val _isSyncingSubscriptions = MutableStateFlow(false)
+    private val _remoteZipPicker = MutableStateFlow<RemoteZipPickerState?>(null)
 
-    /** 剛加入或匯入的腳本資料夾名，畫面捲到它之後呼叫 [consumeAddedScript]。 */
+    /** 刚加入或导入的脚本文件夹名，画面滚到它之后呼叫 [consumeAddedScript]。 */
     private val _addedScriptId = MutableStateFlow<String?>(null)
     val addedScriptId: StateFlow<String?> = _addedScriptId.asStateFlow()
 
     private val subscriptionState = combine(
         subscriptionManager.subscriptions,
         _isSyncingSubscriptions,
-    ) { subs, syncing -> subs to syncing }
+        _remoteZipPicker,
+    ) { subs, syncing, zipPicker -> Triple(subs, syncing, zipPicker) }
 
     private val dialogState = combine(_importConflict, _examples, subscriptionState) { pending, examples, subs ->
         Triple(pending, examples, subs)
@@ -87,7 +99,7 @@ class ScriptsViewModel @Inject constructor(
         session.states,
         shizukuManager.statusFlow,
         dialogState,
-    ) { scripts, sessionState, shizuku, (pending, examples, subPair) ->
+    ) { scripts, sessionState, shizuku, (pending, examples, subTriple) ->
         val installedIds = scripts.mapNotNullTo(HashSet()) { it.uniqueId }
         ScriptsUiState(
             scripts = scripts,
@@ -97,8 +109,9 @@ class ScriptsViewModel @Inject constructor(
             importConflict = pending?.conflict,
             importConflictIsExample = pending?.isExample == true,
             examples = examples?.map { ExampleItem(it, it.uniqueId != null && it.uniqueId in installedIds) },
-            subscriptions = subPair.first,
-            isSyncingSubscriptions = subPair.second,
+            subscriptions = subTriple.first,
+            isSyncingSubscriptions = subTriple.second,
+            remoteZipPicker = subTriple.third,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -106,8 +119,7 @@ class ScriptsViewModel @Inject constructor(
         initialValue = ScriptsUiState(scriptsPath = store.root.absolutePath),
     )
 
-
-    /** 使用者可能剛從檔案管理員丟了資料夾進來，所以掃描是隨時可觸發的動作。 */
+    /** 用户可能刚从文件管理器丢了文件夹进来，所以扫描是随时可触发的动作。 */
     fun refresh() = store.refresh()
 
     fun run(script: Script, target: ScriptTarget? = null) {
@@ -155,7 +167,7 @@ class ScriptsViewModel @Inject constructor(
         }
     }
 
-    /** 使用者對 [ScriptsUiState.importConflict] 的決定。 */
+    /** 用户对 [ScriptsUiState.importConflict] 的决定。 */
     fun resolveImportConflict(overwrite: Boolean) {
         val pending = _importConflict.value ?: return
         _importConflict.value = null
@@ -180,7 +192,6 @@ class ScriptsViewModel @Inject constructor(
                 _importConflict.value = PendingConflict(result, isExample)
         }
     }
-
 
     fun importFromUrl(url: String, saveAsSubscription: Boolean, subscriptionName: String) {
         if (url.isBlank() || _isSyncingSubscriptions.value) return
@@ -210,6 +221,21 @@ class ScriptsViewModel @Inject constructor(
         viewModelScope.launch {
             _isSyncingSubscriptions.value = true
             try {
+                val sub = subscriptionManager.subscriptions.value.firstOrNull { it.id == id }
+                if (sub != null) {
+                    val zips = runCatching { subscriptionManager.listGitHubZipFiles(sub.url) }
+                        .onFailure { Timber.w(it, "listGitHubZipFiles failed for %s", sub.url) }
+                        .getOrNull()
+                        .orEmpty()
+                    if (zips.isNotEmpty()) {
+                        _remoteZipPicker.value = RemoteZipPickerState(
+                            subscriptionId = sub.id,
+                            repoName = sub.name,
+                            zips = zips,
+                        )
+                        return@launch
+                    }
+                }
                 val summary = subscriptionManager.syncSubscription(id)
                 _message.value = if (summary.count > 0) {
                     "订阅更新完成，共 ${summary.count} 个脚本"
@@ -224,6 +250,11 @@ class ScriptsViewModel @Inject constructor(
 
     fun syncAllSubscriptions() {
         if (_isSyncingSubscriptions.value) return
+        val subs = subscriptionManager.subscriptions.value
+        if (subs.size == 1) {
+            syncSubscription(subs.first().id)
+            return
+        }
         viewModelScope.launch {
             _isSyncingSubscriptions.value = true
             try {
@@ -237,6 +268,45 @@ class ScriptsViewModel @Inject constructor(
                 _isSyncingSubscriptions.value = false
             }
         }
+    }
+
+    fun downloadRemoteZip(zip: RemoteZipItem) {
+        val current = _remoteZipPicker.value ?: return
+        if (current.downloadingPath != null) return
+        viewModelScope.launch {
+            _remoteZipPicker.value = current.copy(downloadingPath = zip.path)
+            try {
+                val summary = subscriptionManager.importFromUrl(zip.downloadUrl, overwrite = true)
+                subscriptionManager.markSubscriptionUpdated(
+                    id = current.subscriptionId,
+                    count = summary.count,
+                    error = summary.errors.firstOrNull(),
+                )
+                if (summary.count > 0) {
+                    _addedScriptId.value = summary.importedIds.first()
+                    _message.value = "已下载并导入 ${zip.name}"
+                    val latest = _remoteZipPicker.value
+                    if (latest != null) {
+                        _remoteZipPicker.value = latest.copy(
+                            downloadingPath = null,
+                            downloadedPaths = latest.downloadedPaths + zip.path,
+                        )
+                    }
+                } else {
+                    _message.value = "下载失败: ${summary.errors.firstOrNull() ?: "未知错误"}"
+                    _remoteZipPicker.value = _remoteZipPicker.value?.copy(downloadingPath = null)
+                }
+            } catch (t: Throwable) {
+                Timber.e(t, "downloadRemoteZip failed for %s", zip.downloadUrl)
+                _message.value = "下载失败: ${t.message ?: "未知错误"}"
+                _remoteZipPicker.value = _remoteZipPicker.value?.copy(downloadingPath = null)
+            }
+        }
+    }
+
+    fun dismissRemoteZipPicker() {
+        if (_remoteZipPicker.value?.downloadingPath != null) return
+        _remoteZipPicker.value = null
     }
 
     fun removeSubscription(id: String) {

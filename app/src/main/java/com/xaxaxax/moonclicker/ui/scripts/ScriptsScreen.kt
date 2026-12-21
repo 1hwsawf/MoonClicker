@@ -3,6 +3,7 @@ package com.xaxaxax.moonclicker.ui.scripts
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,6 +68,7 @@ import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.engine.state.EngineRunState
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.ScriptSessionState
+import com.xaxaxax.moonclicker.script.RemoteZipItem
 import com.xaxaxax.moonclicker.script.ScriptSubscription
 import com.xaxaxax.moonclicker.ui.component.ShizukuSetupDialog
 import com.xaxaxax.moonclicker.ui.component.ShizukuStatusBar
@@ -120,6 +122,8 @@ fun ScriptsScreen(
         onSyncSubscription = viewModel::syncSubscription,
         onSyncAllSubscriptions = viewModel::syncAllSubscriptions,
         onRemoveSubscription = viewModel::removeSubscription,
+        onDownloadRemoteZip = viewModel::downloadRemoteZip,
+        onDismissRemoteZipPicker = viewModel::dismissRemoteZipPicker,
     )
 }
 
@@ -143,6 +147,8 @@ fun ScriptsScreenContent(
     onSyncSubscription: (String) -> Unit = {},
     onSyncAllSubscriptions: () -> Unit = {},
     onRemoveSubscription: (String) -> Unit = {},
+    onDownloadRemoteZip: (RemoteZipItem) -> Unit = {},
+    onDismissRemoteZipPicker: () -> Unit = {},
 ) {
     uiState.importConflict?.let { conflict ->
         ImportConflictDialog(
@@ -154,6 +160,13 @@ fun ScriptsScreenContent(
     }
     uiState.examples?.let { examples ->
         ExamplesDialog(examples = examples, onAdd = onAddExample, onDismiss = onDismissExamples)
+    }
+    uiState.remoteZipPicker?.let { picker ->
+        RemoteZipPickerDialog(
+            state = picker,
+            onDownload = onDownloadRemoteZip,
+            onDismiss = onDismissRemoteZipPicker,
+        )
     }
 
     val listState = rememberLazyListState()
@@ -675,7 +688,8 @@ private fun SubscriptionsDialog(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     val statusText = sub.lastError?.let { "错误: $it" }
-                                        ?: "已同步 ${sub.scriptCount} 个脚本"
+                                        ?: if (sub.lastUpdatedMs == 0L) "点击右侧更新按钮查看仓库脚本包"
+                                        else "已同步 ${sub.scriptCount} 个脚本"
                                     Text(
                                         text = statusText,
                                         style = MaterialTheme.typography.labelSmall,
@@ -713,6 +727,92 @@ private fun SubscriptionsDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.common_cancel))
+            }
+        },
+    )
+}
+
+
+@Composable
+private fun RemoteZipPickerDialog(
+    state: RemoteZipPickerState,
+    onDownload: (RemoteZipItem) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val isDownloading = state.downloadingPath != null
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${state.repoName} · 选择脚本包") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "点击下方仓库中的 zip 文件即可直接下载并导入：",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(state.zips, key = { it.path }) { zip ->
+                        val downloadingThis = state.downloadingPath == zip.path
+                        val installedThis = zip.path in state.downloadedPaths
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isDownloading) { onDownload(zip) },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = zip.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val sizeText = if (zip.sizeBytes > 0L) {
+                                        Formatter.formatShortFileSize(context, zip.sizeBytes)
+                                    } else {
+                                        "ZIP 压缩包"
+                                    }
+                                    val subLine = if (zip.path != zip.name) "${zip.path} · $sizeText" else sizeText
+                                    Text(
+                                        text = subLine,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                when {
+                                    downloadingThis -> CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    installedThis -> Text(
+                                        text = "已导入",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    else -> Icon(
+                                        imageVector = Icons.Default.CloudDownload,
+                                        contentDescription = "下载",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !isDownloading, onClick = onDismiss) {
+                Text("关闭")
             }
         },
     )

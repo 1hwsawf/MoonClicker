@@ -85,3 +85,12 @@
 - **【遗留/下一步建议】**
   - **P1**：优化 `VisionMatcher.cpp` 多点找色与 `FloatingScreenshotStore` 内存复用。
   - **P2**：补全 Lua 随机偏移防检测点击与贝塞尔曲线滑动 API。
+
+## 2026-12-21 v1.1.11（功能新增：默认仓库订阅弹窗下载 + 皮卡鱼权重一键下载）
+- **优先级**：用户定制需求（P1）
+- **改动摘要**：
+  1. `ScriptSubscriptionManager` 首次启动默认预置 `https://github.com/1hwsawf/luaegg` 订阅，新增 `listGitHubZipFiles()` 扫描仓库内所有 `.zip` 压缩包，同时支持仓库直连同步 `.zip`。
+  2. `ScriptsViewModel` / `ScriptsScreen` 在点击订阅“更新”时，若仓库含 `.zip` 文件则自动弹出文件选择框（如 `xq.zip`），点击即可下载并导入脚本。
+  3. 新增 `PikafishNnueManager` 与设置页 `PikafishSettingsSection`（样式对齐“文字识别”区块），支持一键从 `1hwsawf/luaegg` Releases 下载 `pikafish.nnue` 至 `pikafish/pikafish.nnue`，带实时进度条、取消与卸载。
+- **修改文件**：`ScriptSubscriptionManager.kt`, `ScriptsViewModel.kt`, `ScriptsScreen.kt`, `PikafishNnueManager.kt`, `PikafishSettingsSection.kt`, `SettingsScreen.kt`, `version.properties`
+- **验证结果**：`:app:testDebugUnitTest`、`:engine:testDebugUnitTest`、`:app:assembleRelease`（arm64-v8a R8 签名包）全部通过。

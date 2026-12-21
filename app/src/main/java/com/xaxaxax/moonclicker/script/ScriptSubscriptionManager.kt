@@ -20,6 +20,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.UUID
 import javax.inject.Inject
@@ -35,6 +36,13 @@ data class ScriptSubscription(
     val lastError: String? = null,
 )
 
+data class RemoteZipItem(
+    val name: String,
+    val path: String,
+    val downloadUrl: String,
+    val sizeBytes: Long = 0L,
+)
+
 data class UrlImportSummary(
     val importedIds: List<String>,
     val errors: List<String>,
@@ -43,10 +51,12 @@ data class UrlImportSummary(
 }
 
 /**
- * 腳本訂閱與 URL 匯入管理器：
- * - 支援從 GitHub 倉庫或目錄網址（`https://github.com/owner/repo[/tree/branch/path]`）下載裡面的全部腳本
- * - 支援從單一 `.lua`、GitHub `blob` 連結、`.zip` 壓縮檔或訂閱清單 `.json` 匯入/更新腳本
- * - 訂閱源持久化保存於 `filesDir/script_subscriptions.json`，可一鍵更新全部或單一訂閱源
+ * 脚本订阅与 URL 导入管理器：
+ * - 首次启动默认预置 `https://github.com/1hwsawf/luaegg` 仓库订阅
+ * - 支持扫描 GitHub 仓库中的 `.zip` 脚本包供用户弹窗点选下载
+ * - 支持从 GitHub 仓库或目录网址（`https://github.com/owner/repo[/tree/branch/path]`）下载里面的全部脚本与 `.zip`
+ * - 支持从单一 `.lua`、GitHub `blob` 链接、`.zip` 压缩包或订阅清单 `.json` 导入/更新脚本
+ * - 订阅源持久化保存于 `filesDir/script_subscriptions.json`
  */
 @Singleton
 class ScriptSubscriptionManager @Inject constructor(
@@ -71,10 +81,17 @@ class ScriptSubscriptionManager @Inject constructor(
 
     private fun load() {
         val file = storageFile
-        if (!file.isFile) return
+        if (!file.isFile) {
+            save(listOf(defaultSubscription()))
+            return
+        }
         runCatching {
-            _subscriptions.value = json.decodeFromString<List<ScriptSubscription>>(file.readText())
-        }.onFailure { Timber.w(it, "Failed to load script_subscriptions.json") }
+            val loaded = json.decodeFromString<List<ScriptSubscription>>(file.readText())
+            _subscriptions.value = loaded
+        }.onFailure {
+            Timber.w(it, "Failed to load script_subscriptions.json")
+            save(listOf(defaultSubscription()))
+        }
     }
 
     private fun save(list: List<ScriptSubscription>) {
@@ -84,10 +101,30 @@ class ScriptSubscriptionManager @Inject constructor(
         }.onFailure { Timber.w(it, "Failed to save script_subscriptions.json") }
     }
 
+    fun markSubscriptionUpdated(id: String, count: Int, error: String? = null) {
+        val current = _subscriptions.value
+        if (current.none { it.id == id }) return
+        save(
+            current.map { sub ->
+                if (sub.id == id) {
+                    sub.copy(
+                        lastUpdatedMs = System.currentTimeMillis(),
+                        scriptCount = if (count > 0) count else sub.scriptCount,
+                        lastError = error,
+                    )
+                } else {
+                    sub
+                }
+            }
+        )
+    }
+
     suspend fun addSubscription(name: String, url: String): Pair<ScriptSubscription, UrlImportSummary> {
         val cleanUrl = url.trim()
         val displayName = name.trim().ifEmpty { inferNameFromUrl(cleanUrl) }
-        val existing = _subscriptions.value.firstOrNull { it.url.equals(cleanUrl, ignoreCase = true) }
+        val existing = _subscriptions.value.firstOrNull {
+            it.url.trimEnd('/').equals(cleanUrl.trimEnd('/'), ignoreCase = true)
+        }
         val sub = existing?.copy(name = displayName) ?: ScriptSubscription(
             name = displayName,
             url = cleanUrl,
@@ -107,16 +144,47 @@ class ScriptSubscriptionManager @Inject constructor(
         save(_subscriptions.value.filterNot { it.id == id })
     }
 
+    /**
+     * 列出 GitHub 仓库或指定子目录下的所有 `.zip` 文件，供前端弹窗给用户点击下载。
+     * 若不是 GitHub 仓库链接，返回空列表。
+     */
+    suspend fun listGitHubZipFiles(rawUrl: String): List<RemoteZipItem> = withContext(Dispatchers.IO) {
+        val url = rawUrl.trim().removeSuffix("/")
+        val repoMatch = GITHUB_REPO_REGEX.matchEntire(url) ?: return@withContext emptyList()
+        val owner = repoMatch.groupValues[1]
+        val repo = repoMatch.groupValues[2].removeSuffix(".git")
+        val explicitBranch = repoMatch.groupValues[4].takeIf { it.isNotEmpty() }
+        val subPath = repoMatch.groupValues[5].trim('/')
+
+        val branch = explicitBranch ?: fetchGitHubDefaultBranch(owner, repo)
+        val treeUrl = "https://api.github.com/repos/$owner/$repo/git/trees/$branch?recursive=1"
+        val treeText = String(httpGetBytes(treeUrl, accept = "application/vnd.github.v3+json"))
+        val rootObj = json.parseToJsonElement(treeText).jsonObject
+        val treeArray = rootObj["tree"]?.jsonArray ?: return@withContext emptyList()
+
+        val prefix = if (subPath.isEmpty()) "" else "$subPath/"
+        treeArray.mapNotNull { el ->
+            val obj = el.jsonObject
+            if (obj["type"]?.jsonPrimitive?.content != "blob") return@mapNotNull null
+            val path = obj["path"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            if (prefix.isNotEmpty() && !path.startsWith(prefix)) return@mapNotNull null
+            if (path.startsWith(".") || path.contains("/.")) return@mapNotNull null
+            if (!path.endsWith(".zip", ignoreCase = true)) return@mapNotNull null
+            val size = obj["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+            RemoteZipItem(
+                name = path.substringAfterLast('/'),
+                path = path,
+                downloadUrl = "https://raw.githubusercontent.com/$owner/$repo/$branch/${encodePathSegments(path)}",
+                sizeBytes = size,
+            )
+        }.sortedBy { it.name.lowercase() }
+    }
+
     suspend fun syncSubscription(id: String): UrlImportSummary {
         val sub = _subscriptions.value.firstOrNull { it.id == id }
             ?: return UrlImportSummary(emptyList(), listOf("订阅不存在"))
         val summary = importFromUrl(sub.url, overwrite = true)
-        val updated = sub.copy(
-            lastUpdatedMs = System.currentTimeMillis(),
-            scriptCount = if (summary.count > 0) summary.count else sub.scriptCount,
-            lastError = summary.errors.firstOrNull(),
-        )
-        save(_subscriptions.value.map { if (it.id == id) updated else it })
+        markSubscriptionUpdated(id, summary.count, summary.errors.firstOrNull())
         return summary
     }
 
@@ -139,15 +207,15 @@ class ScriptSubscriptionManager @Inject constructor(
             }
 
             val result = runCatching {
-                // 1. GitHub blob 連結轉 raw
+                // 1. GitHub blob 链接转 raw
                 val blobMatch = GITHUB_BLOB_REGEX.matchEntire(url)
                 if (blobMatch != null) {
                     val (owner, repo, branch, filePath) = blobMatch.destructured
-                    val raw = "https://raw.githubusercontent.com/$owner/$repo/$branch/$filePath"
+                    val raw = "https://raw.githubusercontent.com/$owner/$repo/$branch/${encodePathSegments(filePath)}"
                     return@runCatching importSingleFileUrl(raw, overwrite)
                 }
 
-                // 2. GitHub 倉庫或目錄連結
+                // 2. GitHub 仓库或目录链接
                 val repoMatch = GITHUB_REPO_REGEX.matchEntire(url.removeSuffix("/"))
                 if (repoMatch != null) {
                     val owner = repoMatch.groupValues[1]
@@ -157,7 +225,7 @@ class ScriptSubscriptionManager @Inject constructor(
                     return@runCatching importFromGitHubRepo(owner, repo, branch, subPath, overwrite)
                 }
 
-                // 3. 一般檔案連結（.zip / .lua / .json 清單）
+                // 3. 一般文件链接（.zip / .lua / .json 清单）
                 importSingleFileUrl(url, overwrite)
             }.getOrElse {
                 Timber.e(it, "importFromUrl failed for $url")
@@ -193,7 +261,7 @@ class ScriptSubscriptionManager @Inject constructor(
             path
         }
 
-        // 找出所有包含 main.lua 的腳本資料夾
+        // 找出所有包含 main.lua 的脚本文件夹
         val scriptFolders = blobs
             .filter { it == "main.lua" || it.endsWith("/main.lua") }
             .map { path -> if (path == "main.lua") "" else path.substringBeforeLast("/main.lua") }
@@ -202,12 +270,12 @@ class ScriptSubscriptionManager @Inject constructor(
         val importedIds = mutableListOf<String>()
         val errors = mutableListOf<String>()
 
-        // 下載每個腳本資料夾的完整內容（main.lua、script.json、輔助 lua 與圖檔）
+        // 下载每个脚本文件夹的完整内容（main.lua、script.json、辅助 lua 与图档）
         for (folder in scriptFolders) {
             val folderPrefix = if (folder.isEmpty()) "" else "$folder/"
             val folderFiles = blobs.filter { p ->
                 val rel = if (folderPrefix.isEmpty()) p else if (p.startsWith(folderPrefix)) p.removePrefix(folderPrefix) else return@filter false
-                // 避免把巢狀的其他腳本資料夾拉進來
+                // 避免把嵌套的其他脚本文件夹拉进来
                 val nestedOther = scriptFolders.any { other ->
                     other.length > folder.length && other.startsWith(folderPrefix) && p.startsWith("$other/")
                 }
@@ -222,7 +290,7 @@ class ScriptSubscriptionManager @Inject constructor(
             }
         }
 
-        // 找出不在任何 main.lua 資料夾底下的獨立 .lua 腳本
+        // 找出不在任何 main.lua 文件夹底下的独立 .lua 脚本
         val standaloneLuas = blobs.filter { p ->
             p.endsWith(".lua", ignoreCase = true) &&
                 !p.endsWith("/main.lua") &&
@@ -232,7 +300,7 @@ class ScriptSubscriptionManager @Inject constructor(
                 }
         }
         for (luaPath in standaloneLuas) {
-            val rawUrl = "https://raw.githubusercontent.com/$owner/$repo/$branch/$luaPath"
+            val rawUrl = "https://raw.githubusercontent.com/$owner/$repo/$branch/${encodePathSegments(luaPath)}"
             val name = luaPath.substringAfterLast('/').removeSuffix(".lua")
             runCatching {
                 val bytes = httpGetBytes(rawUrl)
@@ -243,8 +311,21 @@ class ScriptSubscriptionManager @Inject constructor(
             }
         }
 
+        // 支持直接导入仓库中的 .zip 脚本压缩包
+        val zipBlobs = blobs.filter { p ->
+            p.endsWith(".zip", ignoreCase = true) && !p.startsWith(".") && !p.contains("/.")
+        }
+        for (zipPath in zipBlobs) {
+            val rawUrl = "https://raw.githubusercontent.com/$owner/$repo/$branch/${encodePathSegments(zipPath)}"
+            val zipRes = runCatching { importSingleFileUrl(rawUrl, overwrite) }.getOrElse {
+                UrlImportSummary(emptyList(), listOf("${zipPath.substringAfterLast('/')}: ${it.message ?: "下载失败"}"))
+            }
+            importedIds += zipRes.importedIds
+            errors += zipRes.errors
+        }
+
         if (importedIds.isEmpty() && errors.isEmpty()) {
-            errors += "该 GitHub 路径下未找到任何 .lua 脚本"
+            errors += "该 GitHub 路径下未找到任何 .lua 脚本或 .zip 压缩包"
         }
         return UrlImportSummary(importedIds, errors)
     }
@@ -270,7 +351,7 @@ class ScriptSubscriptionManager @Inject constructor(
                 val rel = if (folderPrefix.isEmpty()) path else path.removePrefix(folderPrefix)
                 val dest = SafePath.resolve(stagingDir, rel) ?: continue
                 dest.parentFile?.mkdirs()
-                val rawUrl = "https://raw.githubusercontent.com/$owner/$repo/$branch/$path"
+                val rawUrl = "https://raw.githubusercontent.com/$owner/$repo/$branch/${encodePathSegments(path)}"
                 dest.writeBytes(httpGetBytes(rawUrl))
             }
             ensureScriptMeta(stagingDir, folderName, "gh:$owner/$repo/$folderPrefix")
@@ -291,7 +372,7 @@ class ScriptSubscriptionManager @Inject constructor(
         val pathPart = url.substringBefore('?').substringBefore('#')
         val fileName = pathPart.substringAfterLast('/').ifEmpty { "script" }
 
-        // ZIP 壓縮檔（依副檔名或 PK magic header 判斷）
+        // ZIP 压缩包（依扩展名或 PK magic header 判断）
         val isZip = fileName.endsWith(".zip", ignoreCase = true) ||
             (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte())
         if (isZip) {
@@ -307,12 +388,12 @@ class ScriptSubscriptionManager @Inject constructor(
             }
         }
 
-        // JSON 訂閱清單
+        // JSON 订阅清单
         if (fileName.endsWith(".json", ignoreCase = true)) {
             return importFromManifestJson(String(bytes), overwrite)
         }
 
-        // 單一 Lua 腳本
+        // 单一 Lua 脚本
         val scriptName = fileName.removeSuffix(".lua").ifEmpty { "script" }
         val id = installSingleLua(scriptName, url, bytes, overwrite)
         return UrlImportSummary(listOf(id), emptyList())
@@ -386,7 +467,7 @@ class ScriptSubscriptionManager @Inject constructor(
             connectTimeout = 15_000
             readTimeout = 30_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "MoonClicker-XQ/1.1.0")
+            setRequestProperty("User-Agent", "MoonClicker-XQ/1.1.11")
             setRequestProperty("Accept", accept)
         }
         return try {
@@ -400,6 +481,11 @@ class ScriptSubscriptionManager @Inject constructor(
             conn.disconnect()
         }
     }
+
+    private fun encodePathSegments(path: String): String =
+        path.split("/").joinToString("/") { segment ->
+            URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+        }
 
     private fun isAllowedScriptAsset(relativePath: String): Boolean {
         if (relativePath.startsWith(".") || relativePath.contains("/.")) return false
@@ -417,7 +503,17 @@ class ScriptSubscriptionManager @Inject constructor(
         return url.substringBefore('?').substringAfterLast('/').ifEmpty { "订阅源" }
     }
 
+    private fun defaultSubscription(): ScriptSubscription = ScriptSubscription(
+        id = DEFAULT_SUBSCRIPTION_ID,
+        name = DEFAULT_SUBSCRIPTION_NAME,
+        url = DEFAULT_SUBSCRIPTION_URL,
+    )
+
     companion object {
+        const val DEFAULT_SUBSCRIPTION_ID = "default_luaegg"
+        const val DEFAULT_SUBSCRIPTION_NAME = "luaegg 官方脚本库"
+        const val DEFAULT_SUBSCRIPTION_URL = "https://github.com/1hwsawf/luaegg"
+
         private val ALLOWED_ASSET_EXTENSIONS = setOf("lua", "json", "png", "jpg", "jpeg", "webp", "txt")
 
         private val GITHUB_BLOB_REGEX =
