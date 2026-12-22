@@ -14,6 +14,7 @@ import com.xaxaxax.moonclicker.script.ScheduleMode
 import com.xaxaxax.moonclicker.script.ScriptAssetRepository
 import com.xaxaxax.moonclicker.script.ScriptSchedule
 import com.xaxaxax.moonclicker.script.ScriptStore
+import com.xaxaxax.moonclicker.script.ScriptSubscriptionManager
 import com.xaxaxax.moonclicker.script.ScriptVariable
 import com.xaxaxax.moonclicker.script.ScriptVariableRepository
 import com.xaxaxax.moonclicker.script.VarRuleType
@@ -72,9 +73,10 @@ fun Route.mcpRoutes(
     scheduleController: ScheduleController? = null,
     channelHealthController: ChannelHealthController? = null,
     displayReclaimController: DisplayReclaimController? = null,
+    subscriptionController: SubscriptionController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, onScriptSourceChanged)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, onScriptSourceChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -172,6 +174,7 @@ private class McpTools(
     private val scheduleController: ScheduleController? = null,
     private val channelHealthController: ChannelHealthController? = null,
     private val displayReclaimController: DisplayReclaimController? = null,
+    private val subscriptionController: SubscriptionController? = null,
     private val onScriptSourceChanged: (String) -> Unit = {},
 ) {
     private class Tool(val definition: JsonObject, val run: suspend (JsonObject) -> JsonObject)
@@ -677,6 +680,54 @@ private class McpTools(
                 text(
                     "reclaimed=${res.reclaimedCount} destroyedVirtualDisplays=${res.destroyedVirtualDisplayIds} " +
                         "releasedMirrors=${res.releasedMirrorDisplayIds} failed=${res.failedDisplayIds}"
+                )
+            }
+        }
+
+        if (subscriptionController != null) {
+            tool(
+                "list_subscriptions",
+                "List configured remote script subscriptions along with rollback counts, last error, and recent persisted subscription logs.",
+                { int("logLines", "Maximum persisted subscription log lines to include (default 15).") },
+            ) { args ->
+                val limit = (args.int("logLines") ?: 15).coerceIn(1, 100)
+                val subs = subscriptionController.listSubscriptions()
+                val recentLogs = logStore?.readLines(ScriptSubscriptionManager.SUBSCRIPTION_LOG_ID, limit = limit).orEmpty()
+                text(
+                    buildString {
+                        if (subs.isEmpty()) {
+                            append("No subscriptions configured.")
+                        } else {
+                            subs.forEachIndexed { idx, sub ->
+                                if (idx > 0) append('\n')
+                                append("${sub.id}: name=${sub.name} url=${sub.url} scripts=${sub.scriptCount} rollbacks=${sub.lastRollbackCount}")
+                                if (!sub.lastError.isNullOrBlank()) append(" lastError=${sub.lastError}")
+                            }
+                        }
+                        if (recentLogs.isNotEmpty()) {
+                            append("\nrecentLogs:")
+                            for (line in recentLogs) append("\n  $line")
+                        }
+                    }
+                )
+            }
+
+            tool(
+                "sync_subscription",
+                "Sync a specific script subscription by id (or all subscriptions if omitted) with integrity validation and automatic rollback on failure.",
+                { string("id", "Optional subscription id. Omit to sync all subscriptions.") },
+            ) { args ->
+                val id = args.string("id")?.takeIf { it.isNotBlank() }
+                val summary = subscriptionController.syncSubscription(id)
+                val recentLogs = logStore?.readLines(ScriptSubscriptionManager.SUBSCRIPTION_LOG_ID, limit = 10).orEmpty()
+                text(
+                    buildString {
+                        append("imported=${summary.importedIds} rolledBack=${summary.rolledBackIds} errors=${summary.errors}")
+                        if (recentLogs.isNotEmpty()) {
+                            append("\nrecentLogs:")
+                            for (line in recentLogs) append("\n  $line")
+                        }
+                    }
                 )
             }
         }

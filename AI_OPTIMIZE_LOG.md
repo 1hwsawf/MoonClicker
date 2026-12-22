@@ -579,3 +579,23 @@
   - `AUDIT_BACKLOG.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
 - **验证结果**：静态占位检查通过；`:app:testDebugUnitTest` 与 `:app:assembleDebug`（复用已编译原生库）全部通过。
 - **下一轮接力计划**：继续 P1 存量缺口清零，推进 **AUD-A4 [P1] 脚本订阅更新失败回滚与断点校验**。
+
+## 2026-12-23 07:03 (+09:00) — v1.1.42 (VERSION_CODE=44)
+- **本轮目标**：推进 P1 存量缺口 **AUD-A4 [P1] 脚本订阅更新失败回滚与断点校验**。
+- **核心改动**：
+  1. 新增 `AtomicScriptTransaction` 与 `DownloadPayloadVerifier`：支持 HTTP `Content-Length` 截断拦截、GitHub Tree 字节长度与 Manifest `sha256` 摘要校验、`.lua` 空文件/二进制 NUL/HTML 错误页拦截、覆盖前备份与事务日志 `.sub-tx-*.json` 落盘、切换失败自动回滚及启动时崩溃中断恢复。
+  2. 将 `ScriptArchive.moveToDestination` 与 `ScriptSubscriptionManager`（文件夹脚本 / 单 `.lua` / `.zip` / Manifest 清单）统一收口至原子事务提交，并接入 `PersistentLogStore`（`_system_subscription` 与单脚本回滚日志），配置保存改为 `.tmp` 原子替换且 100% 向后兼容旧 JSON。
+  3. 在 `ScriptsViewModel` 透出失败回滚数量提示；在 `WorkbenchServer` 与 `WorkbenchMcpRoutes` 暴露 `list_subscriptions` 与 `sync_subscription` MCP 工具，返回订阅状态、回滚列表、错误信息与持久化日志。
+  4. 新增 `ScriptSubscriptionRollbackTest`（5 组契约单测：截断下载、SHA-256 失配、损坏 ZIP/HTML 拦截、切换中断原子回滚、强杀重启事务恢复）并在 `WorkbenchMcpParityContractTest` 补齐 MCP 端到端测试。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/AtomicScriptTransaction.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptArchive.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptSubscriptionManager.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scripts/ScriptsViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchServer.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpRoutes.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptSubscriptionRollbackTest.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpParityContractTest.kt`
+  - `AUDIT_BACKLOG.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
+- **验证结果**：静态占位检查通过；`:app:testDebugUnitTest` 与 `:app:assembleDebug`（复用已编译原生库）全部通过。
+- **下一轮接力计划**：继续 P1 存量缺口清零，推进 **AUD-A5 [P1] 悬浮窗服务与全屏镜像双向状态同步**。

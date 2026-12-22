@@ -136,13 +136,21 @@ object ScriptArchive {
     }
 
     private fun moveToDestination(contentRoot: File, destination: File, stagingDir: File): ImportResult {
-        destination.deleteRecursively()
-        if (!contentRoot.renameTo(destination)) {
-            // 跨裝置或 staging 本身就是 contentRoot 以外的情況，退回複製。
-            contentRoot.copyRecursively(destination, overwrite = true)
+        val root = destination.parentFile ?: stagingDir.parentFile
+            ?: return ImportResult.Failed("Invalid destination directory")
+        return try {
+            val committed = AtomicScriptTransaction.commitStagingDir(
+                root = root,
+                targetDirName = destination.name,
+                stagingDir = contentRoot,
+                overwrite = true,
+            )
+            ImportResult.Imported(committed.dir)
+        } catch (e: Throwable) {
+            ImportResult.Failed(e.message ?: "Failed to install archive")
+        } finally {
+            stagingDir.deleteRecursively()
         }
-        stagingDir.deleteRecursively()
-        return ImportResult.Imported(destination)
     }
 
     /** 把腳本資料夾寫成 zip。 */
@@ -196,10 +204,10 @@ object ScriptArchive {
         return generated
     }
 
-    /** [root] 底下（排除 staging）是否已經有腳本用著這個 `uniqueId`。 */
+    /** [root] 底下（排除 staging/backup）是否已經有腳本用著這個 `uniqueId`。 */
     private fun findScriptByUniqueId(root: File, uniqueId: String): File? =
         root.listFiles()
-            ?.filter { it.isDirectory && !it.name.startsWith(".import-") }
+            ?.filter { it.isDirectory && !AtomicScriptTransaction.isInternalDirName(it.name) }
             ?.firstOrNull { dir -> readMeta(File(dir, Script.META_FILE))?.uniqueId == uniqueId }
 
     private fun readMeta(metaFile: File): ScriptMeta? {

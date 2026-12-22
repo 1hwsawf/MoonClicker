@@ -16,7 +16,11 @@ import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.script.ScriptStartOutcome
 import com.xaxaxax.moonclicker.script.ScriptTarget
 import com.xaxaxax.moonclicker.script.ScriptStore
+import com.xaxaxax.moonclicker.script.ScriptSubscription
+import com.xaxaxax.moonclicker.script.ScriptSubscriptionManager
 import com.xaxaxax.moonclicker.script.TemplateRoi
+import com.xaxaxax.moonclicker.script.TransactionRecoveryRecord
+import com.xaxaxax.moonclicker.script.UrlImportSummary
 import com.xaxaxax.moonclicker.backend.ChannelHealthSnapshot
 import com.xaxaxax.moonclicker.backend.ChannelRecoveryResult
 import com.xaxaxax.moonclicker.shizuku.DisplayReclaimResult
@@ -111,6 +115,13 @@ interface DisplayReclaimController {
     suspend fun reclaimOrphans(includeAllIdle: Boolean = true): DisplayReclaimResult
 }
 
+/** 脚本订阅同步与中断恢复控制器（供 MCP 与测试复用）。 */
+interface SubscriptionController {
+    fun listSubscriptions(): List<ScriptSubscription>
+    suspend fun syncSubscription(id: String? = null): UrlImportSummary
+    fun recoverInterrupted(): List<TransactionRecoveryRecord>
+}
+
 interface ScriptStream {
     val logLines: Flow<ScriptLogLine>
     /** 每支執行過的腳本最後的 data，以腳本 id 為鍵；訂閱時要先送出目前的值。 */
@@ -170,6 +181,7 @@ class WorkbenchServer @Inject constructor(
     private val logStore: PersistentLogStore,
     private val scriptScheduler: ScriptScheduler,
     private val displayReclaimer: VirtualDisplayReclaimer,
+    private val subscriptionManager: ScriptSubscriptionManager,
     val authStore: WorkbenchAuthStore,
 ) {
     private val replRunner = object : ReplRunner {
@@ -293,6 +305,15 @@ class WorkbenchServer @Inject constructor(
                                 displayReclaimer.inspectOrphans(includeAllIdleManaged = includeAllIdle)
                             override suspend fun reclaimOrphans(includeAllIdle: Boolean): DisplayReclaimResult =
                                 displayReclaimer.reclaimOrphans(trigger = "mcp", includeAllIdleManaged = includeAllIdle)
+                        },
+                        subscriptionController = object : SubscriptionController {
+                            override fun listSubscriptions(): List<ScriptSubscription> =
+                                subscriptionManager.subscriptions.value
+                            override suspend fun syncSubscription(id: String?): UrlImportSummary =
+                                if (id.isNullOrBlank()) subscriptionManager.syncAllSubscriptions()
+                                else subscriptionManager.syncSubscription(id)
+                            override fun recoverInterrupted(): List<TransactionRecoveryRecord> =
+                                subscriptionManager.recoverInterruptedUpdates()
                         },
                         onScriptSourceChanged = { scriptStore.notifySourceChanged() },
                     )
@@ -453,6 +474,7 @@ fun Application.workbenchModule(
         }
     },
     displayReclaimController: DisplayReclaimController? = null,
+    subscriptionController: SubscriptionController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
     install(WebSockets)
@@ -608,6 +630,7 @@ fun Application.workbenchModule(
             scheduleController,
             channelHealthController,
             displayReclaimController,
+            subscriptionController,
             onScriptSourceChanged = { id ->
                 fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))
                 onScriptSourceChanged(id)

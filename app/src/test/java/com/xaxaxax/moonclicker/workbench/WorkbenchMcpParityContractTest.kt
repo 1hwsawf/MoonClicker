@@ -18,7 +18,13 @@ import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
 import com.xaxaxax.moonclicker.script.ScheduleController
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.ScriptLogLine
+import com.xaxaxax.moonclicker.script.RemoteFetchResponse
+import com.xaxaxax.moonclicker.script.RemoteFetcher
 import com.xaxaxax.moonclicker.script.ScriptSchedule
+import com.xaxaxax.moonclicker.script.ScriptSubscription
+import com.xaxaxax.moonclicker.script.ScriptSubscriptionManager
+import com.xaxaxax.moonclicker.script.TransactionRecoveryRecord
+import com.xaxaxax.moonclicker.script.UrlImportSummary
 import com.xaxaxax.moonclicker.script.ScriptScheduler
 import com.xaxaxax.moonclicker.script.ScriptStartOutcome
 import com.xaxaxax.moonclicker.script.TemplateRoi
@@ -388,5 +394,60 @@ class WorkbenchMcpParityContractTest {
         assertTrue(reclaimText.contains("destroyedVirtualDisplays=[11]"))
         assertTrue(reclaimText.contains("releasedMirrors=[0]"))
         assertTrue(displays.any { it.displayId == 10 })
+    }
+
+    @Test
+    fun `mcp list_subscriptions and sync_subscription report rollback and persisted logs`() = testApplication {
+        val scriptsRoot = temp.newFolder("scripts_sub_mcp")
+        val logStore = PersistentLogStore.forDirectory(temp.newFolder("sub_mcp_logs"))
+        val storageFile = File(temp.newFolder("sub_mcp_store"), "script_subscriptions.json")
+        val existingDir = File(scriptsRoot, "demo")
+        existingDir.mkdirs()
+        File(existingDir, "main.lua").writeText("log('stable_v1')")
+
+        val subManager = ScriptSubscriptionManager(
+            storageFile = storageFile,
+            scriptsRoot = scriptsRoot,
+            onScriptsChanged = {},
+            logStore = logStore,
+            fetcher = RemoteFetcher { _, _ ->
+                RemoteFetchResponse("log('broken_v2')".toByteArray())
+            },
+            beforeCommitHook = { throw java.io.IOException("disk full") },
+        )
+        subManager.addSubscription("demo-sub", "https://example.com/demo.lua")
+        val targetSubId = subManager.subscriptions.value.first { it.name == "demo-sub" }.id
+
+        val subCtrl = object : SubscriptionController {
+            override fun listSubscriptions(): List<ScriptSubscription> = subManager.subscriptions.value
+            override suspend fun syncSubscription(id: String?): UrlImportSummary =
+                if (id.isNullOrBlank()) subManager.syncAllSubscriptions() else subManager.syncSubscription(id)
+            override fun recoverInterrupted(): List<TransactionRecoveryRecord> = subManager.recoverInterruptedUpdates()
+        }
+
+        application {
+            workbenchModule(
+                scriptsRoot = scriptsRoot,
+                scriptRunner = NoopScriptRunner,
+                scriptStream = NoopScriptRunner,
+                logStore = logStore,
+                subscriptionController = subCtrl,
+            )
+        }
+
+        val listResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"list_subscriptions","arguments":{}}}""")
+        }
+        val listText = Json.parseToJsonElement(listResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(listText.contains("demo-sub"))
+        assertTrue(listText.contains("rollbacks=1"))
+        assertTrue(listText.contains("ROLLBACK"))
+
+        val syncResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"sync_subscription","arguments":{"id":"$targetSubId"}}}""")
+        }
+        val syncText = Json.parseToJsonElement(syncResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(syncText.contains("rolledBack=[demo]"))
+        assertEquals("log('stable_v1')", File(existingDir, "main.lua").readText())
     }
 }

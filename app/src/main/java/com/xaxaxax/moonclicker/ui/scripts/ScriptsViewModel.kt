@@ -228,12 +228,13 @@ class ScriptsViewModel @Inject constructor(
                 } else {
                     subscriptionManager.importFromUrl(url, overwrite = true)
                 }
+                val rollbackNote = if (summary.rolledBackIds.isNotEmpty()) "，已回滚 ${summary.rolledBackIds.size} 个失败更新" else ""
                 if (summary.count > 0) {
                     _addedScriptId.value = summary.importedIds.first()
-                    val errNote = if (summary.errors.isNotEmpty()) "（${summary.errors.size} 个失败）" else ""
+                    val errNote = if (summary.errors.isNotEmpty()) "（${summary.errors.size} 个失败$rollbackNote）" else ""
                     _message.value = "已导入/更新 ${summary.count} 个脚本$errNote"
                 } else {
-                    _message.value = "导入失败: ${summary.errors.firstOrNull() ?: "未找到脚本"}"
+                    _message.value = "导入失败: ${summary.errors.firstOrNull() ?: "未找到脚本"}$rollbackNote"
                 }
             } finally {
                 _isSyncingSubscriptions.value = false
@@ -262,10 +263,11 @@ class ScriptsViewModel @Inject constructor(
                     }
                 }
                 val summary = subscriptionManager.syncSubscription(id)
+                val rollbackNote = if (summary.rolledBackIds.isNotEmpty()) "（已回滚 ${summary.rolledBackIds.size} 个失败更新）" else ""
                 _message.value = if (summary.count > 0) {
-                    "订阅更新完成，共 ${summary.count} 个脚本"
+                    "订阅更新完成，共 ${summary.count} 个脚本$rollbackNote"
                 } else {
-                    "订阅更新失败: ${summary.errors.firstOrNull() ?: "未知错误"}"
+                    "订阅更新失败: ${summary.errors.firstOrNull() ?: "未知错误"}$rollbackNote"
                 }
             } finally {
                 _isSyncingSubscriptions.value = false
@@ -306,6 +308,7 @@ class ScriptsViewModel @Inject constructor(
                     id = current.subscriptionId,
                     count = summary.count,
                     error = summary.errors.firstOrNull(),
+                    rollbackCount = summary.rolledBackIds.size,
                 )
                 if (summary.count > 0) {
                     _addedScriptId.value = summary.importedIds.first()
