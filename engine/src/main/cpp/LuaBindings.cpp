@@ -1,5 +1,6 @@
 #include "LuaBindings.h"
 #include "HumanTouch.h"
+#include "ColorUtils.h"
 #include "JsonString.h"
 #include "ScriptRuntime.h"
 #include "UiModule.h"
@@ -701,6 +702,14 @@ ColorPoint readColorPoint(lua_State *L, int index, bool isOffset) {
 std::vector<ColorPoint> readColorPointList(lua_State *L, int index, bool isOffset, bool allowEmpty,
                                            const char *function) {
     int absIdx = lua_absindex(L, index);
+    if (lua_type(L, absIdx) == LUA_TSTRING) {
+        std::vector<ColorPoint> points;
+        std::string err;
+        if (!moonclicker::color_utils::parseColorPointListString(lua_tostring(L, absIdx), allowEmpty, points, err)) {
+            luaL_error(L, "%s: %s", function, err.c_str());
+        }
+        return points;
+    }
     luaL_checktype(L, absIdx, LUA_TTABLE);
     auto count = static_cast<int>(lua_rawlen(L, absIdx));
     std::vector<ColorPoint> points;
@@ -2070,6 +2079,140 @@ const luaL_Reg kUci[] = {
 
 
 
+
+// --- color -----------------------------------------------------------------
+
+uint8_t readByteArg(lua_State *L, int idx, const char *name) {
+    int v = static_cast<int>(luaL_checkinteger(L, idx));
+    if (v < 0 || v > 255) {
+        luaL_error(L, "color channel %s must be between 0 and 255", name);
+    }
+    return static_cast<uint8_t>(v);
+}
+
+int lua_color_rgb(lua_State *L) {
+    ColorSpec spec = readColorSpec(L, 1);
+    lua_pushinteger(L, spec.r);
+    lua_pushinteger(L, spec.g);
+    lua_pushinteger(L, spec.b);
+    return 3;
+}
+
+int lua_color_hex(lua_State *L) {
+    uint8_t r = 0, g = 0, b = 0;
+    if (lua_gettop(L) >= 3 && lua_isnumber(L, 1) && lua_isnumber(L, 2) && lua_isnumber(L, 3)) {
+        r = readByteArg(L, 1, "r");
+        g = readByteArg(L, 2, "g");
+        b = readByteArg(L, 3, "b");
+    } else {
+        ColorSpec spec = readColorSpec(L, 1);
+        r = spec.r;
+        g = spec.g;
+        b = spec.b;
+    }
+    std::string hex = moonclicker::color_utils::formatHex(r, g, b);
+    lua_pushlstring(L, hex.data(), hex.size());
+    return 1;
+}
+
+int lua_color_hsv(lua_State *L) {
+    uint8_t r = 0, g = 0, b = 0;
+    if (lua_gettop(L) >= 3 && lua_isnumber(L, 1) && lua_isnumber(L, 2) && lua_isnumber(L, 3)) {
+        r = readByteArg(L, 1, "r");
+        g = readByteArg(L, 2, "g");
+        b = readByteArg(L, 3, "b");
+    } else {
+        ColorSpec spec = readColorSpec(L, 1);
+        r = spec.r;
+        g = spec.g;
+        b = spec.b;
+    }
+    double h = 0.0, s = 0.0, v = 0.0;
+    moonclicker::color_utils::rgbToHsv(r, g, b, h, s, v);
+    lua_pushnumber(L, h);
+    lua_pushnumber(L, s);
+    lua_pushnumber(L, v);
+    return 3;
+}
+
+int lua_color_diff(lua_State *L) {
+    ColorSpec a = readColorSpec(L, 1);
+    ColorSpec b = readColorSpec(L, 2);
+    int maxDiff = moonclicker::color_utils::maxChannelDiff(a.r, a.g, a.b, b.r, b.g, b.b);
+    double euc = moonclicker::color_utils::euclideanDiff(a.r, a.g, a.b, b.r, b.g, b.b);
+    double sim = moonclicker::color_utils::similarityFromRgb(a.r, a.g, a.b, b.r, b.g, b.b);
+    lua_pushinteger(L, maxDiff);
+    lua_pushnumber(L, euc);
+    lua_pushnumber(L, sim);
+    return 3;
+}
+
+int lua_color_similar(lua_State *L) {
+    ColorSpec a = readColorSpec(L, 1);
+    ColorSpec b = readColorSpec(L, 2);
+    ColorSearchOptions opts = readColorOptions(L, 3);
+    bool matched = b.hasBias
+            ? moonclicker::color_utils::isSimilarColor(a.r, a.g, a.b, b, opts.tolerance)
+            : moonclicker::color_utils::isSimilarColor(b.r, b.g, b.b, a, opts.tolerance);
+    lua_pushboolean(L, matched);
+    return 1;
+}
+
+int lua_color_parse_points(lua_State *L) {
+    const char *raw = luaL_checkstring(L, 1);
+    std::vector<ColorPoint> points;
+    std::string err;
+    if (!moonclicker::color_utils::parseColorPointListString(raw, true, points, err)) {
+        luaL_error(L, "color.parse_points: %s", err.c_str());
+    }
+    lua_createtable(L, static_cast<int>(points.size()), 0);
+    for (size_t i = 0; i < points.size(); i++) {
+        const auto &pt = points[i];
+        std::string hex = moonclicker::color_utils::formatHex(pt.color.r, pt.color.g, pt.color.b);
+        lua_newtable(L);
+        lua_pushinteger(L, pt.x);
+        lua_setfield(L, -2, "x");
+        lua_pushinteger(L, pt.y);
+        lua_setfield(L, -2, "y");
+        lua_pushinteger(L, pt.x);
+        lua_setfield(L, -2, "dx");
+        lua_pushinteger(L, pt.y);
+        lua_setfield(L, -2, "dy");
+        lua_pushinteger(L, pt.color.r);
+        lua_setfield(L, -2, "r");
+        lua_pushinteger(L, pt.color.g);
+        lua_setfield(L, -2, "g");
+        lua_pushinteger(L, pt.color.b);
+        lua_setfield(L, -2, "b");
+        lua_pushinteger(L, static_cast<lua_Integer>(moonclicker::color_utils::packRgb(pt.color.r, pt.color.g, pt.color.b)));
+        lua_setfield(L, -2, "color");
+        lua_pushlstring(L, hex.data(), hex.size());
+        lua_setfield(L, -2, "hex");
+        if (pt.tolerance >= 0) {
+            lua_pushinteger(L, pt.tolerance);
+            lua_setfield(L, -2, "tolerance");
+        }
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
+const luaL_Reg kColor[] = {
+        {"get",          lua_vision_get_color},
+        {"rgb",          lua_color_rgb},
+        {"hex",          lua_color_hex},
+        {"hsv",          lua_color_hsv},
+        {"diff",         lua_color_diff},
+        {"similar",      lua_color_similar},
+        {"parse_points", lua_color_parse_points},
+        {"match",        lua_vision_match_colors},
+        {"find",         lua_vision_find_multi_color},
+        {"find_all",     lua_vision_find_all_multi_color},
+        {"wait",         lua_vision_wait_multi_color},
+        {"wait_match",   lua_vision_wait_colors},
+        {nullptr,        nullptr},
+};
+
 }  // namespace
 
 namespace moonclicker {
@@ -2105,6 +2248,7 @@ void registerApi(lua_State *L, ScriptRuntime *runtime) {
     lua_setglobal(L, "screen");
 
     registerModule(L, runtime, "vision", kVision);
+    registerModule(L, runtime, "color", kColor);
     registerModule(L, runtime, "input", kInput);
     registerModule(L, runtime, "app", kApp);
     registerModule(L, runtime, "device", kDevice);

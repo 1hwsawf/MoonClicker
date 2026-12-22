@@ -314,3 +314,20 @@
   - `version.properties`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:app:assembleDebug` 默认 `arm64-v8a` 验证 0 错误通过。
 - **下一轮接力计划**：按 `AI_ROADMAP.md` 中 P0 优先级依次推进 `M1-2 截屏帧缓冲复用池`、`M2-2 Lua 引擎死循环毫秒级强杀增强`、`M3-6 color.* 多点找色快捷封装` 等高价值垂直切片。
+
+### [2026-12-22 15:10] M3-6 多点找色快捷封装与色差工具 (`color.*`) · v1.1.27 (VERSION_CODE=29)
+- **所属里程碑**：M3 实战级 Lua 自动化生态
+- **核心新增/重构内容**：
+  - 新增 C++ 颜色解析与色差引擎 `ColorUtils.h/.cpp`：支持 `#RRGGBB`、`0xRRGGBB`、`RRGGBB`、偏色语法 `0xRRGGBB-0xDRDGDB` 及大漠/按键精灵风格多点偏移字串（`dx|dy|0xRRGGBB,dx2|dy2|#RRGGBB-#101010|tol`），内置最大通道差、欧式距离、相似度与 RGB→HSV 转换。
+  - 在 `LuaBindings.cpp` 升级 `readColorPointList` 无缝兼容字符串语法（100% 保持既有 `vision.*` 表语法兼容），并新增全局 `color.*` 模块（`get`、`rgb`、`hex`、`hsv`、`diff`、`similar`、`parse_points`、`match`、`find`、`find_all`、`wait`、`wait_match`）。
+  - 新增 Kotlin 侧 `ColorSyntaxHelper` 与 `ColorSyntaxHelperTest`，提供同构解析器与多点找色 Lua 代码片段生成能力（为后续悬浮窗取色器 `M4-4` 复用）。
+- **修改文件清单**：
+  - `engine/src/main/cpp/ColorUtils.h`（新增）
+  - `engine/src/main/cpp/ColorUtils.cpp`（新增）
+  - `engine/src/main/cpp/CMakeLists.txt`
+  - `engine/src/main/cpp/LuaBindings.cpp`
+  - `app/src/main/java/com/xaxaxax/moonclicker/vision/ColorSyntaxHelper.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/vision/ColorSyntaxHelperTest.kt`（新增）
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:app:testDebugUnitTest`（含 `ColorSyntaxHelperTest`）与 `:app:assembleDebug`（含 C++ `arm64-v8a` 编译）均 0 错误通过。
+- **下一轮接力计划**：推进 `M1-2 截屏帧缓冲复用池` 或 `M2-2 Lua 引擎死循环毫秒级强杀增强`。
