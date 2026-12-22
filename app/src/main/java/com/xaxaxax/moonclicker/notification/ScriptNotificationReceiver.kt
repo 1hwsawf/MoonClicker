@@ -7,7 +7,7 @@ import com.xaxaxax.moonclicker.script.ScriptSession
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
-/** 常駐通知上的「停止」。 */
+/** 常駐通知上的交互控制：暫停、繼續、停止單支腳本與全部急停。 */
 @AndroidEntryPoint
 class ScriptNotificationReceiver : BroadcastReceiver() {
 
@@ -15,12 +15,20 @@ class ScriptNotificationReceiver : BroadcastReceiver() {
     lateinit var session: ScriptSession
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_STOP) return
-        intent.getStringExtra(EXTRA_SCRIPT_ID)?.let(session::stop)
+        val scriptId = intent.getStringExtra(EXTRA_SCRIPT_ID)
+        when (intent.action) {
+            ACTION_STOP -> scriptId?.let(session::stop)
+            ACTION_PAUSE -> session.pause(scriptId)
+            ACTION_RESUME -> session.resume(scriptId)
+            ACTION_STOP_ALL -> session.stopAll()
+        }
     }
 
     companion object {
         const val ACTION_STOP = "com.xaxaxax.moonclicker.action.STOP_SCRIPT"
+        const val ACTION_PAUSE = "com.xaxaxax.moonclicker.action.PAUSE_SCRIPT"
+        const val ACTION_RESUME = "com.xaxaxax.moonclicker.action.RESUME_SCRIPT"
+        const val ACTION_STOP_ALL = "com.xaxaxax.moonclicker.action.STOP_ALL_SCRIPTS"
         const val EXTRA_SCRIPT_ID = "scriptId"
     }
 }

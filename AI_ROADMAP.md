@@ -81,5 +81,5 @@
 
 ## M8 极致稳定性、保活与安全
 - [x] **M8-1 全局未捕获异常崩溃日志持久化**：将 Native/JVM 崩溃堆栈自动落盘至 `files/crash_logs/` 并在关于页支持查看与导出。
-- [ ] **M8-2 [P0] 前台保活通知与异常自恢复强化**：完善 `ScriptStatusNotifier` 通知栏暂停/继续/急停交互，新增低电量或过热自动保护暂停。
+- [x] **M8-2 [P0] 前台保活通知与异常自恢复强化**：完善 `ScriptStatusNotifier` 通知栏暂停/继续/急停交互，新增低电量或过热自动保护暂停。
 - [ ] **M8-3 [P2] Keystore 敏感凭据加密与备份隔离**：使用 Android Keystore 加密 `WorkbenchAuthStore` 与敏感 `data.*` 变量，完善 `data_extraction_rules.xml`。

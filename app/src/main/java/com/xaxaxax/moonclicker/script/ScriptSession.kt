@@ -159,9 +159,12 @@ class ScriptSession @Inject constructor(
     init {
         scope.launch {
             var shown = emptySet<String>()
-            states.collect { map ->
+            combine(states, isAnyPaused) { map, _ -> map }.collect { map ->
                 val running = map.filterValues { it.isRunning && it.script != null }
-                running.forEach { (id, state) -> notifier.showRunning(id, state.script!!.name, state.displayId) }
+                running.forEach { (id, state) ->
+                    val paused = runs.value[id]?.engine?.isPaused?.value == true
+                    notifier.showRunning(id, state.script!!.name, state.displayId, isPaused = paused)
+                }
                 (shown - running.keys).forEach(notifier::cancelRunning)
                 shown = running.keys
             }

@@ -11,7 +11,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Build
+import com.xaxaxax.moonclicker.notification.BatteryThermalGuard
+import com.xaxaxax.moonclicker.notification.BatteryThermalSample
+import com.xaxaxax.moonclicker.notification.GuardConfig
+import com.xaxaxax.moonclicker.notification.GuardDecision
+import com.xaxaxax.moonclicker.notification.ScriptStatusNotifier
 import com.xaxaxax.moonclicker.backend.MoonClickerAccessibilityService
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.overlay.VolumeKeyEmergencyStopper
@@ -53,7 +59,11 @@ class MoonClickerApplication : Application() {
     @Inject
     lateinit var appSettings: AppSettings
 
+    @Inject
+    lateinit var scriptStatusNotifier: ScriptStatusNotifier
+
     private val volumeKeyStopper = VolumeKeyEmergencyStopper()
+    private val batteryThermalGuard = BatteryThermalGuard()
 
     private fun handleVolumeDownShortcut(): Boolean {
         val result = volumeKeyStopper.onVolumeDownTriggered(
@@ -111,6 +121,52 @@ class MoonClickerApplication : Application() {
             @Suppress("UnspecifiedRegisterReceiverFlag")
             registerReceiver(volumeReceiver, volumeFilter)
         }
+        // 低电量/过热保护监听：根据系统电池广播自动暂停并在恢复安全范围后自动继续
+        val batteryReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                val pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
+                val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == BatteryManager.BATTERY_STATUS_FULL
+                val tempTenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)
+                val config = GuardConfig(
+                    enabled = appSettings.deviceProtectionEnabled.value,
+                    lowBatteryPercent = appSettings.lowBatteryPausePercent.value,
+                    overheatTempC = appSettings.overheatPauseTempC.value,
+                )
+                when (
+                    val decision = batteryThermalGuard.evaluate(
+                        config = config,
+                        sample = BatteryThermalSample(pct, charging, tempTenths),
+                        isAnyScriptRunning = scriptSession.isAnyRunning.value,
+                        isAnyScriptPaused = scriptSession.isAnyPaused.value,
+                    )
+                ) {
+                    GuardDecision.None -> Unit
+                    is GuardDecision.AutoPause -> {
+                        Timber.w("Device protection auto-pause: %s", decision.summary)
+                        scriptSession.pause()
+                        scriptStatusNotifier.showProtectionAlert("设备保护已自动暂停脚本", decision.summary)
+                    }
+                    is GuardDecision.AutoResume -> {
+                        Timber.i("Device protection auto-resume: %s", decision.summary)
+                        scriptSession.resume()
+                        scriptStatusNotifier.showProtectionAlert("设备状态恢复，脚本已继续", decision.summary)
+                    }
+                }
+            }
+        }
+        val batteryFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(batteryReceiver, batteryFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(batteryReceiver, batteryFilter)
+        }
+
         ProcessLifecycleOwner.get().lifecycle.addObserver(foregroundLease)
         // 使用者去 Play 商店或瀏覽器裝完 Shizuku 回來時，Shizuku 不會送任何事件，只能在回到前景時重查。
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {

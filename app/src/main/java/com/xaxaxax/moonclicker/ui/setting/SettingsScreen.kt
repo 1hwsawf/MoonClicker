@@ -437,6 +437,9 @@ fun SettingsCategoryScreen(
         onRequestOverlayPermission = { activityResultLauncher.launch(viewModel.getOverlayPermissionIntent()) },
         onFloatingControlEnabledChange = viewModel::setFloatingControlEnabled,
         onVolumeDownShortcutActionChange = viewModel::setVolumeDownShortcutAction,
+        onDeviceProtectionChange = viewModel::setDeviceProtectionEnabled,
+        onLowBatteryPausePercentChange = viewModel::setLowBatteryPausePercent,
+        onOverheatPauseTempCChange = viewModel::setOverheatPauseTempC,
         onAutoScreenshotEnabledChange = viewModel::setAutoScreenshotEnabled,
         onAutoScreenshotIntervalSecChange = viewModel::setAutoScreenshotIntervalSec,
         onAutoScreenshotThresholdChange = viewModel::setAutoScreenshotStaticThresholdPercent,
@@ -467,6 +470,9 @@ private fun SettingsCategoryContent(
     onRequestOverlayPermission: () -> Unit = {},
     onFloatingControlEnabledChange: (Boolean) -> Unit = {},
     onVolumeDownShortcutActionChange: (VolumeKeyShortcutAction) -> Unit = {},
+    onDeviceProtectionChange: (Boolean) -> Unit = {},
+    onLowBatteryPausePercentChange: (Int) -> Unit = {},
+    onOverheatPauseTempCChange: (Int) -> Unit = {},
     onAutoScreenshotEnabledChange: (Boolean) -> Unit = {},
     onAutoScreenshotIntervalSecChange: (Int) -> Unit = {},
     onAutoScreenshotThresholdChange: (Int) -> Unit = {},
@@ -671,6 +677,58 @@ private fun SettingsCategoryContent(
                                             onClick = { onVolumeDownShortcutActionChange(option) },
                                             label = { Text(option.displayLabel) },
                                         )
+                                    }
+                                }
+                            }
+                            ToggleSettingItem(
+                                name = "低电量与过热自动保护",
+                                description = "电量 ≤ ${uiState.lowBatteryPausePercent}%（未充电）或电池温度 ≥ ${uiState.overheatPauseTempC}°C 时自动暂停脚本，恢复安全范围后自动继续",
+                                checked = uiState.deviceProtectionEnabled,
+                                onCheckedChange = onDeviceProtectionChange,
+                            )
+                            if (uiState.deviceProtectionEnabled) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = "低电量保护阈值",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 6.dp, bottom = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        listOf(10, 15, 20, 30).forEach { pct ->
+                                            FilterChip(
+                                                selected = uiState.lowBatteryPausePercent == pct,
+                                                onClick = { onLowBatteryPausePercentChange(pct) },
+                                                label = { Text("${pct}%") },
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "过热保护阈值",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        listOf(42, 45, 48, 50).forEach { temp ->
+                                            FilterChip(
+                                                selected = uiState.overheatPauseTempC == temp,
+                                                onClick = { onOverheatPauseTempCChange(temp) },
+                                                label = { Text("${temp}°C") },
+                                            )
+                                        }
                                     }
                                 }
                             }

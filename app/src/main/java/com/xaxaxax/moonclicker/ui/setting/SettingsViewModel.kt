@@ -74,6 +74,9 @@ data class SettingsUiState(
     val workMode: WorkMode = WorkMode.SHIZUKU,
     val floatingControlEnabled: Boolean = true,
     val volumeDownShortcutAction: VolumeKeyShortcutAction = VolumeKeyShortcutAction.STOP,
+    val deviceProtectionEnabled: Boolean = true,
+    val lowBatteryPausePercent: Int = 15,
+    val overheatPauseTempC: Int = 45,
     val autoScreenshotEnabled: Boolean = false,
     val autoScreenshotIntervalSec: Int = 5,
     val autoScreenshotStaticThresholdPercent: Int = 3,
@@ -161,14 +164,32 @@ class SettingsViewModel @Inject constructor(
         GeneralSettingsStateHolder(autoOpenFullscreen, defaultStartPage, appLanguage, developerOptionsUnlocked, showExternalDisplays)
     }
 
+    private val protectionState = combine(
+        appSettings.deviceProtectionEnabled,
+        appSettings.lowBatteryPausePercent,
+        appSettings.overheatPauseTempC,
+    ) { enabled, batteryPct, tempC -> Triple(enabled, batteryPct, tempC) }
+
     private val extraModeState = combine(
         appSettings.workMode,
         appSettings.floatingControlEnabled,
         appSettings.screenOffHardwareBacklight,
         hasOverlayPermission,
-        combine(screenOffAfkManager.isActive, appSettings.volumeDownShortcutAction) { afk, vol -> afk to vol },
-    ) { mode, floating, backlight, overlayPerm, (afk, vol) ->
-        ExtraModeStateHolder(mode, floating, backlight, overlayPerm, afk, vol)
+        combine(screenOffAfkManager.isActive, appSettings.volumeDownShortcutAction, protectionState) { afk, vol, prot ->
+            Triple(afk, vol, prot)
+        },
+    ) { mode, floating, backlight, overlayPerm, (afk, vol, prot) ->
+        ExtraModeStateHolder(
+            workMode = mode,
+            floatingControlEnabled = floating,
+            screenOffHardwareBacklight = backlight,
+            hasOverlayPermission = overlayPerm,
+            isAfkActive = afk,
+            volumeDownShortcutAction = vol,
+            deviceProtectionEnabled = prot.first,
+            lowBatteryPausePercent = prot.second,
+            overheatPauseTempC = prot.third,
+        )
     }
 
     private val emulatorState = combine(
@@ -224,6 +245,9 @@ class SettingsViewModel @Inject constructor(
             workMode = local.extra.workMode,
             floatingControlEnabled = local.extra.floatingControlEnabled,
             volumeDownShortcutAction = local.extra.volumeDownShortcutAction,
+            deviceProtectionEnabled = local.extra.deviceProtectionEnabled,
+            lowBatteryPausePercent = local.extra.lowBatteryPausePercent,
+            overheatPauseTempC = local.extra.overheatPauseTempC,
             autoScreenshotEnabled = local.autoScreenshotEnabled,
             autoScreenshotIntervalSec = local.autoScreenshotIntervalSec,
             autoScreenshotStaticThresholdPercent = local.autoScreenshotStaticThresholdPercent,
@@ -397,6 +421,18 @@ class SettingsViewModel @Inject constructor(
         appSettings.setVolumeDownShortcutAction(action)
     }
 
+    fun setDeviceProtectionEnabled(enabled: Boolean) {
+        appSettings.setDeviceProtectionEnabled(enabled)
+    }
+
+    fun setLowBatteryPausePercent(percent: Int) {
+        appSettings.setLowBatteryPausePercent(percent)
+    }
+
+    fun setOverheatPauseTempC(tempC: Int) {
+        appSettings.setOverheatPauseTempC(tempC)
+    }
+
     fun setAutoScreenshotEnabled(enabled: Boolean) = appSettings.setAutoScreenshotEnabled(enabled)
 
     fun setAutoScreenshotIntervalSec(seconds: Int) = appSettings.setAutoScreenshotIntervalSec(seconds)
@@ -463,6 +499,9 @@ private data class ExtraModeStateHolder(
     val hasOverlayPermission: Boolean,
     val isAfkActive: Boolean,
     val volumeDownShortcutAction: VolumeKeyShortcutAction,
+    val deviceProtectionEnabled: Boolean,
+    val lowBatteryPausePercent: Int,
+    val overheatPauseTempC: Int,
 )
 
 private data class AutoShotAndEmulatorHolder(

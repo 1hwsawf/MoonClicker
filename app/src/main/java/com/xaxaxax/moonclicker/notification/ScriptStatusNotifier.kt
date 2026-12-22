@@ -42,33 +42,60 @@ class ScriptStatusNotifier @Inject constructor(
     }
 
     @Synchronized
-    fun showRunning(scriptId: String, scriptName: String, displayId: Int?) {
+    fun showRunning(
+        scriptId: String,
+        scriptName: String,
+        displayId: Int?,
+        isPaused: Boolean = false,
+        statusNote: String? = null,
+    ) {
         val id = statusIds.getOrPut(scriptId) { STATUS_NOTIFICATION_ID_BASE + statusIds.size }
         val target = when (displayId) {
             null -> ""
             0 -> context.getString(R.string.script_target_physical)
             else -> context.getString(R.string.script_target_virtual, displayId)
         }
+        val contentText = buildList {
+            if (isPaused) add("已暂停")
+            if (!statusNote.isNullOrBlank()) add(statusNote)
+            if (target.isNotBlank()) add(target)
+        }.joinToString(" · ")
 
-        val notification = NotificationCompat.Builder(context, STATUS_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(context.getString(R.string.script_status_title, scriptName))
-            .setContentText(target)
+        val builder = NotificationCompat.Builder(context, STATUS_CHANNEL_ID)
+            .setSmallIcon(if (isPaused) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+            .setContentTitle(
+                if (isPaused) "$scriptName（已暂停）"
+                else context.getString(R.string.script_status_title, scriptName)
+            )
+            .setContentText(contentText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openScriptsIntent())
             .setGroup(STATUS_GROUP)
-            .addAction(
-                android.R.drawable.ic_media_pause,
-                context.getString(R.string.script_status_action_stop),
-                stopIntent(scriptId, requestCode = id),
+
+        if (isPaused) {
+            builder.addAction(
+                android.R.drawable.ic_media_play,
+                "继续",
+                scriptActionIntent(ScriptNotificationReceiver.ACTION_RESUME, scriptId, requestCode = id * 10 + 2),
             )
-            .build()
+        } else {
+            builder.addAction(
+                android.R.drawable.ic_media_pause,
+                "暂停",
+                scriptActionIntent(ScriptNotificationReceiver.ACTION_PAUSE, scriptId, requestCode = id * 10 + 1),
+            )
+        }
+        builder.addAction(
+            android.R.drawable.ic_delete,
+            context.getString(R.string.script_status_action_stop),
+            scriptActionIntent(ScriptNotificationReceiver.ACTION_STOP, scriptId, requestCode = id * 10),
+        )
 
         shownStatus += scriptId
         notify(SUMMARY_NOTIFICATION_ID, summary())
-        notify(id, notification)
+        notify(id, builder.build())
     }
 
     @Synchronized
@@ -88,7 +115,25 @@ class ScriptStatusNotifier @Inject constructor(
             .setContentIntent(openScriptsIntent())
             .setGroup(STATUS_GROUP)
             .setGroupSummary(true)
+            .addAction(
+                android.R.drawable.ic_delete,
+                "全部急停",
+                stopAllIntent(),
+            )
             .build()
+
+    /** 低电量或过热保护触发自动暂停/恢复时发送高可见提示通知。 */
+    fun showProtectionAlert(title: String, text: String) {
+        val notification = NotificationCompat.Builder(context, MESSAGE_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .setContentIntent(openScriptsIntent())
+            .build()
+        notify(PROTECTION_ALERT_NOTIFICATION_ID, notification)
+    }
 
     /** 腳本透過 Lua 的 `device.notify` 發的訊息——與執行狀態分開，不會蓋掉常駐通知。 */
     fun showScriptMessage(title: String, text: String) {
@@ -123,12 +168,21 @@ class ScriptStatusNotifier @Inject constructor(
         )
     }
 
-    private fun stopIntent(scriptId: String, requestCode: Int): PendingIntent {
+    private fun scriptActionIntent(action: String, scriptId: String, requestCode: Int): PendingIntent {
         val intent = Intent(context, ScriptNotificationReceiver::class.java)
-            .setAction(ScriptNotificationReceiver.ACTION_STOP)
+            .setAction(action)
             .putExtra(ScriptNotificationReceiver.EXTRA_SCRIPT_ID, scriptId)
         return PendingIntent.getBroadcast(
             context, requestCode, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun stopAllIntent(): PendingIntent {
+        val intent = Intent(context, ScriptNotificationReceiver::class.java)
+            .setAction(ScriptNotificationReceiver.ACTION_STOP_ALL)
+        return PendingIntent.getBroadcast(
+            context, SUMMARY_NOTIFICATION_ID, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
@@ -162,6 +216,7 @@ class ScriptStatusNotifier @Inject constructor(
         const val STATUS_GROUP = "script_status"
         const val SUMMARY_NOTIFICATION_ID = 1000
         const val STATUS_NOTIFICATION_ID_BASE = 1001
+        const val PROTECTION_ALERT_NOTIFICATION_ID = 1999
         const val MESSAGE_NOTIFICATION_ID_BASE = 2000
     }
 }

@@ -415,3 +415,23 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:engine:buildCMakeDebug[arm64-v8a]`、`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
 - **下一轮接力计划**：推进 `M8-2 前台保活通知与异常自恢复强化`。
+
+### [2026-12-22 20:35] M8-2 前台保活通知交互强化与低电量/过热自动保护 · v1.1.33 (VERSION_CODE=35)
+- **所属里程碑**：M8 极致稳定性、保活与安全
+- **核心新增/重构内容**：
+  - 升级 `ScriptStatusNotifier` 与 `ScriptNotificationReceiver`：常驻通知支持动态切换「暂停 / 继续」与「停止」按钮，汇总通知新增「全部急停」快捷操作，并在 `ScriptSession` 中实时同步暂停状态到通知栏；新增 `showProtectionAlert` 保护提醒通道。
+  - 新增 `BatteryThermalGuard` 状态机与 `ACTION_BATTERY_CHANGED` 全局监听（接入 `MoonClickerApplication`）：未充电低电量或电池过热时自动暂停脚本并推送提醒，恢复至回差安全区间（+5% 电量或接通充电、温度回落 3°C）后自动继续运行，且不干扰用户手动暂停。
+  - 在 `AppSettings`、`SettingsViewModel` 与 `SettingsScreen` 新增「低电量与过热自动保护」开关及阈值快捷档位（10%/15%/20%/30%、42°C/45°C/48°C/50°C）；新增 `BatteryThermalGuardTest` 6 项单元测试。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/notification/BatteryThermalGuard.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/notification/BatteryThermalGuardTest.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/notification/ScriptStatusNotifier.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/notification/ScriptNotificationReceiver.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptSession.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/core/AppSettings.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/MoonClickerApplication.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/setting/SettingsViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/setting/SettingsScreen.kt`
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
+- **下一轮接力计划**：推进 `M2-1 无障碍服务断连监听与友好恢复提示`。

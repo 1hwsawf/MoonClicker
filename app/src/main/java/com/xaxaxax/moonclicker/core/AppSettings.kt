@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import com.xaxaxax.moonclicker.TopLevelDestination
 import com.xaxaxax.moonclicker.backend.WorkMode
+import com.xaxaxax.moonclicker.notification.GuardConfig
 import com.xaxaxax.moonclicker.overlay.VolumeKeyShortcutAction
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -265,6 +266,42 @@ class AppSettings @Inject constructor(
         _volumeDownShortcutAction.value = action
     }
 
+    private val _deviceProtectionEnabled =
+        MutableStateFlow(prefs.getBoolean(KEY_DEVICE_PROTECTION_ENABLED, true))
+    /** 低电量或过热自动保护暂停开关（恢复安全范围后自动继续）。 */
+    val deviceProtectionEnabled: StateFlow<Boolean> = _deviceProtectionEnabled.asStateFlow()
+
+    fun setDeviceProtectionEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_DEVICE_PROTECTION_ENABLED, enabled) }
+        _deviceProtectionEnabled.value = enabled
+    }
+
+    private val _lowBatteryPausePercent = MutableStateFlow(
+        prefs.getInt(KEY_LOW_BATTERY_PAUSE_PERCENT, GuardConfig.DEFAULT_LOW_BATTERY_PERCENT)
+            .coerceIn(GuardConfig.MIN_BATTERY_PERCENT, GuardConfig.MAX_BATTERY_PERCENT)
+    )
+    /** 未充电时触发低电量自动暂停的电量阈值（%）。 */
+    val lowBatteryPausePercent: StateFlow<Int> = _lowBatteryPausePercent.asStateFlow()
+
+    fun setLowBatteryPausePercent(percent: Int) {
+        val clamped = percent.coerceIn(GuardConfig.MIN_BATTERY_PERCENT, GuardConfig.MAX_BATTERY_PERCENT)
+        prefs.edit { putInt(KEY_LOW_BATTERY_PAUSE_PERCENT, clamped) }
+        _lowBatteryPausePercent.value = clamped
+    }
+
+    private val _overheatPauseTempC = MutableStateFlow(
+        prefs.getInt(KEY_OVERHEAT_PAUSE_TEMP_C, GuardConfig.DEFAULT_OVERHEAT_TEMP_C)
+            .coerceIn(GuardConfig.MIN_OVERHEAT_TEMP_C, GuardConfig.MAX_OVERHEAT_TEMP_C)
+    )
+    /** 触发过热自动暂停的电池温度阈值（°C）。 */
+    val overheatPauseTempC: StateFlow<Int> = _overheatPauseTempC.asStateFlow()
+
+    fun setOverheatPauseTempC(tempC: Int) {
+        val clamped = tempC.coerceIn(GuardConfig.MIN_OVERHEAT_TEMP_C, GuardConfig.MAX_OVERHEAT_TEMP_C)
+        prefs.edit { putInt(KEY_OVERHEAT_PAUSE_TEMP_C, clamped) }
+        _overheatPauseTempC.value = clamped
+    }
+
     companion object {
         private const val PREFS_NAME = "moonclicker_settings"
         private const val KEY_AUTO_FULLSCREEN = "auto_open_fullscreen"
@@ -282,6 +319,9 @@ class AppSettings @Inject constructor(
         private const val KEY_WORK_MODE = "work_mode"
         private const val KEY_FLOATING_CONTROL_ENABLED = "floating_control_enabled"
         private const val KEY_VOLUME_DOWN_SHORTCUT_ACTION = "volume_down_shortcut_action"
+        private const val KEY_DEVICE_PROTECTION_ENABLED = "device_protection_enabled"
+        private const val KEY_LOW_BATTERY_PAUSE_PERCENT = "low_battery_pause_percent"
+        private const val KEY_OVERHEAT_PAUSE_TEMP_C = "overheat_pause_temp_c"
         private const val KEY_SCREEN_OFF_HARDWARE_BACKLIGHT = "screen_off_hardware_backlight"
         private const val KEY_EMULATOR_ADAPT_MODE = "emulator_adapt_mode"
         private const val KEY_AUTO_SCREENSHOT_ENABLED = "auto_screenshot_enabled"
