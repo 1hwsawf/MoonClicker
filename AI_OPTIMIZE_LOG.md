@@ -538,3 +538,22 @@
   - `AUDIT_BACKLOG.md`、`AI_ROADMAP.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
 - **验证结果**：静态占位检查通过；`:app:testDebugUnitTest`（285/285）全量通过；`:app:assembleDebug`（复用已编译原生库）打包通过。
 - **下一轮接力计划**：清零最后一个 `[P0]` 存量缺口 **AUD-D1 定时任务并发冲突策略补全**。
+
+## 2026-12-23 04:55 (+09:00) — v1.1.40 (VERSION_CODE=42)
+- **本轮目标**：清零最后一项 `[P0]` 存量缺口 **AUD-D1 定时任务并发冲突策略补全**（至此 `AUDIT_BACKLOG.md` 全部 `[P0]` 项 100% 清零）。
+- **核心改动**：
+  1. 新增 `ScheduleConflictCoordinator` 与 `ScheduleConflictPolicy`（`SKIP` / `RESTART` / `QUEUE`），统一处理 `AlreadyRunning` 与 `DisplayBusy` 两类并发冲突：支持跳过并落盘告警、停止冲突脚本后重启、排队并在后续心跳自动重试及超时自动取消，所有事件均落盘至 `PersistentLogStore`。
+  2. 在 `ScriptScheduler` 扩展 `conflictPolicy`、`queuedAtMs`、`queueTimeoutMinutes` 持久化字段（100% 向后兼容旧 JSON），以协程防重入方式异步分发定时启动与排队重试，并在开机恢复与策略切换时清理陈旧排队态。
+  3. 在 `ScriptDetailViewModel`、`ScriptDetailScreen` 与 `WorkbenchMcpRoutes`（`set_script_schedule` / `get_script_schedule`）三端对齐并发策略配置、排队状态展示与非法策略参数校验。
+  4. 新增 `ScheduleConflictCoordinatorTest`（5 组契约单测）并在 `WorkbenchMcpParityContractTest` 补充 `conflictPolicy` 端到端校验。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScheduleConflictCoordinator.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptScheduler.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scriptdetail/ScriptDetailViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scriptdetail/ScriptDetailScreen.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpRoutes.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScheduleConflictCoordinatorTest.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpParityContractTest.kt`
+  - `AUDIT_BACKLOG.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
+- **验证结果**：静态占位检查通过；`:app:testDebugUnitTest`（全量 290 项）与 `:app:assembleDebug` 全部通过。
+- **下一轮接力计划**：进入 P1 存量缺口清零阶段（80% P1 / 20% 新特性），优先推进 **AUD-A3 [P1] 虚拟屏生命周期清理与孤儿显示回收**。

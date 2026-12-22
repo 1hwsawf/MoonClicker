@@ -133,15 +133,26 @@ class WorkbenchMcpParityContractTest {
         assertTrue(logText.contains("WARN low battery"))
         assertTrue(!logText.contains("boot ok"))
 
-        // 2. 设置定时启停 + 最长运行时长
+        // 2. 设置定时启停 + 最长运行时长 + 并发冲突策略 (QUEUE)
         val setResp = client.post("/mcp") {
             setBody(
-                """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"set_script_schedule","arguments":{"scriptId":"auto","enabled":true,"cronExpression":"0 8 * * *","stopEnabled":true,"stopCronExpression":"0 22 * * *","maxDurationMinutes":120}}}"""
+                """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"set_script_schedule","arguments":{"scriptId":"auto","enabled":true,"cronExpression":"0 8 * * *","stopEnabled":true,"stopCronExpression":"0 22 * * *","maxDurationMinutes":120,"conflictPolicy":"QUEUE","queueTimeoutMinutes":45}}}"""
             )
         }
         val setText = Json.parseToJsonElement(setResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
         assertTrue(setText.contains("stop=true(0 22 * * *)"))
         assertTrue(setText.contains("maxDurationMin=120"))
+        assertTrue(setText.contains("conflict=QUEUE"))
+        assertTrue(setText.contains("queueTimeoutMin=45"))
+
+        // 2b. 非法并发策略返回 isError=true
+        val badPolicyResp = client.post("/mcp") {
+            setBody(
+                """{"jsonrpc":"2.0","id":111,"method":"tools/call","params":{"name":"set_script_schedule","arguments":{"scriptId":"auto","enabled":true,"cronExpression":"0 8 * * *","conflictPolicy":"UNKNOWN_POLICY"}}}"""
+            )
+        }
+        val badPolicyRes = Json.parseToJsonElement(badPolicyResp.bodyAsText()).jsonObject["result"]!!.jsonObject
+        assertEquals("true", badPolicyRes["isError"]!!.jsonPrimitive.content)
 
         // 3. 查询与删除对称验证
         val getResp = client.post("/mcp") {

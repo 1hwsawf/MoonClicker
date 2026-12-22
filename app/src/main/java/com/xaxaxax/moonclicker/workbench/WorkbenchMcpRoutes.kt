@@ -8,6 +8,7 @@ import com.xaxaxax.moonclicker.script.ScriptStartOutcome
 import com.xaxaxax.moonclicker.script.CronExpression
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.ScheduleController
+import com.xaxaxax.moonclicker.script.ScheduleConflictPolicy
 import com.xaxaxax.moonclicker.script.ScheduleMode
 import com.xaxaxax.moonclicker.script.ScriptAssetRepository
 import com.xaxaxax.moonclicker.script.ScriptSchedule
@@ -458,6 +459,8 @@ private class McpTools(
                     string("stopCronExpression", "5-field stop Cron expression when stopEnabled is true.")
                     int("maxDurationMinutes", "Auto-stop after N minutes from scheduled start (0 = unlimited).")
                     bool("repeat", "Repeat schedule after triggering (default true).")
+                    string("conflictPolicy", "Concurrency conflict policy when busy or already running: SKIP (default), RESTART, or QUEUE.")
+                    int("queueTimeoutMinutes", "Max wait minutes when conflictPolicy is QUEUE (default 30, range 1..1440).")
                 },
             ) { args ->
                 val scriptId = args.requireString("scriptId")
@@ -473,6 +476,15 @@ private class McpTools(
                 val maxDuration = (args.int("maxDurationMinutes") ?: 0)
                     .coerceIn(0, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES)
                 val repeat = args.bool("repeat") ?: true
+                val conflictRaw = args.string("conflictPolicy")
+                val conflictPolicy = if (conflictRaw == null) {
+                    ScheduleConflictPolicy.SKIP
+                } else {
+                    ScheduleConflictPolicy.parseOrNull(conflictRaw)
+                        ?: throw ToolError("Invalid conflictPolicy: $conflictRaw (expected SKIP, RESTART, or QUEUE)")
+                }
+                val queueTimeout = (args.int("queueTimeoutMinutes") ?: ScriptSchedule.DEFAULT_QUEUE_TIMEOUT_MINUTES)
+                    .coerceIn(1, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES)
                 scheduleController.upsert(
                     ScriptSchedule(
                         scriptId = scriptId,
@@ -483,6 +495,8 @@ private class McpTools(
                         stopEnabled = stopEnabled,
                         stopCronExpression = stopCron,
                         maxDurationMinutes = maxDuration,
+                        conflictPolicy = conflictPolicy,
+                        queueTimeoutMinutes = queueTimeout,
                     )
                 )
                 val saved = scheduleController.getSchedule(scriptId)
@@ -703,7 +717,7 @@ private class McpTools(
     private fun JsonObject.duration(default: Long) = (int("durationMs")?.toLong() ?: default).coerceIn(1, MirrorGesture.MAX_DURATION_MS)
 
     private fun formatScheduleSummary(s: ScriptSchedule): String =
-        "${s.scriptId}: start=${s.enabled}(${s.effectiveCron()}) stop=${s.stopEnabled}(${s.stopCronExpression.ifBlank { "-" }}) maxDurationMin=${s.maxDurationMinutes} repeat=${s.repeat}"
+        "${s.scriptId}: start=${s.enabled}(${s.effectiveCron()}) stop=${s.stopEnabled}(${s.stopCronExpression.ifBlank { "-" }}) maxDurationMin=${s.maxDurationMinutes} repeat=${s.repeat} conflict=${s.conflictPolicy.name} queueTimeoutMin=${s.queueTimeoutMinutes} queued=${s.queuedAtMs > 0L}"
 
     private fun formatChannelHealth(snap: ChannelHealthSnapshot, recentLogs: List<String>): String = buildString {
     append("preferred=${snap.preferredMode.name} active=${snap.activeMode.name} degraded=${snap.isDegraded} ")

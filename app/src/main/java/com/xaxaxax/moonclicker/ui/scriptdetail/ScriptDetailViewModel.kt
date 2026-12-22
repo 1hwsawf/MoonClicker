@@ -13,6 +13,7 @@ import com.xaxaxax.moonclicker.core.DisplayConfig
 import com.xaxaxax.moonclicker.core.DisplayInfo
 import com.xaxaxax.moonclicker.core.readDisplayInfo
 import com.xaxaxax.moonclicker.script.CronExpression
+import com.xaxaxax.moonclicker.script.ScheduleConflictPolicy
 import com.xaxaxax.moonclicker.script.ScheduleMode
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.ScriptArchive
@@ -202,6 +203,8 @@ class ScriptDetailViewModel @Inject constructor(
         stopEnabled: Boolean = false,
         stopCronExpression: String = "",
         maxDurationMinutes: Int = 0,
+        conflictPolicy: ScheduleConflictPolicy = ScheduleConflictPolicy.SKIP,
+        queueTimeoutMinutes: Int = ScriptSchedule.DEFAULT_QUEUE_TIMEOUT_MINUTES,
     ) {
         val parsed = CronExpression.parse(cronExpression)
         if (parsed.isFailure) {
@@ -227,6 +230,8 @@ class ScriptDetailViewModel @Inject constructor(
                 stopEnabled = stopEnabled,
                 stopCronExpression = trimmedStop,
                 maxDurationMinutes = safeDuration,
+                conflictPolicy = conflictPolicy,
+                queueTimeoutMinutes = queueTimeoutMinutes.coerceIn(1, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES),
             )
         )
         _message.value = when {

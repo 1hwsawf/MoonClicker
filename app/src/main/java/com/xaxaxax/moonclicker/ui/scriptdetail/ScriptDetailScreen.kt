@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -69,6 +70,7 @@ import com.xaxaxax.moonclicker.script.ScheduleMode
 import android.content.Intent
 import androidx.compose.foundation.verticalScroll
 import com.xaxaxax.moonclicker.script.ScriptLogExporter
+import com.xaxaxax.moonclicker.script.ScheduleConflictPolicy
 import com.xaxaxax.moonclicker.script.ScriptSchedule
 import com.xaxaxax.moonclicker.script.ScriptVariable
 import com.xaxaxax.moonclicker.script.ScriptVariableRule
@@ -121,6 +123,9 @@ fun ScriptDetailScreen(
     }
     var schedMaxDurationText by remember(uiState.schedule) {
         mutableStateOf((uiState.schedule?.maxDurationMinutes ?: 0).takeIf { it > 0 }?.toString() ?: "")
+    }
+    var schedConflictPolicy by remember(uiState.schedule) {
+        mutableStateOf(uiState.schedule?.conflictPolicy ?: ScheduleConflictPolicy.SKIP)
     }
 
     LaunchedEffect(message) {
@@ -446,6 +451,25 @@ fun ScriptDetailScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("并发冲突策略（显示器忙或脚本已在运行）", style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ScheduleConflictPolicy.entries.forEach { policy ->
+                                    FilterChip(
+                                        selected = schedConflictPolicy == policy,
+                                        onClick = { schedConflictPolicy = policy },
+                                        label = { Text(policy.label) },
+                                    )
+                                }
+                            }
+                            if ((uiState.schedule?.queuedAtMs ?: 0L) > 0L) {
+                                Text(
+                                    text = "当前有排队中的定时触发，等待目标空闲后自动执行",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -465,6 +489,7 @@ fun ScriptDetailScreen(
                                         stopEnabled = schedStopEnabled,
                                         stopCronExpression = schedStopCron,
                                         maxDurationMinutes = schedMaxDurationText.toIntOrNull() ?: 0,
+                                        conflictPolicy = schedConflictPolicy,
                                     )
                                 }
                             ) {

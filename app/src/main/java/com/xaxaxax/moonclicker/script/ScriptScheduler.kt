@@ -54,6 +54,12 @@ data class ScriptSchedule(
     val maxDurationMinutes: Int = 0,
     /** 由 [maxDurationMinutes] 计算出的本次自动停止截止时间戳（毫秒），0 表示无待触发超时停止。 */
     val autoStopAtMs: Long = 0L,
+    /** 并发冲突策略（目标显示器被占用或本脚本已在运行）：SKIP / RESTART / QUEUE。 */
+    val conflictPolicy: ScheduleConflictPolicy = ScheduleConflictPolicy.SKIP,
+    /** 处于 QUEUE 排队等待状态时的入队时间戳（毫秒），0 表示无待排队任务。 */
+    val queuedAtMs: Long = 0L,
+    /** QUEUE 策略最大排队等待时长（分钟），超时后自动取消等待并落盘告警。 */
+    val queueTimeoutMinutes: Int = DEFAULT_QUEUE_TIMEOUT_MINUTES,
 ) {
     /** 返回当前调度对应的有效启动 Cron 表达式（兼容旧模式自动转换）。 */
     fun effectiveCron(): String = when (mode) {
@@ -82,6 +88,7 @@ data class ScriptSchedule(
     companion object {
         const val DEFAULT_CRON = "0 8 * * *"
         const val MAX_DURATION_LIMIT_MINUTES = 24 * 60
+        const val DEFAULT_QUEUE_TIMEOUT_MINUTES = 30
     }
 }
 
@@ -264,6 +271,25 @@ class ScriptScheduler @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _schedules = MutableStateFlow<Map<String, ScriptSchedule>>(loadAll())
     val schedules: StateFlow<Map<String, ScriptSchedule>> = _schedules.asStateFlow()
+    private val inFlightLock = Any()
+    private val inFlightDispatches = HashSet<String>()
+    private val conflictCoordinator = ScheduleConflictCoordinator(
+        port = object : ScheduleExecutionPort {
+            override fun isRunning(scriptId: String): Boolean = scriptSession.isRunning(scriptId)
+
+            override suspend fun start(scriptId: String): ScriptStartOutcome {
+                scriptStore.refresh()
+                val script = scriptStore.find(scriptId)
+                    ?: return ScriptStartOutcome.Failed("脚本不存在: $scriptId")
+                return scriptSession.run(script, scriptSession.defaultTargetFor(script))
+            }
+
+            override suspend fun stopAndAwait(scriptId: String) {
+                scriptSession.stopAndAwait(scriptId)
+            }
+        },
+        logStore = logStore,
+    )
 
     init {
         rescheduleNextAlarm()
@@ -294,7 +320,8 @@ class ScriptScheduler @Inject constructor(
             "SCHEDULER",
             "更新定时规则: start=${normalized.enabled}(${normalized.effectiveCron()}), " +
                 "stop=${normalized.stopEnabled}(${normalized.stopCronExpression.ifBlank { "-" }}), " +
-                "maxDurationMin=${normalized.maxDurationMinutes}",
+                "maxDurationMin=${normalized.maxDurationMinutes}, " +
+                "conflict=${normalized.conflictPolicy.name}, queueTimeoutMin=${normalized.queueTimeoutMinutes}",
             now,
         )
     }
@@ -321,6 +348,7 @@ class ScriptScheduler @Inject constructor(
                 nextTriggerAtMs = if (s.enabled) computeNextTriggerAtMs(s, nowMs) else 0L,
                 nextStopAtMs = if (s.stopEnabled) computeNextStopAtMs(s.stopCronExpression, nowMs) else 0L,
                 autoStopAtMs = 0L,
+                queuedAtMs = 0L,
             )
         }
         persist(updated)
@@ -338,7 +366,9 @@ class ScriptScheduler @Inject constructor(
                 stopScheduledScript(scriptId, decision.stopReason ?: "定时停止", nowMs)
             }
             if (decision.shouldStart) {
-                triggerScript(scriptId, nowMs)
+                dispatchScheduledStartAsync(decision.updatedSchedule, nowMs, fromQueue = false)
+            } else if (decision.updatedSchedule.queuedAtMs > 0L) {
+                dispatchScheduledStartAsync(decision.updatedSchedule, nowMs, fromQueue = true)
             }
             if (decision.changed) {
                 updated[scriptId] = decision.updatedSchedule
@@ -350,22 +380,46 @@ class ScriptScheduler @Inject constructor(
         }
     }
 
-    private fun triggerScript(scriptId: String, nowMs: Long) {
-        scriptStore.refresh()
-        val script = scriptStore.find(scriptId)
-        if (script == null) {
-            Timber.w("Scheduled script not found: %s", scriptId)
-            logStore.appendSystem(scriptId, "SCHEDULER", "定时启动失败：脚本不存在", nowMs)
-            return
+    private fun dispatchScheduledStartAsync(schedule: ScriptSchedule, nowMs: Long, fromQueue: Boolean) {
+        val scriptId = schedule.scriptId
+        synchronized(inFlightLock) {
+            if (!inFlightDispatches.add(scriptId)) return
         }
-        if (scriptSession.isRunning(scriptId)) {
-            Timber.i("Scheduled script already running, skipping: %s", scriptId)
-            logStore.appendSystem(scriptId, "SCHEDULER", "定时启动跳过：脚本已在运行中", nowMs)
-            return
+        scope.launch {
+            try {
+                val result = if (fromQueue) {
+                    conflictCoordinator.processQueuedRetry(schedule, nowMs)
+                } else {
+                    conflictCoordinator.dispatchScheduledStart(schedule, nowMs)
+                }
+                Timber.i("Schedule dispatch [%s] status=%s detail=%s", scriptId, result.status, result.detail)
+                val latestMap = _schedules.value
+                val latest = latestMap[scriptId] ?: return@launch
+                val nextAutoStop = when (result.status) {
+                    ScheduleDispatchStatus.STARTED, ScheduleDispatchStatus.RESTARTED ->
+                        if (result.autoStopAtMs > 0L) result.autoStopAtMs else latest.autoStopAtMs
+                    ScheduleDispatchStatus.QUEUED,
+                    ScheduleDispatchStatus.SKIPPED_ALREADY_RUNNING,
+                    ScheduleDispatchStatus.SKIPPED_DISPLAY_BUSY,
+                    ScheduleDispatchStatus.QUEUE_EXPIRED,
+                    ScheduleDispatchStatus.FAILED -> 0L
+                }
+                val patched = latest.copy(
+                    queuedAtMs = result.queuedAtMs,
+                    autoStopAtMs = nextAutoStop,
+                )
+                if (patched != latest) {
+                    val mutable = latestMap.toMutableMap()
+                    mutable[scriptId] = patched
+                    persist(mutable)
+                }
+            } catch (t: Throwable) {
+                Timber.w(t, "Scheduled dispatch failed for %s", scriptId)
+                logStore.appendSystem(scriptId, "SCHEDULER", "ERROR 定时调度执行异常: ${t.message}", nowMs)
+            } finally {
+                synchronized(inFlightLock) { inFlightDispatches.remove(scriptId) }
+            }
         }
-        Timber.i("Starting scheduled script: %s", script.name)
-        logStore.appendSystem(scriptId, "SCHEDULER", "定时触发启动脚本「${script.name}」", nowMs)
-        scriptSession.start(script, scriptSession.defaultTargetFor(script))
     }
 
     private fun stopScheduledScript(scriptId: String, reason: String, nowMs: Long) {
@@ -398,6 +452,9 @@ class ScriptScheduler @Inject constructor(
                     put("nextStopAtMs", s.nextStopAtMs)
                     put("maxDurationMinutes", s.maxDurationMinutes)
                     put("autoStopAtMs", s.autoStopAtMs)
+                    put("conflictPolicy", s.conflictPolicy.name)
+                    put("queuedAtMs", s.queuedAtMs)
+                    put("queueTimeoutMinutes", s.queueTimeoutMinutes)
                 }
             )
         }
@@ -444,6 +501,12 @@ class ScriptScheduler @Inject constructor(
                     maxDurationMinutes = o.optInt("maxDurationMinutes", 0)
                         .coerceIn(0, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES),
                     autoStopAtMs = o.optLong("autoStopAtMs", 0L),
+                    conflictPolicy = ScheduleConflictPolicy.parseOrDefault(o.optString("conflictPolicy", "")),
+                    queuedAtMs = o.optLong("queuedAtMs", 0L).coerceAtLeast(0L),
+                    queueTimeoutMinutes = o.optInt(
+                        "queueTimeoutMinutes",
+                        ScriptSchedule.DEFAULT_QUEUE_TIMEOUT_MINUTES,
+                    ).coerceIn(1, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES),
                 )
                 out[scriptId] = base
             }
@@ -487,6 +550,12 @@ class ScriptScheduler @Inject constructor(
             val stopCron = raw.stopCronExpression.trim()
             val validStop = raw.stopEnabled && stopCron.isNotBlank() && CronExpression.parse(stopCron).isSuccess
             val maxDuration = raw.maxDurationMinutes.coerceIn(0, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES)
+            val queueTimeout = raw.queueTimeoutMinutes.coerceIn(1, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES)
+            val keptQueuedAt = if (raw.enabled && raw.conflictPolicy == ScheduleConflictPolicy.QUEUE) {
+                raw.queuedAtMs.coerceAtLeast(0L)
+            } else {
+                0L
+            }
             return raw.copy(
                 cronExpression = raw.effectiveCron(),
                 hour = raw.hour.coerceIn(0, 23),
@@ -498,6 +567,9 @@ class ScriptScheduler @Inject constructor(
                 nextStopAtMs = if (validStop) computeNextStopAtMs(stopCron, nowMs) else 0L,
                 maxDurationMinutes = maxDuration,
                 autoStopAtMs = if (maxDuration > 0) raw.autoStopAtMs else 0L,
+                conflictPolicy = raw.conflictPolicy,
+                queuedAtMs = keptQueuedAt,
+                queueTimeoutMinutes = queueTimeout,
             )
         }
 
