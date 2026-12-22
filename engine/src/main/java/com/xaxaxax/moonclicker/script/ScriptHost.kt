@@ -39,6 +39,7 @@ internal class ScriptHost(
     scriptDir: File? = null,
     appContext: Context? = null,
 ) : AutoCloseable {
+    private val cancellationToken = ScriptCancellationToken()
     private val uciManager = UciEngineManager(nativeLibDir = nativeLibDir, externalFilesDir = externalFilesDir)
     private val kvStore = ScriptKvStore(scriptDir = scriptDir, globalBaseDir = externalFilesDir)
     private val deviceBridge = DeviceBridge(context = appContext)
@@ -178,7 +179,16 @@ internal class ScriptHost(
         timeoutMs: Int,
     ): ByteArray {
         val result = org.json.JSONObject()
+        if (cancellationToken.isCancelled) {
+            result.put("ok", false)
+            result.put("status", 0)
+            result.put("body", "")
+            result.put("error", "script stopped")
+            result.put("cancelled", true)
+            return result.toString().toByteArray(Charsets.UTF_8)
+        }
         var conn: java.net.HttpURLConnection? = null
+        var cancelReg: AutoCloseable? = null
         try {
             val parsed = java.net.URL(url)
             val host = parsed.host.orEmpty().lowercase()
@@ -200,6 +210,11 @@ internal class ScriptHost(
                 readTimeout = tm
                 instanceFollowRedirects = true
                 doInput = true
+            }
+            val activeConn = conn
+            cancelReg = cancellationToken.register { runCatching { activeConn.disconnect() } }
+            if (cancellationToken.isCancelled) {
+                throw java.io.InterruptedIOException("script stopped")
             }
             if (!headersJson.isNullOrBlank()) {
                 val headers = org.json.JSONObject(headersJson)
@@ -229,6 +244,7 @@ internal class ScriptHost(
             result.put("body", "")
             result.put("error", t.message ?: t.javaClass.simpleName)
         } finally {
+            runCatching { cancelReg?.close() }
             conn?.disconnect()
         }
         return result.toString().toByteArray(Charsets.UTF_8)
@@ -240,8 +256,23 @@ internal class ScriptHost(
      */
     /** 供 Lua `uci.*` 呼叫原生皮卡鱼等 UCI 引擎。 */
     @Keep
-    fun uciRequest(action: String, arg1: String?, arg2: String?, arg3: String?): ByteArray =
-        uciManager.dispatch(action, arg1, arg2, arg3)
+    fun uciRequest(action: String, arg1: String?, arg2: String?, arg3: String?): ByteArray {
+        if (cancellationToken.isCancelled) {
+            return org.json.JSONObject()
+                .put("ok", false)
+                .put("error", "script stopped")
+                .put("cancelled", true)
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+        }
+        return uciManager.dispatch(action, arg1, arg2, arg3)
+    }
+
+    /** 立即取消所有在途阻塞调用（HTTP/UCI），在 nativeStop join Lua 线程前触发以实现毫秒级强停。 */
+    fun cancelActiveCalls() {
+        cancellationToken.cancel()
+        runCatching { uciManager.close() }.onFailure { Timber.w(it, "cancelActiveCalls uciManager.close failed") }
+    }
 
     /** 供 Lua `data.*` 读写本地持久化 KV 存储（UTF-8 JSON 协议）。 */
     @Keep

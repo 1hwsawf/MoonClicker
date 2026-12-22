@@ -1753,10 +1753,12 @@ static bool invokeHostHttp(lua_State *L, ScriptRuntime *rt,
     }
     LocalRef<jbyteArray> jBody(env, rawBody);
     LocalRef<jstring> jHeaders(env, headersJson.empty() ? nullptr : env->NewStringUTF(headersJson.c_str()));
+    if (!rt->isRunning()) raiseStopped(L);
     LocalRef<jbyteArray> jResp(env, static_cast<jbyteArray>(
             rt->hostObject(L, "http.request", rt->host().httpRequest,
                            jMethod.get(), jUrl.get(), jBody.get(), jHeaders.get(),
                            static_cast<jint>(timeoutMs))));
+    if (!rt->isRunning()) raiseStopped(L);
     if (jResp.get() == nullptr) {
         return false;
     }
@@ -1938,9 +1940,11 @@ static bool invokeHostUci(lua_State *L, ScriptRuntime *rt,
     LocalRef<jstring> jArg1(env, arg1 ? env->NewStringUTF(arg1->c_str()) : nullptr);
     LocalRef<jstring> jArg2(env, arg2 ? env->NewStringUTF(arg2->c_str()) : nullptr);
     LocalRef<jstring> jArg3(env, arg3 ? env->NewStringUTF(arg3->c_str()) : nullptr);
+    if (!rt->isRunning()) raiseStopped(L);
     LocalRef<jbyteArray> jResp(env, static_cast<jbyteArray>(
             rt->hostObject(L, "uci", rt->host().uciRequest,
                            jAction.get(), jArg1.get(), jArg2.get(), jArg3.get())));
+    if (!rt->isRunning()) raiseStopped(L);
     if (jResp.get() == nullptr) return false;
     jsize len = env->GetArrayLength(jResp.get());
     std::string jsonStr(static_cast<size_t>(len), '\0');

@@ -234,8 +234,11 @@ private:
     bool firstFramePending = false;
     uint64_t firstFrameAfter = 0;
 
-    /** 每 1000 個指令檢查一次是否被叫停；被叫停就把腳本中斷掉。 */
+    /** 定期檢查是否被叫停；stop() 觸發時會即時重設為 count=1 實現毫秒級強殺。 */
     static void stopHook(lua_State *L, lua_Debug *ar);
+
+    /** on_stop() 收尾階段限時看門狗，防止收尾函式死迴圈卡死整個停止流程。 */
+    static void cleanupStopHook(lua_State *L, lua_Debug *ar);
 
     bool attachImageReader();
     void detachImageReader();
@@ -244,6 +247,8 @@ private:
     void raiseIfThrown(lua_State *L, const char *function);
 
     std::unique_ptr<LuaEngine> luaEngine;
+    std::atomic<lua_State *> activeLuaState{nullptr};
+    std::atomic<int64_t> cleanupDeadlineMs{0};
     std::unique_ptr<NativeImageReader> imageReader;
     std::unique_ptr<VisionMatcher> visionMatcher;
     std::unique_ptr<Ocr> ocrEngine;

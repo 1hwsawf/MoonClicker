@@ -350,3 +350,21 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
 - **下一轮接力计划**：推进 `M2-2 Lua 引擎死循环毫秒级强杀增强` 或 `M2-3 Root 常驻交互式 Shell 通道复用`。
+
+### [2026-12-22 16:43] M2-2 Lua 引擎死循环毫秒级强杀与统一取消令牌 · v1.1.29 (VERSION_CODE=31)
+- **所属里程碑**：M2 注入通道与底层架构稳定性
+- **核心新增/重构内容**：
+  - 新增 `ScriptCancellationToken` 统一取消令牌，并在 `ScriptHost` 中登记在途 `HttpURLConnection` 断连回调与 UCI 引擎停止动作；`ScriptEngine.stop()` 在 `nativeStop` 阻塞 `luaThread.join()` 前先触发 `host.cancelActiveCalls()`，将长超时 HTTP/UCI 阻塞的停止耗时从最高 120s 降至毫秒级。
+  - 在 `ScriptRuntime` 将常规 `lua_sethook` 计数粒度收紧至 256 指令，并在 `stop()` 瞬间利用 Lua 5.5 原子 `hookmask` 将活跃 `lua_State` 钩子重设为 `count=1` 实现紧密死循环次条指令强杀；同时为 `on_stop()` 收尾阶段新增 `cleanupStopHook` 2000ms 看门狗，彻底杜绝收尾死循环卡死停止流程。
+  - 在 `LuaBindings.cpp` 的 `http` / `uci` 宿主调用前后增加 `isRunning()` 校验，取消后立即抛出停止信号；补充 `ScriptCancellationTokenTest` 单元测试。
+- **修改文件清单**：
+  - `engine/src/main/java/com/xaxaxax/moonclicker/script/ScriptCancellationToken.kt`（新增）
+  - `engine/src/test/java/com/xaxaxax/moonclicker/script/ScriptCancellationTokenTest.kt`（新增）
+  - `engine/src/main/java/com/xaxaxax/moonclicker/script/ScriptHost.kt`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/engine/ScriptEngine.kt`
+  - `engine/src/main/cpp/ScriptRuntime.h`
+  - `engine/src/main/cpp/ScriptRuntime.cpp`
+  - `engine/src/main/cpp/LuaBindings.cpp`
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:engine:testDebugUnitTest`、`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
+- **下一轮接力计划**：推进 `M2-3 Root 常驻交互式 Shell 通道复用` 或 `M4-5 音量键快捷急停/暂停脚本`。

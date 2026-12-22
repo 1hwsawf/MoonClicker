@@ -185,6 +185,10 @@ void ScriptRuntime::waitWhilePaused() {
 void ScriptRuntime::stop() {
     paused.store(false);
     if (running.exchange(false)) {
+        // 利用 Lua 5.5 原子 hookmask，在停止瞬間將鉤子設為每 1 條指令觸發，毫秒級打斷緊密死迴圈
+        if (lua_State *activeL = activeLuaState.load(std::memory_order_acquire)) {
+            lua_sethook(activeL, stopHook, LUA_MASKCOUNT | LUA_MASKLINE | LUA_MASKCALL | LUA_MASKRET, 1);
+        }
         if (visionMatcher) visionMatcher->shutdown();
         sleepCv.notify_all();
         // 先拿鎖再通知：REPL 執行緒在鎖內檢查完 running 之後才睡，不會錯過這次通知。
@@ -460,6 +464,21 @@ void ScriptRuntime::stopHook(lua_State *L, lua_Debug *ar) {
     }
 }
 
+void ScriptRuntime::cleanupStopHook(lua_State *L, lua_Debug *) {
+    lua_getfield(L, LUA_REGISTRYINDEX, moonclicker::kRuntimeRegistryKey);
+    auto *self = static_cast<ScriptRuntime *>(lua_touserdata(L, -1));
+    lua_pop(L, 1);
+
+    if (self) {
+        int64_t deadline = self->cleanupDeadlineMs.load(std::memory_order_acquire);
+        auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (deadline > 0 && now >= deadline) {
+            luaL_error(L, "on_stop timed out (>2000ms)");
+        }
+    }
+}
+
 /** pcall 的訊息處理器，把 traceback 接在錯誤訊息後面。 */
 static std::string stripScriptDirPrefix(const std::string &path, const std::string &scriptDir) {
     if (!scriptDir.empty() && path.size() > scriptDir.size() &&
@@ -663,7 +682,8 @@ void ScriptRuntime::runScript() {
         return;
     }
 
-    lua_sethook(L, stopHook, LUA_MASKCOUNT, 1000);
+    activeLuaState.store(L, std::memory_order_release);
+    lua_sethook(L, stopHook, LUA_MASKCOUNT, 256);
     pushEvent(EngineEventType::RUNNING, "");
 
     lua_pushcfunction(L, traceback);
@@ -671,16 +691,23 @@ void ScriptRuntime::runScript() {
     int status = lua_pcall(L, 0, 0, -2);
     lua_remove(L, status == LUA_OK ? -1 : -2);  // 移掉訊息處理器，錯誤物件留著
 
+    activeLuaState.store(nullptr, std::memory_order_release);
     lua_sethook(L, nullptr, 0, 0);
 
-    // 不論哪條路徑結束，都給腳本一次收尾的機會（放開按住的觸控之類）。
+    // 不論哪條路徑結束，都給腳本一次限時 2000ms 的收尾機會（防止 on_stop 死迴圈卡死停止）。
     cleaningUp.store(true);
     lua_getglobal(L, "on_stop");
     if (lua_isfunction(L, -1)) {
+        auto deadline = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count() + 2000;
+        cleanupDeadlineMs.store(deadline, std::memory_order_release);
+        lua_sethook(L, cleanupStopHook, LUA_MASKCOUNT, 256);
         if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
             LOGE("on_stop error: %s", lua_tostring(L, -1));
             lua_pop(L, 1);
         }
+        lua_sethook(L, nullptr, 0, 0);
+        cleanupDeadlineMs.store(0, std::memory_order_release);
     } else {
         lua_pop(L, 1);
     }
@@ -709,7 +736,8 @@ void ScriptRuntime::runScript() {
 void ScriptRuntime::runRepl() {
     lua_State *L = luaEngine->state();
     setUpState(L);
-    lua_sethook(L, stopHook, LUA_MASKCOUNT, 1000);
+    activeLuaState.store(L, std::memory_order_release);
+    lua_sethook(L, stopHook, LUA_MASKCOUNT, 256);
     pushEvent(EngineEventType::RUNNING, "");
 
     while (true) {
@@ -731,6 +759,7 @@ void ScriptRuntime::runRepl() {
         }
     }
 
+    activeLuaState.store(nullptr, std::memory_order_release);
     lua_sethook(L, nullptr, 0, 0);
     pushEvent(EngineEventType::STOPPED, "");
 }

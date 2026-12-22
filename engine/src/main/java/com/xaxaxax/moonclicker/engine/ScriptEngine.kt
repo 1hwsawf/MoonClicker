@@ -102,6 +102,8 @@ class ScriptEngine private constructor(val run: ScriptRun) {
             if (closed) return
             closed = true
             _isPaused.value = false
+            // 先取消在途 HTTP/UCI 阻塞调用，避免 nativeStop 等待 luaThread.join() 被长超时卡住
+            host?.cancelActiveCalls()
             if (handle != 0L) LuaNative.nativeStop(handle)
             handle = 0L
             // native 已經停了、reader 也拿掉了，這時才放開觸控、歸還鏡像。
