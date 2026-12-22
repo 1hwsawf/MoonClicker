@@ -9,6 +9,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.shizuku.DisplayReclaimPort
+import com.xaxaxax.moonclicker.shizuku.DisplayReclaimResult
+import com.xaxaxax.moonclicker.shizuku.FileDisplayLeaseStore
+import com.xaxaxax.moonclicker.shizuku.ManagedDisplayDescriptor
+import com.xaxaxax.moonclicker.shizuku.OrphanDisplayReport
+import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
 import com.xaxaxax.moonclicker.script.ScheduleController
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.ScriptLogLine
@@ -319,5 +325,68 @@ class WorkbenchMcpParityContractTest {
         assertTrue(backText.contains("action=FAILBACK_RESTORED"))
         assertTrue(backText.contains("active=SHIZUKU"))
         assertEquals(WorkMode.SHIZUKU, activeMode)
+    }
+
+    @Test
+    fun `mcp inspect_orphan_displays and reclaim_orphan_displays protect active displays and log cleanup`() = testApplication {
+        val scriptsRoot = temp.newFolder("scripts_reclaim")
+        val logStore = PersistentLogStore.forDirectory(temp.newFolder("reclaim_logs"))
+        val leaseFile = File(temp.newFolder("reclaim_leases"), "display_leases.json")
+        val displays = mutableListOf(
+            ManagedDisplayDescriptor(0, "Physical", isPhysical = true, isManaged = false, isMirrorActive = true),
+            ManagedDisplayDescriptor(10, "ActiveVD", isPhysical = false, isManaged = true, isMirrorActive = true),
+            ManagedDisplayDescriptor(11, "OrphanVD", isPhysical = false, isManaged = true, isMirrorActive = true),
+        )
+        val reclaimer = VirtualDisplayReclaimer(
+            port = object : DisplayReclaimPort {
+                override suspend fun listDisplays(): List<ManagedDisplayDescriptor> = displays.toList()
+                override suspend fun activeDisplayIds(): Set<Int> = setOf(10)
+                override suspend fun destroyVirtualDisplay(displayId: Int): Boolean =
+                    displays.removeIf { it.displayId == displayId && it.isManaged }
+                override suspend fun releaseDisplayMirror(displayId: Int): Boolean {
+                    val idx = displays.indexOfFirst { it.displayId == displayId }
+                    if (idx < 0) return false
+                    displays[idx] = displays[idx].copy(isMirrorActive = false)
+                    return true
+                }
+            },
+            leaseStore = FileDisplayLeaseStore(leaseFile),
+            logStore = logStore,
+        )
+        val ctrl = object : DisplayReclaimController {
+            override suspend fun inspectOrphans(includeAllIdle: Boolean): OrphanDisplayReport =
+                reclaimer.inspectOrphans(includeAllIdleManaged = includeAllIdle)
+            override suspend fun reclaimOrphans(includeAllIdle: Boolean): DisplayReclaimResult =
+                reclaimer.reclaimOrphans(trigger = "mcp", includeAllIdleManaged = includeAllIdle)
+        }
+
+        application {
+            workbenchModule(
+                scriptsRoot = scriptsRoot,
+                scriptRunner = NoopScriptRunner,
+                scriptStream = NoopScriptRunner,
+                logStore = logStore,
+                displayReclaimController = ctrl,
+            )
+        }
+
+        // 1. 检测孤儿屏（11 与镜像 0 应被识别，10 受保护）
+        val inspectResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"inspect_orphan_displays","arguments":{"includeAllIdle":true}}}""")
+        }
+        val inspectText = Json.parseToJsonElement(inspectResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(inspectText.contains("orphanVirtualDisplays=[11]"))
+        assertTrue(inspectText.contains("orphanMirrors=[0]"))
+        assertTrue(inspectText.contains("activeDisplays=[10]"))
+
+        // 2. 执行回收并校验日志落盘
+        val reclaimResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"reclaim_orphan_displays","arguments":{"includeAllIdle":true}}}""")
+        }
+        val reclaimText = Json.parseToJsonElement(reclaimResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(reclaimText.contains("reclaimed=2"))
+        assertTrue(reclaimText.contains("destroyedVirtualDisplays=[11]"))
+        assertTrue(reclaimText.contains("releasedMirrors=[0]"))
+        assertTrue(displays.any { it.displayId == 10 })
     }
 }

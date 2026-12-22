@@ -557,3 +557,25 @@
   - `AUDIT_BACKLOG.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
 - **验证结果**：静态占位检查通过；`:app:testDebugUnitTest`（全量 290 项）与 `:app:assembleDebug` 全部通过。
 - **下一轮接力计划**：进入 P1 存量缺口清零阶段（80% P1 / 20% 新特性），优先推进 **AUD-A3 [P1] 虚拟屏生命周期清理与孤儿显示回收**。
+
+## 2026-12-23 05:25 (+09:00) — v1.1.41 (VERSION_CODE=43)
+- **本轮目标**：推进 P1 存量缺口 **AUD-A3 [P1] 虚拟屏生命周期清理与孤儿显示回收**。
+- **核心改动**：
+  1. 新增 `VirtualDisplayReclaimer` 与原子持久化租约存储 `FileDisplayLeaseStore`（`filesDir/display_leases.json`），对称记录/释放虚拟屏与物理屏镜像租约；支持注册活跃脚本显示器提供者以防误杀在跑任务，回收结果及异常边界统一落盘至 `PersistentLogStore`（`_system_display`）。
+  2. 在 `CoreModule` 注入 `@Singleton VirtualDisplayReclaimer`；在 `ScriptSession` 启动时自动触发孤儿显示回收（仅清理崩溃/强杀遗留的持久化租约，不误伤手动创建的空闲虚拟屏），并在脚本启停全链路对称登记/释放虚拟屏与物理屏镜像租约。
+  3. 在 `DisplaysViewModel` / `DisplaysScreen` 对齐人工销毁释放租约并新增顶栏「回收孤儿屏」一键回收入口与 Toast 反馈；在 `WorkbenchServer` / `WorkbenchMcpRoutes` 新增 `inspect_orphan_displays` 与 `reclaim_orphan_displays` MCP 工具（返回孤儿/活跃/已追踪租约及持久化日志）。
+  4. 新增 `VirtualDisplayReclaimerTest`（3 组契约单测：崩溃重启自动回收、活跃脚本保护、销毁失败容错与落盘）并在 `WorkbenchMcpParityContractTest` 补齐 MCP 端到端契约测试。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/shizuku/VirtualDisplayReclaimer.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/di/CoreModule.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptSession.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/displays/DisplaysViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/displays/DisplaysScreen.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchServer.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpRoutes.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/shizuku/VirtualDisplayReclaimerTest.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpParityContractTest.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptSessionTest.kt`
+  - `AUDIT_BACKLOG.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
+- **验证结果**：静态占位检查通过；`:app:testDebugUnitTest` 与 `:app:assembleDebug`（复用已编译原生库）全部通过。
+- **下一轮接力计划**：继续 P1 存量缺口清零，推进 **AUD-A4 [P1] 脚本订阅更新失败回滚与断点校验**。

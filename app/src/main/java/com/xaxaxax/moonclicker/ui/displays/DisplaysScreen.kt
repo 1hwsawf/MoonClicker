@@ -136,6 +136,12 @@ fun DisplaysScreen(
         onPullRefresh = { viewModel.refreshDisplays(true) },
         onShizukuAction = { showShizukuSetup = true },
         onDestroyDisplay = { viewModel.destroyDisplay(it) },
+        onReclaimOrphans = {
+            viewModel.reclaimOrphanDisplays { count ->
+                val msg = if (count > 0) "已回收 $count 个空闲孤儿显示/镜像" else "当前无空闲孤儿显示需要回收"
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        },
         onToggleMirror = { displayId, enable -> viewModel.toggleMirror(displayId, enable) },
         onCreateDisplay = { width, height, densityDpi ->
             viewModel.createDisplay(
@@ -165,6 +171,7 @@ internal fun DisplaysScreenContent(
     onPullRefresh: () -> Unit,
     onShizukuAction: () -> Unit,
     onDestroyDisplay: (Int) -> Unit,
+    onReclaimOrphans: () -> Unit = {},
     onToggleMirror: (Int, Boolean) -> Unit,
     onCreateDisplay: (width: Int, height: Int, densityDpi: Int) -> Unit,
     onFabClick: () -> Unit,
@@ -191,6 +198,13 @@ internal fun DisplaysScreenContent(
         topBar = {
             MediumTopAppBar(
                 title = { Text(stringResource(R.string.displays_title)) },
+                actions = {
+                    if (uiState.shizukuStatus.isConnected) {
+                        TextButton(onClick = onReclaimOrphans) {
+                            Text("回收孤儿屏")
+                        }
+                    }
+                },
                 scrollBehavior = scrollBehavior
             )
         },

@@ -6,6 +6,11 @@ import com.xaxaxax.moonclicker.ocr.OcrPack
 import com.xaxaxax.moonclicker.ocr.OcrPackInstaller
 import com.xaxaxax.moonclicker.permission.PermissionManager
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.shizuku.DisplayReclaimPort
+import com.xaxaxax.moonclicker.shizuku.FileDisplayLeaseStore
+import com.xaxaxax.moonclicker.shizuku.ManagedDisplayDescriptor
+import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
+import com.xaxaxax.moonclicker.ui.displaydetail.DisplayThumbnailCache
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import com.xaxaxax.moonclicker.shizuku.UserServiceAutoStopper
 import com.xaxaxax.moonclicker.shizuku.UserServiceForegroundLease
@@ -52,5 +57,40 @@ object CoreModule {
         downloadDir = context.cacheDir,
         pack = OcrPack.forThisProcess(),
         unsupportedAbi = OcrPack.processAbi(),
+    )
+
+    @Provides
+    @Singleton
+    fun provideVirtualDisplayReclaimer(
+        @ApplicationContext context: Context,
+        shizukuManager: ShizukuManager,
+        logStore: PersistentLogStore,
+        thumbnailCache: DisplayThumbnailCache,
+    ): VirtualDisplayReclaimer = VirtualDisplayReclaimer(
+        port = object : DisplayReclaimPort {
+            override suspend fun listDisplays(): List<ManagedDisplayDescriptor> =
+                shizukuManager.withService { service ->
+                    service.displayInfoList().map { info ->
+                        ManagedDisplayDescriptor(
+                            displayId = info.displayId,
+                            name = info.name ?: "Display ${info.displayId}",
+                            isPhysical = info.isPhysical,
+                            isManaged = info.isManaged,
+                            isMirrorActive = info.isMirrorActive,
+                        )
+                    }
+                }.getOrDefault(emptyList())
+
+            override suspend fun activeDisplayIds(): Set<Int> = emptySet()
+
+            override suspend fun destroyVirtualDisplay(displayId: Int): Boolean =
+                shizukuManager.withService { service -> service.destroyVirtualDisplay(displayId) }.getOrDefault(false)
+
+            override suspend fun releaseDisplayMirror(displayId: Int): Boolean =
+                shizukuManager.withService { service -> service.releaseDisplayMirror(displayId) }.getOrDefault(false)
+        },
+        leaseStore = FileDisplayLeaseStore(File(context.filesDir, "display_leases.json")),
+        logStore = logStore,
+        onDisplayCleaned = { displayId -> thumbnailCache.remove(displayId) },
     )
 }

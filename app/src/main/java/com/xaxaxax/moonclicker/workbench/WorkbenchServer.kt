@@ -19,7 +19,10 @@ import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.script.TemplateRoi
 import com.xaxaxax.moonclicker.backend.ChannelHealthSnapshot
 import com.xaxaxax.moonclicker.backend.ChannelRecoveryResult
+import com.xaxaxax.moonclicker.shizuku.DisplayReclaimResult
+import com.xaxaxax.moonclicker.shizuku.OrphanDisplayReport
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
+import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
 import com.xaxaxax.moonclicker.shizuku.displayInfoList
 import com.xaxaxax.moonclicker.shizuku.toggleDisplayMirror
 import com.xaxaxax.moonclicker.ui.displaydetail.DisplayThumbnailCache
@@ -102,6 +105,12 @@ interface ChannelHealthController {
     suspend fun recover(allowFailover: Boolean = true): ChannelRecoveryResult
 }
 
+/** 孤儿虚拟屏与残留镜像检测及回收控制器（供 MCP 与测试复用）。 */
+interface DisplayReclaimController {
+    suspend fun inspectOrphans(includeAllIdle: Boolean = true): OrphanDisplayReport
+    suspend fun reclaimOrphans(includeAllIdle: Boolean = true): DisplayReclaimResult
+}
+
 interface ScriptStream {
     val logLines: Flow<ScriptLogLine>
     /** 每支執行過的腳本最後的 data，以腳本 id 為鍵；訂閱時要先送出目前的值。 */
@@ -160,6 +169,7 @@ class WorkbenchServer @Inject constructor(
     private val floatingScreenshots: FloatingScreenshotStore,
     private val logStore: PersistentLogStore,
     private val scriptScheduler: ScriptScheduler,
+    private val displayReclaimer: VirtualDisplayReclaimer,
     val authStore: WorkbenchAuthStore,
 ) {
     private val replRunner = object : ReplRunner {
@@ -278,6 +288,12 @@ class WorkbenchServer @Inject constructor(
                         floatingScreenshots = floatingScreenshots,
                         logStore = logStore,
                         scheduleController = scriptScheduler,
+                        displayReclaimController = object : DisplayReclaimController {
+                            override suspend fun inspectOrphans(includeAllIdle: Boolean): OrphanDisplayReport =
+                                displayReclaimer.inspectOrphans(includeAllIdleManaged = includeAllIdle)
+                            override suspend fun reclaimOrphans(includeAllIdle: Boolean): DisplayReclaimResult =
+                                displayReclaimer.reclaimOrphans(trigger = "mcp", includeAllIdleManaged = includeAllIdle)
+                        },
                         onScriptSourceChanged = { scriptStore.notifySourceChanged() },
                     )
                 },
@@ -436,6 +452,7 @@ fun Application.workbenchModule(
                 mgr.triggerChannelRecovery(trigger = "mcp", allowFailover = allowFailover)
         }
     },
+    displayReclaimController: DisplayReclaimController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
     install(WebSockets)
@@ -590,6 +607,7 @@ fun Application.workbenchModule(
             logStore,
             scheduleController,
             channelHealthController,
+            displayReclaimController,
             onScriptSourceChanged = { id ->
                 fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))
                 onScriptSourceChanged(id)

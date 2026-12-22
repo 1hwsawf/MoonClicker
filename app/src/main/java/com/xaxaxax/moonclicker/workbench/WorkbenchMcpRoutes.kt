@@ -2,6 +2,7 @@ package com.xaxaxax.moonclicker.workbench
 
 import com.xaxaxax.moonclicker.backend.ChannelFailoverController
 import com.xaxaxax.moonclicker.backend.ChannelHealthSnapshot
+import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
 import com.xaxaxax.moonclicker.engine.ReplStatus
 import com.xaxaxax.moonclicker.overlay.FloatingScreenshotStore
 import com.xaxaxax.moonclicker.script.ScriptStartOutcome
@@ -70,9 +71,10 @@ fun Route.mcpRoutes(
     logStore: PersistentLogStore? = null,
     scheduleController: ScheduleController? = null,
     channelHealthController: ChannelHealthController? = null,
+    displayReclaimController: DisplayReclaimController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, onScriptSourceChanged)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, onScriptSourceChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -169,6 +171,7 @@ private class McpTools(
     private val logStore: PersistentLogStore? = null,
     private val scheduleController: ScheduleController? = null,
     private val channelHealthController: ChannelHealthController? = null,
+    private val displayReclaimController: DisplayReclaimController? = null,
     private val onScriptSourceChanged: (String) -> Unit = {},
 ) {
     private class Tool(val definition: JsonObject, val run: suspend (JsonObject) -> JsonObject)
@@ -637,6 +640,43 @@ private class McpTools(
                 text(
                     "action=${result.action.name} previous=${result.previousMode.name} active=${result.activeMode.name} " +
                         "degraded=${result.snapshot.isDegraded} detail=${result.detail}"
+                )
+            }
+        }
+
+        if (displayReclaimController != null) {
+            tool(
+                "inspect_orphan_displays",
+                "Inspect idle/orphan virtual displays and leaked display mirrors that have no running script.",
+                { bool("includeAllIdle", "Include all idle managed virtual displays and physical mirrors (default true).") },
+            ) { args ->
+                val includeAllIdle = args.bool("includeAllIdle") ?: true
+                val report = displayReclaimController.inspectOrphans(includeAllIdle = includeAllIdle)
+                val recentLogs = logStore?.readLines(VirtualDisplayReclaimer.DISPLAY_LOG_ID, limit = 10).orEmpty()
+                text(
+                    buildString {
+                        append("orphanVirtualDisplays=${report.orphanVirtualDisplayIds} ")
+                        append("orphanMirrors=${report.orphanMirrorDisplayIds} ")
+                        append("activeDisplays=${report.activeDisplayIds} ")
+                        append("trackedVirtualDisplays=${report.trackedVirtualDisplayIds}")
+                        if (recentLogs.isNotEmpty()) {
+                            append("\nrecentLogs:")
+                            for (line in recentLogs) append("\n  $line")
+                        }
+                    }
+                )
+            }
+
+            tool(
+                "reclaim_orphan_displays",
+                "Destroy orphan virtual displays and release leaked display mirrors while protecting displays with active running scripts.",
+                { bool("includeAllIdle", "Include all idle managed virtual displays and physical mirrors (default true).") },
+            ) { args ->
+                val includeAllIdle = args.bool("includeAllIdle") ?: true
+                val res = displayReclaimController.reclaimOrphans(includeAllIdle = includeAllIdle)
+                text(
+                    "reclaimed=${res.reclaimedCount} destroyedVirtualDisplays=${res.destroyedVirtualDisplayIds} " +
+                        "releasedMirrors=${res.releasedMirrorDisplayIds} failed=${res.failedDisplayIds}"
                 )
             }
         }

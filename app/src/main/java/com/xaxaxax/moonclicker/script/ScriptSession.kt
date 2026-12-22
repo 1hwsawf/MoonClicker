@@ -15,6 +15,7 @@ import com.xaxaxax.moonclicker.notification.ScriptStatusNotifier
 import com.xaxaxax.moonclicker.overlay.FloatingControlService
 import com.xaxaxax.moonclicker.ui.displaydetail.FullscreenDisplayActivity
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
+import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
 import com.xaxaxax.moonclicker.shizuku.createVirtualDisplay
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -88,6 +89,7 @@ class ScriptSession @Inject constructor(
     private val settings: AppSettings,
     private val ocrManager: OcrManager,
     private val logStore: PersistentLogStore,
+    private val displayReclaimer: VirtualDisplayReclaimer,
 ) {
     private data class Run(val script: Script, val displayId: Int, val engine: ScriptEngine)
 
@@ -166,6 +168,14 @@ class ScriptSession @Inject constructor(
     private val logJobs = HashMap<String, Job>()
 
     init {
+        displayReclaimer.registerActiveDisplayProvider {
+            runs.value.values.filter { it.engine.isRunning }.map { it.displayId }.toSet()
+        }
+        // 启动自愈：自动回收上次异常退出/强杀遗留的脚本虚拟屏与镜像租约（不误伤用户手动创建的空闲屏）
+        scope.launch {
+            runCatching { displayReclaimer.reclaimOrphans(trigger = "app_startup", includeAllIdleManaged = false) }
+                .onFailure { Timber.w(it, "Startup orphan display reclaim failed") }
+        }
         scope.launch {
             var shown = emptySet<String>()
             combine(states, isAnyPaused) { map, _ -> map }.collect { map ->
@@ -192,6 +202,7 @@ class ScriptSession @Inject constructor(
                     if (physicalMirrorHeldForScript) {
                         physicalMirrorHeldForScript = false
                         runCatching { shizukuManager.service?.releaseDisplayMirror(0) }
+                        displayReclaimer.releaseMirrorLease(0)
                     }
                     shizukuManager.leases.release()
                 }
@@ -262,7 +273,10 @@ class ScriptSession @Inject constructor(
                 val mirrorAlready = runCatching { service.isDisplayMirrorActive(0) }.getOrDefault(false)
                 val acquired = if (mirrorAlready) true else runCatching { service.acquireDisplayMirror(0) }.getOrDefault(false)
                 if (acquired) {
-                    if (!mirrorAlready) physicalMirrorHeldForScript = true
+                    if (!mirrorAlready) {
+                        physicalMirrorHeldForScript = true
+                        displayReclaimer.recordMirrorLease(0, script.id)
+                    }
                     hasVision = true
                 }
             }
@@ -417,6 +431,7 @@ class ScriptSession @Inject constructor(
                                 .onFailure { Timber.e(it, "createVirtualDisplay failed") }
                                 .getOrNull()
                                 ?.takeIf { it >= 0 }
+                                ?.also { createdId -> displayReclaimer.recordVirtualDisplayLease(createdId, target.config.name) }
 
                         matchesConfig(service, matchByName, target.config) -> matchByName
 

@@ -11,6 +11,7 @@ import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.core.DisplayConfig
 import com.xaxaxax.moonclicker.shizuku.ShizukuConnectionStatus
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
+import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
 import com.xaxaxax.moonclicker.shizuku.createVirtualDisplay
 import com.xaxaxax.moonclicker.shizuku.displayInfoList
 import com.xaxaxax.moonclicker.shizuku.toggleDisplayMirror
@@ -67,6 +68,7 @@ class DisplaysViewModel @Inject constructor(
     private val shizukuManager: ShizukuManager,
     private val thumbnailCache: DisplayThumbnailCache,
     private val appSettings: AppSettings,
+    private val displayReclaimer: VirtualDisplayReclaimer,
 ) : ViewModel() {
     private val displays = MutableStateFlow<List<DisplayCardInfo>>(emptyList())
     private val isLoading = MutableStateFlow(false)
@@ -224,9 +226,19 @@ class DisplaysViewModel @Inject constructor(
     fun destroyDisplay(displayId: Int) {
         viewModelScope.launch {
             shizukuManager.withService { service -> service.destroyVirtualDisplay(displayId) }
+            displayReclaimer.releaseVirtualDisplayLease(displayId)
             thumbnailCaptureJob?.cancel()
             thumbnailCache.remove(displayId)
             refreshDisplays()
+        }
+    }
+
+    fun reclaimOrphanDisplays(onResult: (Int) -> Unit = {}) {
+        viewModelScope.launch {
+            val result = displayReclaimer.reclaimOrphans(trigger = "ui_manual", includeAllIdleManaged = true)
+            thumbnailCaptureJob?.cancel()
+            refreshDisplays()
+            onResult(result.reclaimedCount)
         }
     }
 }
