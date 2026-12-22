@@ -246,6 +246,7 @@ class RootMoonClickerService(
 
     override fun destroy() {
         framePump.shutdown()
+        closeSharedShell()
     }
 
     private fun parseUiAutomatorXmlToJson(xml: String): String {
@@ -360,12 +361,28 @@ class RootMoonClickerService(
             return code == 0 && out.contains("uid=0")
         }
 
+        // 常驻交互式 su 会话：复用底层进程避免高频点击/按键反复 fork su 的 50~150ms 延迟
+        private val sharedRootShell = PersistentShellSession(
+            shellCommand = listOf("su"),
+            readerExecutor = processReaderExecutor,
+        )
+
+        fun closeSharedShell() {
+            runCatching { sharedRootShell.close() }
+        }
+
         fun runSu(command: String, timeoutSeconds: Long = 5): Pair<Int, String> {
+            val timeoutMs = timeoutSeconds.coerceAtLeast(1L) * 1_000L
+            val persistent = sharedRootShell.exec(command, timeoutMs)
+            if (persistent.first != -1 || persistent.second == "timeout") {
+                return persistent
+            }
+            // 常驻通道异常退出时回退单次 su -c，保证兼容性
             return runCatching {
                 val proc = ProcessBuilder("su", "-c", command)
                     .redirectErrorStream(true)
                     .start()
-                val (finished, bytes) = readProcessBytesWithTimeout(proc, timeoutSeconds * 1_000L)
+                val (finished, bytes) = readProcessBytesWithTimeout(proc, timeoutMs)
                 if (!finished) {
                     -1 to "timeout"
                 } else {

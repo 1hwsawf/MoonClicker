@@ -368,3 +368,17 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:engine:testDebugUnitTest`、`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
 - **下一轮接力计划**：推进 `M2-3 Root 常驻交互式 Shell 通道复用` 或 `M4-5 音量键快捷急停/暂停脚本`。
+
+### [2026-12-22 18:01] M2-3 Root 常驻交互式 Shell 通道复用 · v1.1.30 (VERSION_CODE=32)
+- **所属里程碑**：M2 注入通道与底层架构稳定性
+- **核心新增/重构内容**：
+  - 新增 `PersistentShellSession`，通过持久化交互式 Shell 与每命令唯一哨兵帧（`__MC_EOF_<seq>_<uuid>__:<code>`）提取完整输出与真实退出码，支持超时强杀并自动重建会话，避免管道污染与卡死。
+  - 重构 `RootMoonClickerService.runSu()` 优先复用共享常驻 `su` 会话（异常时自动回退单次 `su -c`），并在 `destroy()` 时安全关闭常驻进程，大幅降低 Root 模式下点击、滑动、按键与 `uiautomator` 调用延迟。
+  - 新增 `PersistentShellSessionTest` 真实 `/bin/sh` 集成单测，验证同 PID 复用、多行输出、非零退出码与超时自愈重建。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/PersistentShellSession.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/backend/PersistentShellSessionTest.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/RootMoonClickerService.kt`
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
+- **下一轮接力计划**：推进 `M4-5 音量键快捷急停/暂停脚本` 或 `M1-3 多分辨率自适应缩放找图 (find_image_multi_scale)`。
