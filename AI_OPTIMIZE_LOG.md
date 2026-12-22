@@ -331,3 +331,22 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:app:testDebugUnitTest`（含 `ColorSyntaxHelperTest`）与 `:app:assembleDebug`（含 C++ `arm64-v8a` 编译）均 0 错误通过。
 - **下一轮接力计划**：推进 `M1-2 截屏帧缓冲复用池` 或 `M2-2 Lua 引擎死循环毫秒级强杀增强`。
+
+### [2026-12-22 15:42] M1-2 截屏帧缓冲复用池与内存预算管控 · v1.1.28 (VERSION_CODE=30)
+- **所属里程碑**：M1 核心视觉引擎与性能跃迁
+- **核心新增/重构内容**：
+  - 新增 `BoundedFramePool<T>` 与 `BitmapFramePool`（按最大槽位数与最大字节预算执行 LRU 淘汰、不可复用/超预算对象自动回收及运行命中率统计）。
+  - `LocalDisplayFramePump` 支持接入 `BitmapFramePool` 归还帧缓冲并在 `shutdown()` 自动清空，同时复用 `Rect` 消除每帧绘制临时对象分配；`RootMoonClickerService` 接入 `inBitmap` 零分配 PNG 解码与分辨率变化安全回退。
+  - `DisplayScreenshot` 接入 `BitmapFramePool` 并合并裁边与等比缩放为单次 `Canvas.drawBitmap` 绘制（消除中间 `cropped` Bitmap 分配）。
+  - `FloatingScreenshotStore` 新增 8MB 内存字节预算淘汰机制、`memoryBytes()` 与 `clearMemoryCache()`，并补充 `BitmapFramePoolTest` 与 `FloatingScreenshotStoreTest`。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/BitmapFramePool.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/LocalDisplayFramePump.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/RootMoonClickerService.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/DisplayScreenshot.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/FloatingScreenshotStore.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/backend/BitmapFramePoolTest.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/overlay/FloatingScreenshotStoreTest.kt`（新增）
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
+- **下一轮接力计划**：推进 `M2-2 Lua 引擎死循环毫秒级强杀增强` 或 `M2-3 Root 常驻交互式 Shell 通道复用`。

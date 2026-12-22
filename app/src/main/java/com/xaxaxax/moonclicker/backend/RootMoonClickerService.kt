@@ -43,8 +43,11 @@ class RootMoonClickerService(
     private var lastCaptureWidth: Int = 0
     @Volatile
     private var lastCaptureHeight: Int = 0
+    private val framePool = BitmapFramePool(maxEntries = 3, maxBytes = 24L * 1024L * 1024L)
+
     private val framePump = LocalDisplayFramePump(
         intervalMs = 200L,
+        bitmapPool = framePool,
         captureFrame = { captureScreenBitmap() },
     )
 
@@ -80,7 +83,25 @@ class RootMoonClickerService(
                 .start()
             val (finished, bytes) = readProcessBytesWithTimeout(proc, 3_000L)
             if (!finished || bytes.isEmpty()) return@runCatching null
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            val reusable = if (lastCaptureWidth > 0 && lastCaptureHeight > 0) {
+                framePool.acquireForDecode(lastCaptureWidth, lastCaptureHeight)
+            } else {
+                null
+            }
+            val opts = BitmapFactory.Options().apply {
+                inMutable = true
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inSampleSize = 1
+                if (reusable != null) inBitmap = reusable
+            }
+            val bmp = try {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            } catch (_: IllegalArgumentException) {
+                // 屏幕旋转或分辨率变化导致 inBitmap 尺寸不匹配时自动回退全新解码
+                framePool.release(reusable)
+                opts.inBitmap = null
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            }
             if (bmp != null && bmp.width > 0 && bmp.height > 0) {
                 lastCaptureWidth = bmp.width
                 lastCaptureHeight = bmp.height

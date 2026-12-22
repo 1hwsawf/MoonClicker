@@ -29,6 +29,7 @@ class FloatingScreenshotStore @Inject constructor(
 ) {
     private val lock = Any()
     private val history = ArrayDeque<CapturedFloatingScreenshot>()
+    private var currentMemoryBytes: Long = 0L
 
     val screenshotsDir: File
         get() = File(context.getExternalFilesDir(null) ?: context.filesDir, "floating_screenshots").also {
@@ -54,8 +55,11 @@ class FloatingScreenshotStore @Inject constructor(
         )
         synchronized(lock) {
             history.addLast(entry)
-            while (history.size > MAX_IN_MEMORY) {
-                history.removeFirst()
+            currentMemoryBytes += entry.png.size.toLong()
+            // 按条数与总内存字节预算双重淘汰，始终保留最新 1 张避免空读
+            while (history.size > MAX_IN_MEMORY || (history.size > 1 && currentMemoryBytes > maxMemoryBytes)) {
+                val evicted = history.removeFirst()
+                currentMemoryBytes = (currentMemoryBytes - evicted.png.size.toLong()).coerceAtLeast(0L)
             }
         }
         pruneDiskFiles()
@@ -70,6 +74,15 @@ class FloatingScreenshotStore @Inject constructor(
 
     fun list(): List<CapturedFloatingScreenshot> = synchronized(lock) { history.toList().reversed() }
 
+    /** 当前常驻内存中的截图字节总量。 */
+    fun memoryBytes(): Long = synchronized(lock) { currentMemoryBytes }
+
+    /** 释放内存中的截图字节缓存（不删除磁盘文件）。 */
+    fun clearMemoryCache() = synchronized(lock) {
+        history.clear()
+        currentMemoryBytes = 0L
+    }
+
     private fun pruneDiskFiles() {
         runCatching {
             val files = screenshotsDir.listFiles { f -> f.isFile && f.name.endsWith(".png") }
@@ -81,8 +94,11 @@ class FloatingScreenshotStore @Inject constructor(
         }
     }
 
+    internal var maxMemoryBytes: Long = MAX_IN_MEMORY_BYTES
+
     companion object {
         private const val MAX_IN_MEMORY = 10
+        private const val MAX_IN_MEMORY_BYTES = 8L * 1024L * 1024L
         private const val MAX_ON_DISK = 30
     }
 }

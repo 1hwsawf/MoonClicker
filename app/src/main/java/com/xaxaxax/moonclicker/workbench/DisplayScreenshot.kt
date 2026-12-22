@@ -1,7 +1,11 @@
 package com.xaxaxax.moonclicker.workbench
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import com.xaxaxax.moonclicker.backend.BitmapFramePool
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
@@ -16,6 +20,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 class DisplayScreenshot(val png: ByteArray, val width: Int, val height: Int, val imageWidth: Int, val imageHeight: Int)
 
 private val screenshotHandler by lazy { Handler(HandlerThread("WorkbenchScreenshot").apply { start() }.looper) }
+private val screenshotBitmapPool = BitmapFramePool(maxEntries = 3, maxBytes = 24L * 1024L * 1024L)
+private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
 /** [bitmap] 已轉正、縮到長邊不超過 maxEdge；[width]/[height] 是顯示器的邏輯尺寸。 */
 internal class DisplayFrame(val bitmap: Bitmap, val width: Int, val height: Int)
@@ -45,12 +51,13 @@ internal suspend fun captureFrame(service: IMoonClickerService, displayId: Int, 
                     val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
                     val bitmap = image.use {
                         val plane = it.planes[0]
-                        Bitmap.createBitmap(plane.rowStride / plane.pixelStride, h, Bitmap.Config.ARGB_8888).apply {
+                        val strideWidth = plane.rowStride / plane.pixelStride
+                        screenshotBitmapPool.acquire(strideWidth, h).apply {
                             copyPixelsFromBuffer(plane.buffer)
                         }
                     }
                     r.setOnImageAvailableListener(null, null)
-                    if (cont.isActive) cont.resume(bitmap) else bitmap.recycle()
+                    if (cont.isActive) cont.resume(bitmap) else screenshotBitmapPool.release(bitmap)
                 }, screenshotHandler)
                 if (!sink.attach(service)) cont.resume(null)
             }
@@ -60,9 +67,14 @@ internal suspend fun captureFrame(service: IMoonClickerService, displayId: Int, 
         val scale = minOf(1.0, maxEdge.toDouble() / maxOf(logical[0], logical[1]))
         val outW = (logical[0] * scale).toInt().coerceAtLeast(1)
         val outH = (logical[1] * scale).toInt().coerceAtLeast(1)
-        val cropped = Bitmap.createBitmap(frame, 0, 0, w, h)
-        val scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true)
-        listOf(frame, cropped).filter { it !== scaled }.distinct().forEach { it.recycle() }
+        // 单次 Canvas 绘制同时完成裁边与等比缩放，消除中间 cropped Bitmap 分配并将原帧归还缓冲池
+        val scaled = screenshotBitmapPool.acquire(outW, outH)
+        try {
+            val canvas = Canvas(scaled)
+            canvas.drawBitmap(frame, Rect(0, 0, w, h), Rect(0, 0, outW, outH), scalePaint)
+        } finally {
+            screenshotBitmapPool.release(frame)
+        }
         return Result.success(DisplayFrame(scaled, logical[0], logical[1]))
     } finally {
         sink.close()
@@ -78,7 +90,9 @@ internal suspend fun captureScreenshot(service: IMoonClickerService, displayId: 
             frame.bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             out.toByteArray()
         }
-        DisplayScreenshot(png, frame.width, frame.height, frame.bitmap.width, frame.bitmap.height).also { frame.bitmap.recycle() }
+        DisplayScreenshot(png, frame.width, frame.height, frame.bitmap.width, frame.bitmap.height).also {
+            screenshotBitmapPool.release(frame.bitmap)
+        }
     }
 
 private const val FRAME_TIMEOUT_MS = 3000L

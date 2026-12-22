@@ -6,7 +6,7 @@
 
 ## M1 核心视觉引擎与性能跃迁
 - [x] **M1-1 多点找色与区域找图 SIMD/ROI 步长加速**：优化 `VisionMatcher.cpp` 的像素遍历与 ROI 边界预裁剪，减少无用颜色空间转换与拷贝开销。
-- [ ] **M1-2 [P0] 截屏帧缓冲复用池**：优化 `LocalDisplayFramePump` 与 `FloatingScreenshotStore` 的 Bitmap/Buffer 复用（`inBitmap`），降低高频截屏场景 GC 抖动与 OOM 风险。
+- [x] **M1-2 [P0] 截屏帧缓冲复用池**：优化 `LocalDisplayFramePump` 与 `FloatingScreenshotStore` 的 Bitmap/Buffer 复用（`inBitmap`），降低高频截屏场景 GC 抖动与 OOM 风险。
 - [ ] **M1-3 [P0] 多分辨率自适应缩放找图 (`find_image_multi_scale`)**：在 `VisionMatcher` 中支持自动按目标分辨率/比例多尺度匹配模板，解决跨机型与不同长宽比适配。
 - [ ] **M1-4 [P1] x86/x86_64 多点找色 SSE2/AVX2 向量化加速**：为 `VisionMatcher::findMultiColor` 补充 x86 家族 SIMD 路径，与 ARM64 NEON 保持同级性能。
 - [ ] **M1-5 [P1] `NativeImageReader` 动态帧率节流**：将固定 80ms（12.5fps）节流改为按脚本状态自适应（静止降频省电、找图升频提速）。

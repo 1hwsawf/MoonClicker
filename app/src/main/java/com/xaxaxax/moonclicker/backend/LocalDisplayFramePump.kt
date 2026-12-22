@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class LocalDisplayFramePump(
     private val intervalMs: Long,
+    private val bitmapPool: BitmapFramePool? = null,
     private val captureFrame: () -> Bitmap?,
 ) {
     private data class SinkEntry(
@@ -48,6 +49,7 @@ class LocalDisplayFramePump(
         val keys = sinks.keys.toList()
         keys.forEach { detach(it) }
         stopWorker()
+        bitmapPool?.clear()
     }
 
     /**
@@ -101,6 +103,7 @@ class LocalDisplayFramePump(
                     if (drawableBmp != null) {
                         try {
                             val entries = sinks.values.toList()
+                            val dst = Rect()
                             for (entry in entries) {
                                 if (workerGeneration != myGen) break
                                 if (!entry.surface.isValid) {
@@ -110,7 +113,7 @@ class LocalDisplayFramePump(
                                 runCatching {
                                     val canvas = entry.surface.lockCanvas(null) ?: return@runCatching
                                     try {
-                                        val dst = Rect(0, 0, canvas.width, canvas.height)
+                                        dst.set(0, 0, canvas.width, canvas.height)
                                         canvas.drawBitmap(drawableBmp, null, dst, null)
                                     } finally {
                                         entry.surface.unlockCanvasAndPost(canvas)
@@ -120,7 +123,11 @@ class LocalDisplayFramePump(
                                 }
                             }
                         } finally {
-                            if (!drawableBmp.isRecycled) drawableBmp.recycle()
+                            if (bitmapPool != null) {
+                                bitmapPool.release(drawableBmp)
+                            } else if (!drawableBmp.isRecycled) {
+                                drawableBmp.recycle()
+                            }
                         }
                     }
                 }
