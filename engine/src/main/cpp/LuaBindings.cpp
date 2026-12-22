@@ -140,6 +140,9 @@ void pushHit(lua_State *L, const VisionHit &hit) {
         lua_pushstring(L, hit.text.c_str());
         lua_setfield(L, -2, "text");
     }
+    if (hit.matchedScale > 0.0) {
+        set("matched_scale", hit.matchedScale);
+    }
 }
 
 /** `vision.read`/`read_lines` 的一項（TextLine）：confidence 是 OCR 的信心度。 */
@@ -433,6 +436,140 @@ int lua_vision_find(lua_State *L) {
     if (matchOnce(L, runtime, requests, ocrFor(L, runtime, requests)) < 0) {
         lua_pushnil(L);
     }
+    return 1;
+}
+
+MultiScaleRequest readMultiScaleRequest(lua_State *L, int index, int optsIndex, ScriptRuntime *runtime) {
+    MultiScaleRequest req;
+    int tableIdx = 0;
+
+    if (lua_isstring(L, index)) {
+        req.imagePath = runtime->vision().resolvePath(lua_tostring(L, index));
+        if (optsIndex > 0 && lua_istable(L, optsIndex)) {
+            tableIdx = optsIndex;
+        }
+    } else if (lua_istable(L, index)) {
+        tableIdx = index;
+        lua_getfield(L, index, "image");
+        if (!lua_isstring(L, -1)) {
+            lua_pop(L, 1);
+            luaL_error(L, "vision.find_image_multi_scale requires `image` path");
+        }
+        req.imagePath = runtime->vision().resolvePath(lua_tostring(L, -1));
+        lua_pop(L, 1);
+    } else {
+        luaL_argerror(L, index, "expected image path string or options table");
+    }
+
+    if (tableIdx > 0) {
+        lua_getfield(L, tableIdx, "threshold");
+        if (lua_isnumber(L, -1)) req.threshold = lua_tonumber(L, -1);
+        lua_pop(L, 1);
+
+        lua_getfield(L, tableIdx, "min_scale");
+        if (lua_isnumber(L, -1)) req.minScale = lua_tonumber(L, -1);
+        lua_pop(L, 1);
+
+        lua_getfield(L, tableIdx, "max_scale");
+        if (lua_isnumber(L, -1)) req.maxScale = lua_tonumber(L, -1);
+        lua_pop(L, 1);
+
+        lua_getfield(L, tableIdx, "steps");
+        if (lua_isnumber(L, -1)) req.steps = static_cast<int>(lua_tointeger(L, -1));
+        lua_pop(L, 1);
+
+        lua_getfield(L, tableIdx, "base_width");
+        if (lua_isnumber(L, -1)) req.baseWidth = static_cast<int>(lua_tointeger(L, -1));
+        lua_pop(L, 1);
+
+        lua_getfield(L, tableIdx, "base_height");
+        if (lua_isnumber(L, -1)) req.baseHeight = static_cast<int>(lua_tointeger(L, -1));
+        lua_pop(L, 1);
+
+        lua_getfield(L, tableIdx, "gray");
+        if (lua_isboolean(L, -1)) req.gray = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+
+        lua_getfield(L, tableIdx, "early_stop");
+        if (lua_isboolean(L, -1)) req.earlyStop = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+
+        lua_getfield(L, tableIdx, "use_scale_cache");
+        if (lua_isboolean(L, -1)) req.useScaleCache = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+
+        lua_getfield(L, tableIdx, "roi");
+        req.hasRoi = readRect(L, lua_gettop(L), req.roi);
+        lua_pop(L, 1);
+
+        lua_getfield(L, tableIdx, "scales");
+        if (lua_istable(L, -1)) {
+            lua_Integer len = static_cast<lua_Integer>(lua_rawlen(L, -1));
+            req.scales.reserve(static_cast<size_t>(std::max<lua_Integer>(0, len)));
+            for (lua_Integer i = 1; i <= len; ++i) {
+                lua_rawgeti(L, -1, i);
+                if (lua_isnumber(L, -1)) {
+                    req.scales.push_back(lua_tonumber(L, -1));
+                }
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+    }
+
+    if (req.minScale > req.maxScale) {
+        std::swap(req.minScale, req.maxScale);
+    }
+    return req;
+}
+
+int lua_vision_find_image_multi_scale(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    int optsIdx = (lua_isstring(L, 1) && lua_istable(L, 2)) ? 2 : 0;
+    MultiScaleRequest req = readMultiScaleRequest(L, 1, optsIdx, runtime);
+    requireVision(L, runtime);
+
+    VisionHit hit = runtime->vision().findImageMultiScale(req);
+    VisionRequest reportReq;
+    reportReq.imagePath = req.imagePath;
+    reportHits(runtime, {reportReq}, {hit});
+
+    if (!hit.found) {
+        lua_pushnil(L);
+        return 1;
+    }
+    pushHit(L, hit);
+    return 1;
+}
+
+int lua_vision_wait_image_multi_scale(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    bool strWithOpts = (lua_isstring(L, 1) && lua_istable(L, 2));
+    MultiScaleRequest req = readMultiScaleRequest(L, 1, strWithOpts ? 2 : 0, runtime);
+    int timeoutArg = strWithOpts ? 3 : 2;
+    int stepArg = strWithOpts ? 4 : 3;
+    long timeoutMs = readTimeout(L, timeoutArg);
+    long stepMs = readStep(L, stepArg);
+    requireVision(L, runtime);
+
+    VisionRequest reportReq;
+    reportReq.imagePath = req.imagePath;
+    VisionHit matchedHit;
+    bool found = pollFrames(L, runtime, timeoutMs, stepMs, [&]() {
+        VisionHit hit = runtime->vision().findImageMultiScale(req);
+        reportHits(runtime, {reportReq}, {hit});
+        if (hit.found) {
+            matchedHit = hit;
+            return true;
+        }
+        return false;
+    });
+
+    if (!found) {
+        lua_pushnil(L);
+        return 1;
+    }
+    pushHit(L, matchedHit);
     return 1;
 }
 
@@ -1644,6 +1781,8 @@ const luaL_Reg kVision[] = {
         {"find",     lua_vision_find},
         {"find_any", lua_vision_find_any},
         {"find_all", lua_vision_find_all},
+        {"find_image_multi_scale", lua_vision_find_image_multi_scale},
+        {"wait_image_multi_scale", lua_vision_wait_image_multi_scale},
         {"read",     lua_vision_read},
         {"read_lines", lua_vision_read_lines},
         {"wait",     lua_vision_wait},

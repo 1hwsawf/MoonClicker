@@ -376,6 +376,160 @@ std::vector<std::vector<VisionHit>> VisionMatcher::matchEach(const std::vector<V
     return hits;
 }
 
+VisionHit VisionMatcher::findImageMultiScale(const MultiScaleRequest &request) {
+    cv::Mat frame = snapshot();
+    if (frame.empty() || request.imagePath.empty()) return {};
+
+    VisionRequest baseReq;
+    baseReq.imagePath = request.imagePath;
+    baseReq.gray = request.gray;
+    baseReq.scale = 1.0;
+    cv::Mat baseTemplate = templateFor(baseReq);
+    if (baseTemplate.empty()) return {};
+
+    cv::Mat target;
+    double logicalOffsetX = 0.0;
+    double logicalOffsetY = 0.0;
+    if (request.hasRoi && request.roi.width > 0 && request.roi.height > 0) {
+        cv::Rect roiRect = clampRoi(frame, true, request.roi);
+        if (roiRect.empty()) return {};
+        target = frame(roiRect);
+        logicalOffsetX = roiRect.x;
+        logicalOffsetY = roiRect.y;
+    } else {
+        target = frame;
+    }
+
+    if (request.gray) {
+        cv::Mat grayTarget;
+        if (target.channels() == 4) {
+            cv::cvtColor(target, grayTarget, cv::COLOR_RGBA2GRAY);
+        } else if (target.channels() == 3) {
+            cv::cvtColor(target, grayTarget, cv::COLOR_RGB2GRAY);
+        } else {
+            grayTarget = target;
+        }
+        target = grayTarget;
+    }
+
+    constexpr double kMinValidScale = 0.1;
+    constexpr double kMaxValidScale = 4.0;
+    constexpr double kDedupEps = 0.005;
+    std::vector<double> candidates;
+    candidates.reserve(32);
+
+    auto pushScale = [&](double s) {
+        if (!std::isfinite(s) || s < kMinValidScale || s > kMaxValidScale) return;
+        for (double existing : candidates) {
+            if (std::abs(existing - s) < kDedupEps) return;
+        }
+        candidates.push_back(s);
+    };
+
+    // 1. 快取比例優先：同一張圖在固定裝置上大多只需 1 次比對即命中
+    if (request.useScaleCache) {
+        std::lock_guard<std::mutex> lock(scaleHintMutex);
+        auto it = lastBestScale.find(request.imagePath);
+        if (it != lastBestScale.end()) {
+            pushScale(it->second);
+        }
+    }
+
+    // 2. 基準解析度錨點（若腳本提供了截圖時的 base_width / base_height）
+    if (request.baseWidth > 0 || request.baseHeight > 0) {
+        double sx = request.baseWidth > 0 ? static_cast<double>(frame.cols) / request.baseWidth : 0.0;
+        double sy = request.baseHeight > 0 ? static_cast<double>(frame.rows) / request.baseHeight : 0.0;
+        if (sx > 0.0 && sy > 0.0) {
+            double avg = (sx + sy) * 0.5;
+            pushScale(avg);
+            pushScale(sx);
+            pushScale(sy);
+            pushScale(avg * 0.95);
+            pushScale(avg * 1.05);
+        } else {
+            double anchor = sx > 0.0 ? sx : sy;
+            pushScale(anchor);
+            pushScale(anchor * 0.95);
+            pushScale(anchor * 1.05);
+        }
+    }
+
+    // 3. 顯式尺度列表，或區間內居中由內向外展開
+    if (!request.scales.empty()) {
+        for (double s : request.scales) {
+            pushScale(s);
+        }
+    } else {
+        double minS = std::clamp(request.minScale, kMinValidScale, kMaxValidScale);
+        double maxS = std::clamp(request.maxScale, minS, kMaxValidScale);
+        int count = std::clamp(request.steps, 1, 25);
+        std::vector<double> sweep;
+        sweep.reserve(static_cast<size_t>(count));
+        if (count == 1 || std::abs(maxS - minS) < kDedupEps) {
+            sweep.push_back((minS + maxS) * 0.5);
+        } else {
+            double step = (maxS - minS) / static_cast<double>(count - 1);
+            for (int i = 0; i < count; ++i) {
+                sweep.push_back(minS + step * i);
+            }
+        }
+        double pivot = (1.0 >= minS && 1.0 <= maxS) ? 1.0 : (minS + maxS) * 0.5;
+        std::stable_sort(sweep.begin(), sweep.end(), [pivot](double a, double b) {
+            return std::abs(a - pivot) < std::abs(b - pivot);
+        });
+        for (double s : sweep) {
+            pushScale(s);
+        }
+    }
+
+    VisionHit bestHit;
+    const double earlyStopThreshold = std::max(request.threshold, 0.94);
+
+    for (double s : candidates) {
+        int scaledW = static_cast<int>(std::lround(baseTemplate.cols * s));
+        int scaledH = static_cast<int>(std::lround(baseTemplate.rows * s));
+        if (scaledW < 4 || scaledH < 4 || scaledW > target.cols || scaledH > target.rows) {
+            continue;
+        }
+
+        cv::Mat scaledTpl;
+        if (std::abs(s - 1.0) < 0.002) {
+            scaledTpl = baseTemplate;
+        } else {
+            int interp = (s < 1.0) ? cv::INTER_AREA : cv::INTER_LINEAR;
+            cv::resize(baseTemplate, scaledTpl, cv::Size(scaledW, scaledH), 0, 0, interp);
+        }
+
+        cv::Mat result;
+        cv::matchTemplate(target, scaledTpl, result, cv::TM_CCOEFF_NORMED);
+        double minVal = 0.0, maxVal = 0.0;
+        cv::Point minLoc, maxLoc;
+        cv::minMaxLoc(result, &minVal, &maxVal, &minLoc, &maxLoc);
+
+        if (maxVal >= request.threshold && maxVal > bestHit.confidence) {
+            bestHit.found = true;
+            bestHit.x = logicalOffsetX + maxLoc.x;
+            bestHit.y = logicalOffsetY + maxLoc.y;
+            bestHit.w = scaledTpl.cols;
+            bestHit.h = scaledTpl.rows;
+            bestHit.cx = bestHit.x + bestHit.w / 2.0;
+            bestHit.cy = bestHit.y + bestHit.h / 2.0;
+            bestHit.confidence = maxVal;
+            bestHit.matchedScale = s;
+            if (request.earlyStop && maxVal >= earlyStopThreshold) {
+                break;
+            }
+        }
+    }
+
+    if (bestHit.found && request.useScaleCache) {
+        std::lock_guard<std::mutex> lock(scaleHintMutex);
+        lastBestScale[request.imagePath] = bestHit.matchedScale;
+    }
+
+    return bestHit;
+}
+
 namespace {
 
 struct PreparedColor {

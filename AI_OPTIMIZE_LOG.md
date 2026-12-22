@@ -399,3 +399,19 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
 - **下一轮接力计划**：推进 `M1-3 多分辨率自适应缩放找图 (find_image_multi_scale)` 或 `M8-2 前台保活通知与异常自恢复强化`。
+
+### [2026-12-22 20:25] M1-3 多分辨率自适应缩放找图 (find_image_multi_scale) · v1.1.32 (VERSION_CODE=34)
+- **所属里程碑**：M1 底层视觉与截屏引擎性能突破
+- **核心新增/重构内容**：
+  - 在 `VisionMatcher` 新增 `MultiScaleRequest` 与 `findImageMultiScale(...)`，支持按「上次命中缓存比例 → 基准分辨率（`base_width`/`base_height`）锚点及 ±5% 微调 → 显式 `scales` 列表或居中由内向外多尺度扫描」三级优先级自适应缩放模板，并支持 ROI 预裁剪、灰度加速与高置信度（`>= max(threshold, 0.94)`）提前终止。
+  - 在 `VisionHit` 新增 `matchedScale` 字段，并在 `LuaBindings.cpp` 暴露 `vision.find_image_multi_scale` 与 `vision.wait_image_multi_scale`（兼容字符串简写与完整配置表，命中结果附带 `matched_scale`）。
+  - 新增 Kotlin 同构尺度调度器 `MultiScalePlanHelper` 与 `MultiScalePlanHelperTest`（5 项单元测试覆盖缓存优先、锚点推算、居中展开、去重过滤与尺寸越界保护）。
+- **修改文件清单**：
+  - `engine/src/main/cpp/VisionMatcher.h`
+  - `engine/src/main/cpp/VisionMatcher.cpp`
+  - `engine/src/main/cpp/LuaBindings.cpp`
+  - `app/src/main/java/com/xaxaxax/moonclicker/vision/MultiScalePlanHelper.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/vision/MultiScalePlanHelperTest.kt`（新增）
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:engine:buildCMakeDebug[arm64-v8a]`、`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
+- **下一轮接力计划**：推进 `M8-2 前台保活通知与异常自恢复强化`。

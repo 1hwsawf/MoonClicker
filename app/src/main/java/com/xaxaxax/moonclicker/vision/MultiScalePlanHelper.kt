@@ -1,0 +1,108 @@
+package com.xaxaxax.moonclicker.vision
+
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * 多分辨率自适应找图的尺度调度规划器（与 C++ `VisionMatcher::findImageMultiScale` 保持同构算法）。
+ *
+ * 调度优先级：
+ * 1. 上次命中的缓存尺度（[cachedScale]）——命中率最高，稳定场景可 O(1) 首轮命中；
+ * 2. 基于模板基准分辨率（[baseWidth]/[baseHeight]）推算的目标缩放锚点及其 ±5% 微调；
+ * 3. 显式尺度列表（[explicitScales]）或区间 `[minScale, maxScale]` 内居中由内向外展开的候选序列。
+ */
+object MultiScalePlanHelper {
+
+    const val MIN_VALID_SCALE = 0.1
+    const val MAX_VALID_SCALE = 4.0
+    const val MAX_STEPS = 25
+    const val DEDUP_EPSILON = 0.005
+    const val MIN_TEMPLATE_SIDE_PX = 4
+
+    data class PlanConfig(
+        val frameWidth: Int,
+        val frameHeight: Int,
+        val minScale: Double = 0.5,
+        val maxScale: Double = 1.5,
+        val steps: Int = 9,
+        val explicitScales: List<Double> = emptyList(),
+        val baseWidth: Int = 0,
+        val baseHeight: Int = 0,
+        val cachedScale: Double? = null,
+        val useScaleCache: Boolean = true,
+    )
+
+    fun buildCandidateScales(config: PlanConfig): List<Double> {
+        val candidates = mutableListOf<Double>()
+
+        fun pushScale(raw: Double) {
+            if (!raw.isFinite() || raw < MIN_VALID_SCALE || raw > MAX_VALID_SCALE) return
+            if (candidates.none { abs(it - raw) < DEDUP_EPSILON }) {
+                candidates.add(raw)
+            }
+        }
+
+        // 1. 缓存尺度优先
+        if (config.useScaleCache && config.cachedScale != null) {
+            pushScale(config.cachedScale)
+        }
+
+        // 2. 基准分辨率锚点及其 ±5% 微调
+        if (config.frameWidth > 0 && config.frameHeight > 0 &&
+            (config.baseWidth > 0 || config.baseHeight > 0)
+        ) {
+            val sx = if (config.baseWidth > 0) config.frameWidth.toDouble() / config.baseWidth else 0.0
+            val sy = if (config.baseHeight > 0) config.frameHeight.toDouble() / config.baseHeight else 0.0
+            if (sx > 0.0 && sy > 0.0) {
+                val avg = (sx + sy) * 0.5
+                pushScale(avg)
+                pushScale(sx)
+                pushScale(sy)
+                pushScale(avg * 0.95)
+                pushScale(avg * 1.05)
+            } else {
+                val anchor = if (sx > 0.0) sx else sy
+                pushScale(anchor)
+                pushScale(anchor * 0.95)
+                pushScale(anchor * 1.05)
+            }
+        }
+
+        // 3. 显式尺度列表或居中由内向外扫描
+        if (config.explicitScales.isNotEmpty()) {
+            config.explicitScales.forEach(::pushScale)
+        } else {
+            val minS = config.minScale.coerceIn(MIN_VALID_SCALE, MAX_VALID_SCALE)
+            val maxS = config.maxScale.coerceIn(minS, MAX_VALID_SCALE)
+            val count = config.steps.coerceIn(1, MAX_STEPS)
+            val sweep = if (count == 1 || abs(maxS - minS) < DEDUP_EPSILON) {
+                listOf((minS + maxS) * 0.5)
+            } else {
+                val step = (maxS - minS) / (count - 1)
+                List(count) { i -> minS + step * i }
+            }
+            val pivot = if (1.0 in minS..maxS) 1.0 else (minS + maxS) * 0.5
+            sweep.sortedBy { abs(it - pivot) }.forEach(::pushScale)
+        }
+
+        return candidates
+    }
+
+    /**
+     * 判断在 [scale] 下缩放后的模板尺寸是否满足最小边长且不越出目标区域。
+     */
+    fun scaledTemplateSizeOrNull(
+        templateWidth: Int,
+        templateHeight: Int,
+        targetWidth: Int,
+        targetHeight: Int,
+        scale: Double,
+    ): Pair<Int, Int>? {
+        if (!scale.isFinite() || scale <= 0.0) return null
+        val w = (templateWidth * scale).roundToInt()
+        val h = (templateHeight * scale).roundToInt()
+        if (w < MIN_TEMPLATE_SIDE_PX || h < MIN_TEMPLATE_SIDE_PX) return null
+        if (w > targetWidth || h > targetHeight) return null
+        return w to h
+    }
+}

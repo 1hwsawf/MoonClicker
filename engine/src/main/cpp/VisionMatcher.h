@@ -41,6 +41,28 @@ struct VisionHit {
     double confidence = 0;
     /** 文字請求命中的那一整行的辨識結果。 */
     std::string text;
+    /** 多尺度找圖命中的實際縮放倍數（一般找圖為 0）。 */
+    double matchedScale = 0.0;
+};
+
+/**
+ * 多尺度模板找圖請求：針對不同解析度/DPI 裝置自動縮放模板並搜尋最佳命中。
+ * 可指定顯式 `scales` 列表、基準解析度 `baseWidth`/`baseHeight`，或範圍 `[minScale, maxScale]` + `steps`。
+ */
+struct MultiScaleRequest {
+    std::string imagePath;
+    double threshold = 0.8;
+    double minScale = 0.5;
+    double maxScale = 1.5;
+    int steps = 9;
+    std::vector<double> scales;   // 若非空，優先使用顯式縮放倍數列表
+    int baseWidth = 0;            // 模板截圖時的基準寬度（可選，會推算目標縮放比例並優先嘗試）
+    int baseHeight = 0;           // 模板截圖時的基準高度（可選）
+    bool gray = false;
+    bool hasRoi = false;
+    cv::Rect roi;
+    bool earlyStop = true;        // 高信心度（>= max(threshold, 0.94)）時提前中止其餘尺度掃描
+    bool useScaleCache = true;    // 優先嘗試該模板上次命中的最佳縮放比例
 };
 
 /** 單一顏色規格（RGB 及可選的各通道容差偏移，例如 `#FF0000-#101010`）。 */
@@ -125,6 +147,12 @@ public:
      */
     std::vector<VisionHit> findAll(const VisionRequest &request, Ocr *ocr = nullptr);
 
+    /**
+     * 多尺度自適應模板比對：依優先序（快取比例 -> 基準解析度錨點 -> 居中由內向外掃描）
+     * 縮放模板並比對最新影格，回傳全域最高信心的命中結果（附帶 matchedScale）。
+     */
+    VisionHit findImageMultiScale(const MultiScaleRequest &request);
+
     static constexpr size_t kMaxHits = 100;
 
     /**
@@ -206,6 +234,9 @@ private:
 
     std::mutex cacheMutex;
     std::unordered_map<std::string, cv::Mat> cache;
+
+    std::mutex scaleHintMutex;
+    std::unordered_map<std::string, double> lastBestScale;
 
     // 固定影格只在腳本執行緒讀寫，不需要鎖。
     bool framePinned = false;
