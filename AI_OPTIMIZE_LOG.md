@@ -473,3 +473,18 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:engine:buildCMakeDebug[arm64-v8a]`、`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
 - **下一轮接力计划**：推进 `M3-5 无障碍节点链式查询与超时等待 (node.*)`。
+
+### [2026-12-22 23:38] M3-5 无障碍节点链式查询与超时等待 (node.*) · v1.1.36 (VERSION_CODE=38)
+- **所属里程碑**：M3 实战级 Lua 自动化生态
+- **核心新增/重构内容**：
+  - 新增 `engine/src/main/cpp/NodeModule.h` 并在 `LuaBindings.cpp` 注册全局 `node` 模块（与既有 `ui.*` 100% 兼容并行）：支持不可变流式链式选择器（`text` / `textContains` / `textMatches` / `desc` / `descContains` / `id` / `idContains` / `className` / `packageName` / `clickable` / `enabled` / `checked` / `boundsInside` / `depth` / `index`），支持 `findOne`、`findAll`、`exists`、`count`、`waitFor`、`waitGone` 与一键 `:click(timeout_ms)`。
+  - 返回的节点对象完整保留原始坐标与属性，并内置 `bounds()`、`center()`、`click(opts)`（支持拟人点击）、`longClick()`、`setText()`（自动联动 `input.type` 支持中文/Emoji）、`parent()`、`clickableParent()`、`child()` 与子树 `findOne`/`findAll`。
+  - 新增 Kotlin 同构节点树解析与查询器 `NodeSelectorHelper` 及 `NodeSelectorHelperTest` 单元测试。
+- **修改文件清单**：
+  - `engine/src/main/cpp/NodeModule.h`（新增）
+  - `engine/src/main/cpp/LuaBindings.cpp`
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/NodeSelectorHelper.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/NodeSelectorHelperTest.kt`（新增）
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:engine:buildCMakeDebug[arm64-v8a]`、`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
+- **下一轮接力计划**：推进 `M2-0 注入通道故障自动降级与无感恢复`（跨过午夜 00:00 后同步执行每日自动发版上传至 Google Drive `xq` 目录）。

@@ -4,6 +4,7 @@
 #include "JsonString.h"
 #include "ScriptRuntime.h"
 #include "UiModule.h"
+#include "NodeModule.h"
 
 #include <android/keycodes.h>
 
@@ -1819,6 +1820,33 @@ void registerUi(lua_State *L, ScriptRuntime *runtime) {
     lua_setglobal(L, "ui");
 }
 
+/** 執行 [kNodeModuleSource]，把它回傳的鏈式選擇器模組設成全域 `node`。 */
+void registerNode(lua_State *L, ScriptRuntime *runtime) {
+    if (luaL_loadbuffer(L, kNodeModuleSource, strlen(kNodeModuleSource), "=node") != LUA_OK) {
+        lua_error(L);
+    }
+    lua_pushlightuserdata(L, runtime);
+    lua_pushcclosure(L, lua_ui_tree_json, 1);
+    lua_pushcfunction(L, lua_ui_now_ms);
+    lua_getfield(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
+    lua_getfield(L, -1, "cjson");
+    lua_getfield(L, -1, "decode");
+    lua_replace(L, -3);  // decode 取代 package.loaded
+    lua_pop(L, 1);       // cjson 表
+    lua_pushlightuserdata(L, runtime);
+    lua_pushcclosure(L, lua_sleep, 1);
+    lua_pushlightuserdata(L, runtime);
+    lua_pushcclosure(L, lua_input_tap, 1);
+    lua_pushlightuserdata(L, runtime);
+    lua_pushcclosure(L, lua_input_human_tap, 1);
+    lua_pushlightuserdata(L, runtime);
+    lua_pushcclosure(L, lua_input_swipe, 1);
+    lua_pushlightuserdata(L, runtime);
+    lua_pushcclosure(L, lua_input_type, 1);
+    lua_call(L, 8, 1);
+    lua_setglobal(L, "node");
+}
+
 // --- 註冊 ------------------------------------------------------------------
 
 /** 把 [functions] 註冊成一個全域表，每個函式都帶 runtime 當 upvalue。 */
@@ -2456,6 +2484,7 @@ void registerApi(lua_State *L, ScriptRuntime *runtime) {
     registerModule(L, runtime, "http", kHttp);
     registerModule(L, runtime, "uci", kUci);
     registerUi(L, runtime);
+    registerNode(L, runtime);
 }
 
 }  // namespace moonclicker

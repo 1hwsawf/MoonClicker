@@ -31,7 +31,7 @@
 - [x] **M3-2 本地持久化 KV 存储扩展 (`data.*`)**：新增 `data.get`、`data.remove`、`data.keys`、`data.clear`。
 - [x] **M3-3 剪贴板与设备状态增强 (`device.*`)**：新增 `device.get_clipboard`、`device.set_clipboard`、`device.battery`、`device.screen_size`、`device.vibrate`。
 - [x] **M3-4 Lua 脚本异常精准堆栈定位**：捕获并结构化输出出错 Lua 文件名、行号与前后 3 行源码上下文。
-- [ ] **M3-5 [P0] 无障碍节点链式查询与超时等待 (`node.*`)**：支持按 `text`/`desc`/`id`/`className` 查找、点击、读取边界与 `waitFor` 超时重试。
+- [x] **M3-5 [P0] 无障碍节点链式查询与超时等待 (`node.*`)**：支持按 `text`/`desc`/`id`/`className` 查找、点击、读取边界与 `waitFor` 超时重试。
 - [x] **M3-6 [P0] 多点找色快捷封装与色差工具 (`color.*`)**：支持 `0xRRGGBB` 十六进制、大漠/按键精灵风格偏移字符串与色差计算。
 - [x] **M3-7 [P0] 中文与 Emoji 文本输入增强 (`input.type`)**：通过无障碍 `ACTION_SET_TEXT` 或剪贴板粘贴突破 `input text` 仅支持 ASCII 的限制。
 - [ ] **M3-8 [P1] `app.*` 应用控制扩展**：新增 `app.current`（前台包名/Activity）、`app.force_stop`（强停应用）与已安装应用查询。
