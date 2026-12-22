@@ -19,6 +19,7 @@ import com.xaxaxax.moonclicker.notification.GuardConfig
 import com.xaxaxax.moonclicker.notification.GuardDecision
 import com.xaxaxax.moonclicker.notification.ScriptStatusNotifier
 import com.xaxaxax.moonclicker.backend.MoonClickerAccessibilityService
+import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.overlay.VolumeKeyEmergencyStopper
 import com.xaxaxax.moonclicker.overlay.VolumeKeyTriggerResult
@@ -103,6 +104,15 @@ class MoonClickerApplication : Application() {
         CrashLogManager.installGlobalHandler(this, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
         MoonClickerAccessibilityService.onVolumeDownStop = { handleVolumeDownShortcut() }
+        MoonClickerAccessibilityService.onServiceDisconnected = {
+            if (appSettings.workMode.value == WorkMode.ACCESSIBILITY) {
+                Timber.w("Accessibility service disconnected while in ACCESSIBILITY work mode")
+                scriptStatusNotifier.showProtectionAlert(
+                    "无障碍服务异常断连",
+                    "检测到无障碍服务被系统关闭或回收，请前往系统无障碍设置重新开启开关以恢复运行。",
+                )
+            }
+        }
         // 兼容 Shizuku / Root 模式：无需开启无障碍也能监听系统音量降低广播实现一键急停或暂停
         val volumeReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {

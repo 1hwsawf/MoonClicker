@@ -435,3 +435,21 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
 - **下一轮接力计划**：推进 `M2-1 无障碍服务断连监听与友好恢复提示`。
+
+### [2026-12-22 22:15] M2-1 无障碍服务断连监听与主页/悬浮窗友好恢复引导 · v1.1.34 (VERSION_CODE=36)
+- **所属里程碑**：M2 注入通道与底层架构稳定性
+- **核心新增/重构内容**：
+  - 新增 `AccessibilityHealthMonitor` 健康状态机与系统设置解析器，精准区分 `CONNECTED`、`NOT_ENABLED`、`DISCONNECTED_ZOMBIE`（系统开关仍开但服务被强杀/回收）与 `INTERRUPTED` 四态，并提供一键直达系统无障碍设置入口。
+  - 增强 `MoonClickerAccessibilityService` 生命周期追踪（`onServiceConnected` / `onInterrupt` / `onUnbind` / `onDestroy`），暴露 `lifecycleEventFlow`、`wasEverConnected`、`wasInterrupted`、`disconnectCount` 与全局断连回调；在 `MoonClickerApplication` 中接入断连高可见提醒通知。
+  - 在 `ScriptsViewModel` 与 `ScriptsScreen` 顶部接入响应式 `AccessibilityRecoveryBanner` 恢复卡片（仅无障碍模式未连接时展示），并在 `FloatingControlService` 悬浮胶囊中增加红色断连警示点与展开卡片「⚠ 无障碍已断连 · 点此恢复」一键跳转条；补充 `AccessibilityHealthMonitorTest` 7 项单元测试。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/AccessibilityHealthMonitor.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/backend/AccessibilityHealthMonitorTest.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/MoonClickerAccessibilityService.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/MoonClickerApplication.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scripts/ScriptsViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scripts/ScriptsScreen.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/FloatingControlService.kt`
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
+- **下一轮接力计划**：推进 `M3-7 中文与 Emoji 文本输入增强 (input.type)`。

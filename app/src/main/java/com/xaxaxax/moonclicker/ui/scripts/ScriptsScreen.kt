@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -72,6 +74,8 @@ import com.xaxaxax.moonclicker.script.RemoteZipItem
 import com.xaxaxax.moonclicker.script.ScriptSubscription
 import com.xaxaxax.moonclicker.ui.component.ShizukuSetupDialog
 import com.xaxaxax.moonclicker.ui.component.ShizukuStatusBar
+import com.xaxaxax.moonclicker.backend.AccessibilityHealthMonitor
+import com.xaxaxax.moonclicker.backend.AccessibilityHealthState
 import com.xaxaxax.moonclicker.ui.theme.MoonClickerTheme
 import java.io.File
 
@@ -107,6 +111,7 @@ fun ScriptsScreen(
     ScriptsScreenContent(
         uiState = uiState,
         onShizukuAction = { showShizukuSetup = true },
+        onOpenAccessibilitySettings = { AccessibilityHealthMonitor.openAccessibilitySettings(context) },
         onRefresh = viewModel::refresh,
         onImport = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
         onPlay = { viewModel.run(it) },
@@ -132,6 +137,7 @@ fun ScriptsScreen(
 fun ScriptsScreenContent(
     uiState: ScriptsUiState = ScriptsUiState(),
     onShizukuAction: () -> Unit = {},
+    onOpenAccessibilitySettings: () -> Unit = {},
     onRefresh: () -> Unit = {},
     onImport: () -> Unit = {},
     onPlay: (Script) -> Unit = {},
@@ -270,6 +276,13 @@ fun ScriptsScreenContent(
                 .padding(padding)
         ) {
             ShizukuStatusBar(status = uiState.shizukuStatus, onActionClick = onShizukuAction)
+
+            if (AccessibilityHealthMonitor.shouldShowRecoveryBanner(uiState.workMode, uiState.accessibilityHealth)) {
+                AccessibilityRecoveryBanner(
+                    state = uiState.accessibilityHealth,
+                    onRecover = onOpenAccessibilitySettings,
+                )
+            }
 
             if (uiState.scripts.isEmpty()) {
                 EmptyState(uiState.scriptsPath, onShowExamples)
@@ -816,4 +829,55 @@ private fun RemoteZipPickerDialog(
             }
         },
     )
+}
+
+
+@Composable
+private fun AccessibilityRecoveryBanner(
+    state: AccessibilityHealthState,
+    onRecover: () -> Unit,
+) {
+    val isUrgent = state == AccessibilityHealthState.DISCONNECTED_ZOMBIE ||
+        state == AccessibilityHealthState.INTERRUPTED
+    val containerColor = if (isUrgent) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.tertiaryContainer
+    }
+    val contentColor = if (isUrgent) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onTertiaryContainer
+    }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = AccessibilityHealthMonitor.bannerTitle(state),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = contentColor,
+                )
+                Text(
+                    text = AccessibilityHealthMonitor.bannerDescription(state),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = contentColor.copy(alpha = 0.9f),
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            FilledTonalButton(onClick = onRecover) {
+                Text(AccessibilityHealthMonitor.bannerActionLabel(state))
+            }
+        }
+    }
 }

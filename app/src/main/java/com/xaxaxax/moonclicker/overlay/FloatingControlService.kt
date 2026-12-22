@@ -40,6 +40,9 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.xaxaxax.moonclicker.R
+import com.xaxaxax.moonclicker.backend.AccessibilityHealthMonitor
+import com.xaxaxax.moonclicker.backend.MoonClickerAccessibilityService
+import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.script.ScriptStore
@@ -98,6 +101,7 @@ class FloatingControlService : Service() {
     private var pauseBtn: MinimalActionButton? = null
     private var stopBtn: MinimalActionButton? = null
     private var hideBtn: MinimalActionButton? = null
+    private var a11yRecoveryBanner: TextView? = null
 
     private var expanded = false
     private var availableDisplayIds: List<Int> = emptyList()
@@ -181,13 +185,26 @@ class FloatingControlService : Service() {
 
     private fun observeSession() {
         scope.launch {
+            val a11yAlertFlow = combine(
+                appSettings.workMode,
+                MoonClickerAccessibilityService.instanceFlow,
+            ) { mode, instance ->
+                mode == WorkMode.ACCESSIBILITY && instance == null
+            }
             combine(
                 scriptSession.isAnyRunning,
                 scriptSession.isAnyPaused,
                 scriptStore.scripts,
-            ) { running, paused, scripts ->
-                Triple(running, paused, scripts)
-            }.collect { (running, paused, scripts) ->
+                a11yAlertFlow,
+            ) { running, paused, scripts, a11yDisconnected ->
+                arrayOf<Any>(running, paused, scripts, a11yDisconnected)
+            }.collect { arr ->
+                val running = arr[0] as Boolean
+                val paused = arr[1] as Boolean
+                @Suppress("UNCHECKED_CAST")
+                val scripts = arr[2] as List<com.xaxaxax.moonclicker.script.Script>
+                val a11yDisconnected = arr[3] as Boolean
+
                 val runningScript = scriptSession.states.value.values.firstOrNull { it.isRunning }?.script
                 if (runningScript != null) {
                     selectedScriptId = runningScript.id
@@ -196,11 +213,13 @@ class FloatingControlService : Service() {
                 }
 
                 val dotColor = when {
-                    running && !paused -> 0xFF34D399.toInt() // 运行中：翡翠绿
-                    running && paused -> 0xFFFBBF24.toInt()  // 已暂停：琥珀黄
-                    else -> 0xFF94A3B8.toInt()               // 空闲：柔和灰
+                    a11yDisconnected -> 0xFFEF4444.toInt()    // 无障碍断连：警示红
+                    running && !paused -> 0xFF34D399.toInt()  // 运行中：翡翠绿
+                    running && paused -> 0xFFFBBF24.toInt()   // 已暂停：琥珀黄
+                    else -> 0xFF94A3B8.toInt()                // 空闲：柔和灰
                 }
                 (collapsedStatusDot?.background as? GradientDrawable)?.setColor(dotColor)
+                a11yRecoveryBanner?.visibility = if (a11yDisconnected) View.VISIBLE else View.GONE
 
                 playBtn?.setActiveTint(if (!running || paused) 0xFF6EE7B7.toInt() else 0x88FFFFFF.toInt())
                 pauseBtn?.setActiveTint(if (running && !paused) 0xFFFDE68A.toInt() else 0x88FFFFFF.toInt())
@@ -461,6 +480,36 @@ class FloatingControlService : Service() {
         controlBar.addView(btnHide, btnLp)
 
         card.addView(tabsScroll)
+        val recoveryBanner = TextView(this).apply {
+            text = "⚠ 无障碍已断连 · 点此恢复"
+            setTextColor(0xFFFEF2F2.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                setColor(0xCCDC2626.toInt())
+                cornerRadius = dp(10).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(6)
+            }
+            visibility = View.GONE
+            setOnClickListener {
+                wakeCapsule()
+                AccessibilityHealthMonitor.openAccessibilitySettings(this@FloatingControlService)
+                Toast.makeText(
+                    this@FloatingControlService,
+                    "请先关闭再重新开启 MoonClicker 无障碍开关",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+        a11yRecoveryBanner = recoveryBanner
+
+        card.addView(recoveryBanner)
         card.addView(previewBox)
         card.addView(controlBar)
 

@@ -18,7 +18,7 @@
 
 ## M2 注入通道与底层架构稳定性
 - [ ] **M2-0 [P0] 注入通道故障自动降级与无感恢复**：在 Shizuku / Root / 无障碍通道间建立健康心跳探测，异常断连时自动降级或重连。
-- [ ] **M2-1 [P0] 无障碍服务断连监听与友好恢复提示**：检测 `MoonClickerAccessibilityService` 被系统强杀后的异常状态，在主页与悬浮窗及时给出恢复引导。
+- [x] **M2-1 [P0] 无障碍服务断连监听与友好恢复提示**：检测 `MoonClickerAccessibilityService` 被系统强杀后的异常状态，在主页与悬浮窗及时给出恢复引导。
 - [x] **M2-2 [P0] Lua 引擎死循环毫秒级强杀增强**：完善 `lua_sethook` 指令计数中断与原生阻塞调用（`sleep`/`http`/`uci`/`ocr`）统一取消令牌，确保任意死循环秒停。
 - [x] **M2-3 [P0] Root 常驻交互式 Shell 通道复用**：重构 `RootMoonClickerService`，复用持久 `su` 会话消除每次点击/截屏反复拉起进程的 50~150ms 延迟。
 - [ ] **M2-4 [P1] Root `screencap` 原始帧直读加速**：跳过 PNG 编解码，将 Root 截屏耗时从 ~300ms 压低至 ~40ms。

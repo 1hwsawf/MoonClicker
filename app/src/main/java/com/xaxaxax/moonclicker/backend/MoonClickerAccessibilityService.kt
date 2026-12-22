@@ -2,6 +2,7 @@ package com.xaxaxax.moonclicker.backend
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
@@ -37,7 +38,10 @@ class MoonClickerAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        wasEverConnected = true
+        wasInterrupted = false
         _instanceFlow.value = this
+        _lifecycleEventFlow.value = AccessibilityLifecycleEvent.Connected
         Timber.i("MoonClickerAccessibilityService connected")
     }
 
@@ -54,17 +58,34 @@ class MoonClickerAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        wasInterrupted = true
+        _lifecycleEventFlow.value = AccessibilityLifecycleEvent.Interrupted
         Timber.w("MoonClickerAccessibilityService interrupted")
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        markDisconnected()
+        Timber.w("MoonClickerAccessibilityService unbound by system")
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
-        if (_instanceFlow.value === this) {
-            _instanceFlow.value = null
-        }
+        markDisconnected()
         // 服务销毁时立即关闭截屏线程池，防止后台线程泄漏
         screenshotExecutor.shutdownNow()
         Timber.i("MoonClickerAccessibilityService destroyed")
         super.onDestroy()
+    }
+
+    private fun markDisconnected() {
+        if (_instanceFlow.value === this) {
+            _instanceFlow.value = null
+            val now = System.currentTimeMillis()
+            lastDisconnectedAtMs = now
+            disconnectCount += 1
+            _lifecycleEventFlow.value = AccessibilityLifecycleEvent.Disconnected(now)
+            onServiceDisconnected?.invoke()
+        }
     }
 
     /** 依邏輯像素座標陣列 [x1, y1, x2, y2, ...] 執行點擊或滑動手勢。 */
@@ -271,6 +292,30 @@ class MoonClickerAccessibilityService : AccessibilityService() {
         /** 按下音量减时的全局停止回调，返回 true 表示已拦截并停止脚本。 */
         @Volatile
         var onVolumeDownStop: (() -> Boolean)? = null
+
+        /** 服务异常断连（onUnbind/onDestroy）时的全局回调，用于即时发送恢复提醒。 */
+        @Volatile
+        var onServiceDisconnected: (() -> Unit)? = null
+
+        @Volatile
+        var wasEverConnected: Boolean = false
+            private set
+
+        @Volatile
+        var wasInterrupted: Boolean = false
+            private set
+
+        @Volatile
+        var lastDisconnectedAtMs: Long? = null
+            private set
+
+        @Volatile
+        var disconnectCount: Int = 0
+            private set
+
+        private val _lifecycleEventFlow =
+            MutableStateFlow<AccessibilityLifecycleEvent>(AccessibilityLifecycleEvent.Idle)
+        val lifecycleEventFlow: StateFlow<AccessibilityLifecycleEvent> = _lifecycleEventFlow.asStateFlow()
 
         private val _instanceFlow = MutableStateFlow<MoonClickerAccessibilityService?>(null)
         val instanceFlow: StateFlow<MoonClickerAccessibilityService?> = _instanceFlow.asStateFlow()

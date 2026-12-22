@@ -5,6 +5,11 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xaxaxax.moonclicker.R
+import com.xaxaxax.moonclicker.backend.AccessibilityHealthMonitor
+import com.xaxaxax.moonclicker.backend.AccessibilityHealthState
+import com.xaxaxax.moonclicker.backend.MoonClickerAccessibilityService
+import com.xaxaxax.moonclicker.backend.WorkMode
+import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.script.BundledExamples
 import com.xaxaxax.moonclicker.script.RemoteZipItem
 import com.xaxaxax.moonclicker.script.Script
@@ -44,6 +49,8 @@ data class ScriptsUiState(
     /** 以脚本 id 为键；不在里面的脚本没执行过。 */
     val sessions: Map<String, ScriptSessionState> = emptyMap(),
     val shizukuStatus: ShizukuConnectionStatus = ShizukuConnectionStatus.NOT_RUNNING,
+    val workMode: WorkMode = WorkMode.SHIZUKU,
+    val accessibilityHealth: AccessibilityHealthState = AccessibilityHealthState.NOT_ENABLED,
     val scriptsPath: String = "",
     /** 导入的 zip 撞了设备上既有脚本的 uniqueId，等用户选覆盖还是取消。 */
     val importConflict: ScriptArchive.ImportResult.Conflict? = null,
@@ -67,6 +74,7 @@ class ScriptsViewModel @Inject constructor(
     private val shizukuManager: ShizukuManager,
     private val bundledExamples: BundledExamples,
     private val subscriptionManager: ScriptSubscriptionManager,
+    private val appSettings: AppSettings,
 ) : ViewModel() {
 
     /** 导入结果之类的一次性讯息。 */
@@ -90,6 +98,17 @@ class ScriptsViewModel @Inject constructor(
         _remoteZipPicker,
     ) { subs, syncing, zipPicker -> Triple(subs, syncing, zipPicker) }
 
+    private val _healthRefreshTick = MutableStateFlow(0)
+
+    private val accessibilityHealthFlow = combine(
+        appSettings.workMode,
+        MoonClickerAccessibilityService.instanceFlow,
+        MoonClickerAccessibilityService.lifecycleEventFlow,
+        _healthRefreshTick,
+    ) { mode, _, _, _ ->
+        mode to AccessibilityHealthMonitor.inspectCurrentHealth(context)
+    }
+
     private val dialogState = combine(_importConflict, _examples, subscriptionState) { pending, examples, subs ->
         Triple(pending, examples, subs)
     }
@@ -98,13 +117,16 @@ class ScriptsViewModel @Inject constructor(
         store.scripts,
         session.states,
         shizukuManager.statusFlow,
+        accessibilityHealthFlow,
         dialogState,
-    ) { scripts, sessionState, shizuku, (pending, examples, subTriple) ->
+    ) { scripts, sessionState, shizuku, (mode, a11yHealth), (pending, examples, subTriple) ->
         val installedIds = scripts.mapNotNullTo(HashSet()) { it.uniqueId }
         ScriptsUiState(
             scripts = scripts,
             sessions = sessionState,
             shizukuStatus = shizuku,
+            workMode = mode,
+            accessibilityHealth = a11yHealth,
             scriptsPath = store.root.absolutePath,
             importConflict = pending?.conflict,
             importConflictIsExample = pending?.isExample == true,
@@ -120,7 +142,10 @@ class ScriptsViewModel @Inject constructor(
     )
 
     /** 用户可能刚从文件管理器丢了文件夹进来，所以扫描是随时可触发的动作。 */
-    fun refresh() = store.refresh()
+    fun refresh() {
+        store.refresh()
+        _healthRefreshTick.value += 1
+    }
 
     fun run(script: Script, target: ScriptTarget? = null) {
         session.start(script, target ?: session.defaultTargetFor(script))
