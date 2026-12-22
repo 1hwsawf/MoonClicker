@@ -44,3 +44,6 @@ object AboutRoute
 
 @Serializable
 object DeveloperOptionsRoute
+
+@Serializable
+object HealthCheckRoute

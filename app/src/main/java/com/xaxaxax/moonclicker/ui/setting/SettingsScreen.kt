@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.DeveloperMode
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
@@ -106,6 +107,7 @@ enum class SettingsCategory(val title: String) {
 @Composable
 fun SettingsScreen(
     onNavigateToCategory: (SettingsCategory) -> Unit = {},
+    onNavigateToHealthCheck: () -> Unit = {},
     onNavigateToAbout: () -> Unit = {},
     onNavigateToDeveloperOptions: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
@@ -127,6 +129,7 @@ fun SettingsScreen(
         uiState = uiState,
         onRefresh = { viewModel.refreshPermissions(true) },
         onNavigateToCategory = onNavigateToCategory,
+        onNavigateToHealthCheck = onNavigateToHealthCheck,
         onCheckUpdate = {
             Toast.makeText(context, "当前为二次开发版本，暂未发布正式版", Toast.LENGTH_SHORT).show()
         },
@@ -141,6 +144,7 @@ private fun SettingsOverviewContent(
     uiState: SettingsUiState,
     onRefresh: () -> Unit,
     onNavigateToCategory: (SettingsCategory) -> Unit,
+    onNavigateToHealthCheck: () -> Unit = {},
     onCheckUpdate: () -> Unit,
     onNavigateToAbout: () -> Unit,
     onNavigateToDeveloperOptions: () -> Unit,
@@ -213,6 +217,13 @@ private fun SettingsOverviewContent(
                             title = SettingsCategory.EXECUTION_AND_PERMISSIONS.title,
                             subtitle = permissionSummary,
                             onClick = { onNavigateToCategory(SettingsCategory.EXECUTION_AND_PERMISSIONS) },
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                        SettingsMenuRow(
+                            icon = Icons.Default.HealthAndSafety,
+                            title = "一键权限体检与保活引导",
+                            subtitle = "检测执行通道、悬浮窗、通知、电池白名单与机型保活策略",
+                            onClick = onNavigateToHealthCheck,
                         )
                         HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                         SettingsMenuRow(

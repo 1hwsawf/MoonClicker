@@ -282,3 +282,22 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:app:testDebugUnitTest`（含 `ScriptLogExporterTest`）与 `:app:assembleDebug` 均 0 错误通过。
 - **下一轮接力计划**：推进 `M3-3 一键权限体检与保活引导页` 或 `M2-6 多点找色快捷封装与色差工具`。
+
+### [2026-12-22 12:46] M3-3 一键权限体检与保活引导页 · v1.1.24 (VERSION_CODE=26)
+- **所属里程碑**：M3 交互与调试生产力升级
+- **核心新增/重构内容**：
+  - 新增 `KeepAliveHealthChecker` 权限体检与保活诊断引擎：基于当前工作模式（Shizuku / Root / 无障碍）汇总注入通道、悬浮窗权限、通知权限、电池优化白名单与厂商后台自启动/防杀策略，计算 0~100 健康评分、风险等级与缺失修复项，并提供一键直达系统设置页与小米/华为/OPPO/vivo/三星/一加等主流厂商保活指引。
+  - 新增 `HealthCheckViewModel` 与 `HealthCheckScreen`，支持下拉/点击一键复检、生命期返回前台自动刷新、可视化健康仪表盘卡片、逐项状态徽章与一键修复跳转。
+  - 在 `AndroidManifest.xml` 声明 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，并在 `MoonClickerNavigation`、`MoonClickerNavGraph`、`SettingsScreen` 接入「一键权限体检与保活引导」独立页面路由与入口；补充 `KeepAliveHealthCheckerTest` 单元测试。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/permission/KeepAliveHealthChecker.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/permission/KeepAliveHealthCheckerTest.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/permission/HealthCheckViewModel.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/permission/HealthCheckScreen.kt`（新增）
+  - `app/src/main/AndroidManifest.xml`
+  - `app/src/main/java/com/xaxaxax/moonclicker/MoonClickerNavigation.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/MoonClickerNavGraph.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/setting/SettingsScreen.kt`
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:app:testDebugUnitTest`（全部 226 项通过，含 `KeepAliveHealthCheckerTest`）与 `:app:assembleDebug` 均 0 错误通过。
+- **下一轮接力计划**：推进 `M2-6 多点找色快捷封装与色差工具` 或 `M4-3 无障碍服务断连监听与友好恢复提示`。

@@ -23,6 +23,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.xaxaxax.moonclicker.ui.about.AboutScreen
+import com.xaxaxax.moonclicker.ui.permission.HealthCheckScreen
 import com.xaxaxax.moonclicker.ui.developer.DeveloperOptionsScreen
 import com.xaxaxax.moonclicker.ui.displaydetail.FullscreenDisplayActivity
 import com.xaxaxax.moonclicker.ui.displays.DisplaysScreen
@@ -144,6 +145,7 @@ fun MoonClickerNavGraph(
                     onNavigateToCategory = { category ->
                         navController.navigate(SettingsSubRoute(category.name))
                     },
+                    onNavigateToHealthCheck = { navController.navigate(HealthCheckRoute) },
                     onNavigateToAbout = { navController.navigate(AboutRoute) },
                     onNavigateToDeveloperOptions = { navController.navigate(DeveloperOptionsRoute) },
                 )
@@ -154,6 +156,9 @@ fun MoonClickerNavGraph(
                     category = SettingsCategory.fromRouteName(subRoute.category),
                     onNavigateBack = { navController.popBackStack() },
                 )
+            }
+            composable<HealthCheckRoute> {
+                HealthCheckScreen(onNavigateBack = { navController.popBackStack() })
             }
             composable<AboutRoute> {
                 AboutScreen(onNavigateBack = { navController.popBackStack() })
