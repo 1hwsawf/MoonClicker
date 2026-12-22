@@ -250,3 +250,19 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:engine:testDebugUnitTest` 全部通过；`:app:assembleDebug`（含 arm64-v8a NEON C++ 编译）0 错误通过。
 - **下一轮接力计划**：推进 `M4-2 全局未捕获异常崩溃日志持久化` 或 `M3-4 脚本详情页日志导出与快速分享`。
+
+### [2026-12-22 10:00] M4-2 全局未捕获异常崩溃日志持久化 · v1.1.22 (VERSION_CODE=24)
+- **所属里程碑**：M4 极致稳定性与防杀
+- **核心新增/重构内容**：
+  - 新增 `CrashLogManager`，在 `MoonClickerApplication.onCreate()` 挂载全局 `UncaughtExceptionHandler`，自动将崩溃时间戳、App 版本、设备型号/Android API/ABI、线程名与完整堆栈原子落盘至 `files/crash_logs/`，按最新 20 份自动滚动清理并防范路径穿越。
+  - 在 `AboutViewModel` 与 `AboutScreen` 新增「崩溃日志（本地持久化）」入口与弹窗查看器，支持查看日志列表、等宽字体阅读完整堆栈、一键复制与一键清空。
+  - 新增 `CrashLogManagerTest` 覆盖落盘格式、倒序列表、滚动清理与路径穿越拦截。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/core/CrashLogManager.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/core/CrashLogManagerTest.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/MoonClickerApplication.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/about/AboutViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/about/AboutScreen.kt`
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
+- **下一轮接力计划**：推进 `M3-4 脚本详情页日志导出与快速分享` 或 `M3-3 一键权限体检与保活引导页`。

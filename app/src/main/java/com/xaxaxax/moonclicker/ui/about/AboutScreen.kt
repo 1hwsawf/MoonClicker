@@ -1,6 +1,19 @@
 package com.xaxaxax.moonclicker.ui.about
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import com.xaxaxax.moonclicker.core.CrashLogEntry
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +68,9 @@ fun AboutScreen(
 ) {
     val context = LocalContext.current
     val message by viewModel.message.collectAsState()
+    val crashLogs by viewModel.crashLogs.collectAsState()
+    var showCrashDialog by remember { mutableStateOf(false) }
+    var selectedCrashContent by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     var activeToast by remember { mutableStateOf<Toast?>(null) }
     LaunchedEffect(message) {
@@ -129,6 +145,14 @@ fun AboutScreen(
                     Toast.makeText(context, "当前为二次开发版本，暂未发布正式版", Toast.LENGTH_SHORT).show()
                 },
             )
+            AboutLinkRow(
+                label = "崩溃日志（本地持久化）",
+                value = if (crashLogs.isEmpty()) "暂无崩溃记录" else "共 ${crashLogs.size} 份记录（点击查看或复制）",
+                onClick = {
+                    viewModel.refreshCrashLogs()
+                    showCrashDialog = true
+                },
+            )
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
@@ -149,6 +173,112 @@ fun AboutScreen(
             )
         }
     }
+
+    if (showCrashDialog) {
+        CrashLogsDialog(
+            entries = crashLogs,
+            selected = selectedCrashContent,
+            onSelect = { entry ->
+                val text = viewModel.readCrashLog(entry.fileName) ?: "无法读取该日志"
+                selectedCrashContent = entry.fileName to text
+            },
+            onCopy = { text ->
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("MoonClicker CrashLog", text))
+                Toast.makeText(context, "已复制崩溃日志", Toast.LENGTH_SHORT).show()
+            },
+            onClearAll = {
+                selectedCrashContent = null
+                viewModel.clearCrashLogs()
+            },
+            onDismiss = {
+                showCrashDialog = false
+                selectedCrashContent = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun CrashLogsDialog(
+    entries: List<CrashLogEntry>,
+    selected: Pair<String, String>?,
+    onSelect: (CrashLogEntry) -> Unit,
+    onCopy: (String) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(selected?.first ?: "本地崩溃日志 (${entries.size})") },
+        text = {
+            if (selected != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .background(
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            RoundedCornerShape(8.dp),
+                        )
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                        .padding(8.dp),
+                ) {
+                    Text(
+                        text = selected.second,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                }
+            } else if (entries.isEmpty()) {
+                Text("暂无崩溃日志记录，应用运行稳定。", style = MaterialTheme.typography.bodyMedium)
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    entries.forEach { entry ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .clickable { onSelect(entry) }
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = entry.fileName,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = entry.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 2,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (selected != null) {
+                    TextButton(onClick = { onCopy(selected.second) }) { Text("复制") }
+                } else if (entries.isNotEmpty()) {
+                    TextButton(onClick = onClearAll) { Text("清空") }
+                }
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            }
+        },
+    )
 }
 
 @Composable

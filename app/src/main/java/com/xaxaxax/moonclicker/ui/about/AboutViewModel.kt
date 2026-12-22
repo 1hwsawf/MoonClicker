@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.core.AppSettings
+import com.xaxaxax.moonclicker.core.CrashLogEntry
+import com.xaxaxax.moonclicker.core.CrashLogManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,10 +22,31 @@ class AboutViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val appSettings: AppSettings,
 ) : ViewModel() {
+    private val crashLogManager = CrashLogManager.forContext(context)
+
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    private val _crashLogs = MutableStateFlow<List<CrashLogEntry>>(emptyList())
+    val crashLogs: StateFlow<List<CrashLogEntry>> = _crashLogs.asStateFlow()
+
     private var tapCount = 0
+
+    init {
+        refreshCrashLogs()
+    }
+
+    fun refreshCrashLogs() {
+        _crashLogs.value = crashLogManager.listCrashLogs()
+    }
+
+    fun readCrashLog(fileName: String): String? = crashLogManager.readCrashLog(fileName)
+
+    fun clearCrashLogs() {
+        val count = crashLogManager.clearAll()
+        refreshCrashLogs()
+        _message.value = if (count > 0) "已清空 $count 份崩溃日志" else "当前无崩溃日志"
+    }
 
     fun onVersionTapped() {
         if (appSettings.developerOptionsUnlocked.value) {

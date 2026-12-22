@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import com.xaxaxax.moonclicker.backend.MoonClickerAccessibilityService
+import com.xaxaxax.moonclicker.core.CrashLogManager
 import com.xaxaxax.moonclicker.script.ScriptScheduler
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
@@ -44,6 +45,7 @@ class MoonClickerApplication : Application() {
     override fun onCreate() {
         instance = this
         super.onCreate()
+        CrashLogManager.installGlobalHandler(this, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
         MoonClickerAccessibilityService.onVolumeDownStop = {
             if (scriptSession.isAnyRunning.value) {
