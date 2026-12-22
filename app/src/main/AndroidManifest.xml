@@ -47,6 +47,8 @@
             <data android:scheme="https" />
         </intent>
     </queries>
+        <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <application
         android:name=".MoonClickerApplication"
         android:allowBackup="true"
@@ -104,8 +106,12 @@
         />
         <receiver
             android:name=".script.ScriptScheduleReceiver"
-            android:exported="false"
-        />
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <service
             android:name=".workbench.WorkbenchService"
             android:foregroundServiceType="specialUse"

@@ -44,8 +44,18 @@ data class ScriptSchedule(
     val intervalMinutes: Int = 30,
     val repeat: Boolean = true,
     val nextTriggerAtMs: Long = 0L,
+    /** 是否开启定时自动停止（对称生命周期闭环）。 */
+    val stopEnabled: Boolean = false,
+    /** 定时停止的 5 段 Cron 表达式（仅在 [stopEnabled] 为 true 时生效）。 */
+    val stopCronExpression: String = "",
+    /** 下一次定时停止时间戳（毫秒）。 */
+    val nextStopAtMs: Long = 0L,
+    /** 单次定时启动后的最长运行时长（分钟），0 表示不限制。 */
+    val maxDurationMinutes: Int = 0,
+    /** 由 [maxDurationMinutes] 计算出的本次自动停止截止时间戳（毫秒），0 表示无待触发超时停止。 */
+    val autoStopAtMs: Long = 0L,
 ) {
-    /** 返回当前调度对应的有效 Cron 表达式（兼容旧模式自动转换）。 */
+    /** 返回当前调度对应的有效启动 Cron 表达式（兼容旧模式自动转换）。 */
     fun effectiveCron(): String = when (mode) {
         ScheduleMode.CRON -> cronExpression.trim().ifBlank { DEFAULT_CRON }
         ScheduleMode.DAILY_TIME -> "${minute.coerceIn(0, 59)} ${hour.coerceIn(0, 23)} * * *"
@@ -59,10 +69,38 @@ data class ScriptSchedule(
         }
     }
 
+    /** 返回当前配置中最早待唤醒的闹钟时间戳（覆盖启动、定时停止、最长运行时长停止）。 */
+    fun earliestPendingAlarmMs(): Long? {
+        val candidates = buildList {
+            if (enabled && nextTriggerAtMs > 0L) add(nextTriggerAtMs)
+            if (stopEnabled && nextStopAtMs > 0L) add(nextStopAtMs)
+            if (autoStopAtMs > 0L) add(autoStopAtMs)
+        }
+        return candidates.minOrNull()
+    }
+
     companion object {
         const val DEFAULT_CRON = "0 8 * * *"
+        const val MAX_DURATION_LIMIT_MINUTES = 24 * 60
     }
 }
+
+/** 供 Workbench MCP 与测试复用的最小定时任务控制接口。 */
+interface ScheduleController {
+    fun getSchedule(scriptId: String): ScriptSchedule?
+    fun listSchedules(): List<ScriptSchedule>
+    fun upsert(raw: ScriptSchedule)
+    fun remove(scriptId: String)
+}
+
+/** 单次调度心跳评估结果（纯函数输出，便于单元测试完整覆盖启停对称与超时自停）。 */
+data class ScheduleTickDecision(
+    val shouldStart: Boolean = false,
+    val shouldStop: Boolean = false,
+    val stopReason: String? = null,
+    val updatedSchedule: ScriptSchedule,
+    val changed: Boolean = false,
+)
 
 /**
  * 标准 5 段 Unix Cron 表达式解析器与下一次触发时间计算器。
@@ -212,15 +250,16 @@ class CronExpression private constructor(
 }
 
 /**
- * 脚本定时调度器：全面支持标准 5 段 Cronjob 表达式，同时向下兼容旧版定时配置。
- * 结合应用内协程轮询（15s）与系统 [AlarmManager] 兜底，确保定时触发稳定可靠。
+ * 脚本定时调度器：全面支持标准 5 段 Cronjob 定时启动、定时停止与最长运行时长自动停止，
+ * 并向下兼容旧版定时配置。结合应用内协程轮询（15s）、系统 [AlarmManager] 与开机恢复。
  */
 @Singleton
 class ScriptScheduler @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val scriptStore: ScriptStore,
     private val scriptSession: ScriptSession,
-) {
+    private val logStore: PersistentLogStore,
+) : ScheduleController {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _schedules = MutableStateFlow<Map<String, ScriptSchedule>>(loadAll())
@@ -240,30 +279,51 @@ class ScriptScheduler @Inject constructor(
     fun scheduleOf(scriptId: String): Flow<ScriptSchedule?> =
         schedules.map { it[scriptId] }
 
-    fun upsert(raw: ScriptSchedule) {
+    override fun getSchedule(scriptId: String): ScriptSchedule? = _schedules.value[scriptId]
+
+    override fun listSchedules(): List<ScriptSchedule> = _schedules.value.values.toList()
+
+    override fun upsert(raw: ScriptSchedule) {
         val now = System.currentTimeMillis()
-        val normalized = raw.copy(
-            cronExpression = raw.effectiveCron(),
-            hour = raw.hour.coerceIn(0, 23),
-            minute = raw.minute.coerceIn(0, 59),
-            intervalMinutes = raw.intervalMinutes.coerceIn(1, 1440),
-            nextTriggerAtMs = if (raw.enabled) computeNextTriggerAtMs(raw, now) else 0L,
-        )
+        val normalized = normalizeSchedule(raw, now)
         val updated = _schedules.value.toMutableMap()
         updated[normalized.scriptId] = normalized
         persist(updated)
+        logStore.appendSystem(
+            normalized.scriptId,
+            "SCHEDULER",
+            "更新定时规则: start=${normalized.enabled}(${normalized.effectiveCron()}), " +
+                "stop=${normalized.stopEnabled}(${normalized.stopCronExpression.ifBlank { "-" }}), " +
+                "maxDurationMin=${normalized.maxDurationMinutes}",
+            now,
+        )
     }
 
-    fun remove(scriptId: String) {
+    override fun remove(scriptId: String) {
         if (!_schedules.value.containsKey(scriptId)) return
         val updated = _schedules.value.toMutableMap()
         updated.remove(scriptId)
         persist(updated)
+        logStore.appendSystem(scriptId, "SCHEDULER", "已清除定时任务配置")
     }
 
     fun setEnabled(scriptId: String, enabled: Boolean) {
         val current = _schedules.value[scriptId] ?: return
         upsert(current.copy(enabled = enabled))
+    }
+
+    /** 设备重启或应用升级后重算过期闹钟并重新注册 AlarmManager。 */
+    fun rescheduleOnBoot(nowMs: Long = System.currentTimeMillis()) {
+        val current = _schedules.value
+        if (current.isEmpty()) return
+        val updated = current.mapValues { (_, s) ->
+            s.copy(
+                nextTriggerAtMs = if (s.enabled) computeNextTriggerAtMs(s, nowMs) else 0L,
+                nextStopAtMs = if (s.stopEnabled) computeNextStopAtMs(s.stopCronExpression, nowMs) else 0L,
+                autoStopAtMs = 0L,
+            )
+        }
+        persist(updated)
     }
 
     fun checkDueSchedules(nowMs: Long = System.currentTimeMillis()) {
@@ -273,14 +333,15 @@ class ScriptScheduler @Inject constructor(
         var changed = false
         val updated = current.toMutableMap()
         for ((scriptId, schedule) in current) {
-            if (!schedule.enabled || schedule.nextTriggerAtMs <= 0L) continue
-            if (nowMs >= schedule.nextTriggerAtMs) {
-                triggerScript(scriptId)
-                updated[scriptId] = if (schedule.repeat) {
-                    schedule.copy(nextTriggerAtMs = computeNextTriggerAtMs(schedule, nowMs + 1000L))
-                } else {
-                    schedule.copy(enabled = false, nextTriggerAtMs = 0L)
-                }
+            val decision = evaluateTick(schedule, nowMs)
+            if (decision.shouldStop) {
+                stopScheduledScript(scriptId, decision.stopReason ?: "定时停止", nowMs)
+            }
+            if (decision.shouldStart) {
+                triggerScript(scriptId, nowMs)
+            }
+            if (decision.changed) {
+                updated[scriptId] = decision.updatedSchedule
                 changed = true
             }
         }
@@ -289,19 +350,32 @@ class ScriptScheduler @Inject constructor(
         }
     }
 
-    private fun triggerScript(scriptId: String) {
+    private fun triggerScript(scriptId: String, nowMs: Long) {
         scriptStore.refresh()
         val script = scriptStore.find(scriptId)
         if (script == null) {
             Timber.w("Scheduled script not found: %s", scriptId)
+            logStore.appendSystem(scriptId, "SCHEDULER", "定时启动失败：脚本不存在", nowMs)
             return
         }
         if (scriptSession.isRunning(scriptId)) {
             Timber.i("Scheduled script already running, skipping: %s", scriptId)
+            logStore.appendSystem(scriptId, "SCHEDULER", "定时启动跳过：脚本已在运行中", nowMs)
             return
         }
         Timber.i("Starting scheduled script: %s", script.name)
+        logStore.appendSystem(scriptId, "SCHEDULER", "定时触发启动脚本「${script.name}」", nowMs)
         scriptSession.start(script, scriptSession.defaultTargetFor(script))
+    }
+
+    private fun stopScheduledScript(scriptId: String, reason: String, nowMs: Long) {
+        if (!scriptSession.isRunning(scriptId)) {
+            logStore.appendSystem(scriptId, "SCHEDULER", "$reason：脚本当前未运行，无需停止", nowMs)
+            return
+        }
+        Timber.i("Stopping scheduled script %s (%s)", scriptId, reason)
+        logStore.appendSystem(scriptId, "SCHEDULER", "$reason：已发送停止指令", nowMs)
+        scriptSession.stop(scriptId)
     }
 
     private fun persist(map: Map<String, ScriptSchedule>) {
@@ -319,6 +393,11 @@ class ScriptScheduler @Inject constructor(
                     put("intervalMinutes", s.intervalMinutes)
                     put("repeat", s.repeat)
                     put("nextTriggerAtMs", s.nextTriggerAtMs)
+                    put("stopEnabled", s.stopEnabled)
+                    put("stopCronExpression", s.stopCronExpression.trim())
+                    put("nextStopAtMs", s.nextStopAtMs)
+                    put("maxDurationMinutes", s.maxDurationMinutes)
+                    put("autoStopAtMs", s.autoStopAtMs)
                 }
             )
         }
@@ -359,6 +438,12 @@ class ScriptScheduler @Inject constructor(
                     intervalMinutes = interval,
                     repeat = o.optBoolean("repeat", true),
                     nextTriggerAtMs = o.optLong("nextTriggerAtMs", 0L),
+                    stopEnabled = o.optBoolean("stopEnabled", false),
+                    stopCronExpression = o.optString("stopCronExpression", "").trim(),
+                    nextStopAtMs = o.optLong("nextStopAtMs", 0L),
+                    maxDurationMinutes = o.optInt("maxDurationMinutes", 0)
+                        .coerceIn(0, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES),
+                    autoStopAtMs = o.optLong("autoStopAtMs", 0L),
                 )
                 out[scriptId] = base
             }
@@ -378,8 +463,8 @@ class ScriptScheduler @Inject constructor(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val nextAt = _schedules.value.values
-            .filter { it.enabled && it.nextTriggerAtMs > 0L }
-            .minOfOrNull { it.nextTriggerAtMs }
+            .mapNotNull { it.earliestPendingAlarmMs() }
+            .minOrNull()
         if (nextAt == null) {
             runCatching { alarmManager.cancel(pi) }
             return
@@ -397,7 +482,100 @@ class ScriptScheduler @Inject constructor(
         private const val ALARM_REQUEST_CODE = 4201
         const val ACTION_TRIGGER_SCHEDULE = "com.xq.moonclicker.action.TRIGGER_SCHEDULE"
 
-        /** 纯函数计算下一次触发时间戳（毫秒），便于单元测试验证。 */
+        /** 归一化定时配置并重算启动/停止下一次触发时间（纯函数，便于测试）。 */
+        fun normalizeSchedule(raw: ScriptSchedule, nowMs: Long): ScriptSchedule {
+            val stopCron = raw.stopCronExpression.trim()
+            val validStop = raw.stopEnabled && stopCron.isNotBlank() && CronExpression.parse(stopCron).isSuccess
+            val maxDuration = raw.maxDurationMinutes.coerceIn(0, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES)
+            return raw.copy(
+                cronExpression = raw.effectiveCron(),
+                hour = raw.hour.coerceIn(0, 23),
+                minute = raw.minute.coerceIn(0, 59),
+                intervalMinutes = raw.intervalMinutes.coerceIn(1, 1440),
+                nextTriggerAtMs = if (raw.enabled) computeNextTriggerAtMs(raw, nowMs) else 0L,
+                stopEnabled = validStop,
+                stopCronExpression = stopCron,
+                nextStopAtMs = if (validStop) computeNextStopAtMs(stopCron, nowMs) else 0L,
+                maxDurationMinutes = maxDuration,
+                autoStopAtMs = if (maxDuration > 0) raw.autoStopAtMs else 0L,
+            )
+        }
+
+        /**
+         * 纯函数评估单条定时规则在 [nowMs] 时刻的启停动作：
+         * - 定时停止（Cron）或最长运行时长到期时触发停止并清理 `autoStopAtMs`。
+         * - 定时启动到期时触发启动，并在配置了 [ScriptSchedule.maxDurationMinutes] 时自动安排 `autoStopAtMs`。
+         */
+        fun evaluateTick(schedule: ScriptSchedule, nowMs: Long): ScheduleTickDecision {
+            var next = schedule
+            var shouldStart = false
+            var shouldStop = false
+            var stopReason: String? = null
+            var changed = false
+
+            if (next.autoStopAtMs in 1L..nowMs) {
+                shouldStop = true
+                stopReason = "已达最长运行时长 (${next.maxDurationMinutes} 分钟)，自动停止"
+                next = next.copy(autoStopAtMs = 0L)
+                changed = true
+            }
+
+            if (next.stopEnabled && next.nextStopAtMs in 1L..nowMs) {
+                shouldStop = true
+                stopReason = "命中定时停止 Cron (${next.stopCronExpression})"
+                next = if (next.repeat) {
+                    next.copy(
+                        nextStopAtMs = computeNextStopAtMs(next.stopCronExpression, nowMs + 1000L),
+                        autoStopAtMs = 0L,
+                    )
+                } else {
+                    next.copy(
+                        stopEnabled = false,
+                        nextStopAtMs = 0L,
+                        autoStopAtMs = 0L,
+                    )
+                }
+                changed = true
+            }
+
+            if (next.enabled && next.nextTriggerAtMs in 1L..nowMs) {
+                shouldStart = true
+                val computedAutoStop = if (next.maxDurationMinutes > 0) {
+                    nowMs + next.maxDurationMinutes * 60_000L
+                } else {
+                    0L
+                }
+                next = if (next.repeat) {
+                    next.copy(
+                        nextTriggerAtMs = computeNextTriggerAtMs(next, nowMs + 1000L),
+                        autoStopAtMs = computedAutoStop,
+                    )
+                } else {
+                    next.copy(
+                        enabled = false,
+                        nextTriggerAtMs = 0L,
+                        autoStopAtMs = computedAutoStop,
+                    )
+                }
+                changed = true
+            }
+
+            return ScheduleTickDecision(
+                shouldStart = shouldStart,
+                shouldStop = shouldStop,
+                stopReason = stopReason,
+                updatedSchedule = next,
+                changed = changed,
+            )
+        }
+
+        fun computeNextStopAtMs(stopCronExpression: String, nowMs: Long): Long {
+            val trimmed = stopCronExpression.trim()
+            if (trimmed.isEmpty()) return 0L
+            return CronExpression.parse(trimmed).getOrNull()?.nextTriggerAfter(nowMs) ?: 0L
+        }
+
+        /** 纯函数计算下一次启动触发时间戳（毫秒），便于单元测试验证。 */
         fun computeNextTriggerAtMs(schedule: ScriptSchedule, nowMs: Long): Long {
             return when (schedule.mode) {
                 ScheduleMode.CRON -> {

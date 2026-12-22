@@ -31,6 +31,7 @@ class ScriptSessionTest {
             every { workMode } returns MutableStateFlow(WorkMode.SHIZUKU)
         },
         ocrManager = mockk<OcrManager>(relaxed = true),
+        logStore = mockk<PersistentLogStore>(relaxed = true),
     )
 
     /** 未旋轉的 VD：邏輯尺寸等於建立尺寸。 */

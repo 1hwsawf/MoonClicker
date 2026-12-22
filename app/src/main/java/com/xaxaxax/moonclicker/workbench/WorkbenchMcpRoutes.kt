@@ -3,6 +3,12 @@ package com.xaxaxax.moonclicker.workbench
 import com.xaxaxax.moonclicker.engine.ReplStatus
 import com.xaxaxax.moonclicker.overlay.FloatingScreenshotStore
 import com.xaxaxax.moonclicker.script.ScriptStartOutcome
+import com.xaxaxax.moonclicker.script.CronExpression
+import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.script.ScheduleController
+import com.xaxaxax.moonclicker.script.ScheduleMode
+import com.xaxaxax.moonclicker.script.ScriptAssetRepository
+import com.xaxaxax.moonclicker.script.ScriptSchedule
 import com.xaxaxax.moonclicker.script.ScriptStore
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
@@ -54,8 +60,10 @@ fun Route.mcpRoutes(
     repl: ReplRunner?,
     serverVersion: String,
     floatingScreenshots: FloatingScreenshotStore? = null,
+    logStore: PersistentLogStore? = null,
+    scheduleController: ScheduleController? = null,
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -115,6 +123,8 @@ private val MCP_INSTRUCTIONS = """
     Controls an Android device running MoonClicker. Coordinates are display pixels in the display's logical space; ids come from list_displays (0 is the physical screen).
     Prefer view_tree to locate elements and tap their @x,y centers; use screenshot when the tree lacks the information.
     repl_eval runs Lua with the MoonClicker script API (input, vision, ocr, ui, app, data, log); see https://github.com/kuomartin/MoonClicker/blob/master/docs/lua-api.md.
+    Use list_script_assets and get_script_asset to inspect images/templates stored inside any script directory (supports script://<scriptId>/<path> URIs and templates.json ROIs).
+    Use script_logs to read persisted script logs (with optional keyword filter) and get_script_schedule / set_script_schedule / remove_script_schedule to manage symmetric scheduled start/stop/maxDuration rules.
 """.trimIndent()
 
 private fun rpcResult(id: JsonElement, result: JsonElement) = buildJsonObject {
@@ -147,6 +157,8 @@ private class McpTools(
     private val displaySource: DisplaySource,
     private val repl: ReplRunner?,
     private val floatingScreenshots: FloatingScreenshotStore? = null,
+    private val logStore: PersistentLogStore? = null,
+    private val scheduleController: ScheduleController? = null,
 ) {
     private class Tool(val definition: JsonObject, val run: suspend (JsonObject) -> JsonObject)
 
@@ -361,17 +373,144 @@ private class McpTools(
         }
 
         tool(
+            "list_script_assets",
+            "List image/template assets stored inside a script directory with script:// URIs and templates.json ROIs.",
+            { string("scriptId", "Script id from list_scripts.", required = true) },
+        ) { args ->
+            val scriptId = args.requireString("scriptId")
+            val assets = ScriptAssetRepository.listAssets(scriptsRoot, scriptId).toolResult()
+            if (assets.isEmpty()) {
+                text("No image assets in script $scriptId")
+            } else {
+                text(assets.joinToString("\n") { a ->
+                    val roiPart = a.roi?.let { " roi=(${it.x},${it.y},${it.w}x${it.h})" } ?: ""
+                    "${a.relativePath} | uri=${a.uri} | ${a.mimeType} | ${a.sizeBytes}B$roiPart"
+                })
+            }
+        }
+
+        tool(
+            "get_script_asset",
+            "Read an image/template stored inside a script directory as an MCP image block. Provide either uri (script://<scriptId>/<path>) or both scriptId and path.",
+            {
+                string("uri", "Canonical asset URI like script://<scriptId>/<relativePath>.")
+                string("scriptId", "Script id from list_scripts (required when uri is omitted).")
+                string("path", "Relative image path inside the script directory (required when uri is omitted).")
+            },
+        ) { args ->
+            val uri = args.string("uri")
+            val asset = if (!uri.isNullOrBlank()) {
+                ScriptAssetRepository.readAssetByUri(scriptsRoot, uri).toolResult()
+            } else {
+                val scriptId = args.requireString("scriptId")
+                val path = args.requireString("path")
+                ScriptAssetRepository.readAsset(scriptsRoot, scriptId, path).toolResult()
+            }
+            val roiText = asset.info.roi?.let { ", roi=(${it.x},${it.y},${it.w}x${it.h})" } ?: ""
+            content(
+                textItem("Script asset ${asset.info.uri} (${asset.info.mimeType}, ${asset.info.sizeBytes}B$roiText)"),
+                buildJsonObject {
+                    put("type", "image")
+                    put("data", Base64.getEncoder().encodeToString(asset.bytes))
+                    put("mimeType", asset.info.mimeType)
+                },
+            )
+        }
+
+        if (scheduleController != null) {
+            tool(
+                "get_script_schedule",
+                "Get the scheduled start/stop/max-duration rule for a script, or list all schedules when scriptId is omitted.",
+                { string("scriptId", "Optional script id; omit to list all configured schedules.") },
+            ) { args ->
+                val scriptId = args.string("scriptId")
+                if (scriptId == null) {
+                    val all = scheduleController.listSchedules()
+                    if (all.isEmpty()) {
+                        text("No schedules configured")
+                    } else {
+                        text(all.joinToString("\n") { formatScheduleSummary(it) })
+                    }
+                } else {
+                    val s = scheduleController.getSchedule(scriptId)
+                    text(s?.let(::formatScheduleSummary) ?: "No schedule configured for $scriptId")
+                }
+            }
+
+            tool(
+                "set_script_schedule",
+                "Configure symmetric scheduled start, scheduled stop, and/or max runtime duration (minutes) for a script.",
+                {
+                    string("scriptId", "Script id from list_scripts.", required = true)
+                    bool("enabled", "Enable scheduled start (default true).")
+                    string("cronExpression", "5-field start Cron expression (min hour dom month dow), default '0 8 * * *'.")
+                    bool("stopEnabled", "Enable scheduled stop (default false).")
+                    string("stopCronExpression", "5-field stop Cron expression when stopEnabled is true.")
+                    int("maxDurationMinutes", "Auto-stop after N minutes from scheduled start (0 = unlimited).")
+                    bool("repeat", "Repeat schedule after triggering (default true).")
+                },
+            ) { args ->
+                val scriptId = args.requireString("scriptId")
+                if (ScriptStore.scan(scriptsRoot).none { it.id == scriptId }) throw ToolError("Unknown script: $scriptId")
+                val enabled = args.bool("enabled") ?: true
+                val startCron = (args.string("cronExpression") ?: ScriptSchedule.DEFAULT_CRON).trim()
+                CronExpression.parse(startCron).getOrElse { throw ToolError(it.message ?: "Invalid start cron") }
+                val stopEnabled = args.bool("stopEnabled") ?: false
+                val stopCron = (args.string("stopCronExpression") ?: "").trim()
+                if (stopEnabled) {
+                    CronExpression.parse(stopCron).getOrElse { throw ToolError(it.message ?: "Invalid stop cron") }
+                }
+                val maxDuration = (args.int("maxDurationMinutes") ?: 0)
+                    .coerceIn(0, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES)
+                val repeat = args.bool("repeat") ?: true
+                scheduleController.upsert(
+                    ScriptSchedule(
+                        scriptId = scriptId,
+                        enabled = enabled,
+                        mode = ScheduleMode.CRON,
+                        cronExpression = startCron,
+                        repeat = repeat,
+                        stopEnabled = stopEnabled,
+                        stopCronExpression = stopCron,
+                        maxDurationMinutes = maxDuration,
+                    )
+                )
+                val saved = scheduleController.getSchedule(scriptId)
+                text(saved?.let { "Saved schedule: ${formatScheduleSummary(it)}" } ?: "Saved schedule for $scriptId")
+            }
+
+            tool(
+                "remove_script_schedule",
+                "Remove the configured schedule for a script.",
+                { string("scriptId", "Script id from list_scripts.", required = true) },
+            ) { args ->
+                val scriptId = args.requireString("scriptId")
+                scheduleController.remove(scriptId)
+                text("Removed schedule for $scriptId")
+            }
+        }
+
+        tool(
             "script_logs",
-            "Recent log lines of a script, oldest first, kept since the Workbench started.",
+            "Read persisted and live log lines of a script (oldest first), with optional keyword filter.",
             {
                 string("scriptId", "Script id.", required = true)
                 int("limit", "Maximum lines, default 100.")
+                string("keyword", "Optional case-insensitive substring filter.")
             },
         ) { args ->
             val scriptId = args.requireString("scriptId")
             if (ScriptStore.scan(scriptsRoot).none { it.id == scriptId }) throw ToolError("Unknown script: $scriptId")
             val limit = (args.int("limit") ?: 100).coerceIn(1, MAX_LOG_LINES)
-            val lines = synchronized(logs) { logs[scriptId]?.takeLast(limit).orEmpty() }
+            val keyword = args.string("keyword")
+            val persisted = logStore?.readLines(scriptId, limit = limit, keyword = keyword).orEmpty()
+            val lines = if (persisted.isNotEmpty()) {
+                persisted
+            } else {
+                val mem = synchronized(logs) { logs[scriptId].orEmpty().toList() }
+                val filtered = if (keyword.isNullOrBlank()) mem else mem.filter { it.contains(keyword, ignoreCase = true) }
+                filtered.takeLast(limit)
+            }
             text(lines.joinToString("\n").ifEmpty { "No log lines from $scriptId" })
         }
     }
@@ -449,6 +588,9 @@ private class McpTools(
     private fun <T> Result<T>.toolResult(): T = getOrElse { throw ToolError(it.message ?: it.javaClass.simpleName) }
 
     private fun JsonObject.duration(default: Long) = (int("durationMs")?.toLong() ?: default).coerceIn(1, MirrorGesture.MAX_DURATION_MS)
+
+    private fun formatScheduleSummary(s: ScriptSchedule): String =
+        "${s.scriptId}: start=${s.enabled}(${s.effectiveCron()}) stop=${s.stopEnabled}(${s.stopCronExpression.ifBlank { "-" }}) maxDurationMin=${s.maxDurationMinutes} repeat=${s.repeat}"
 
     companion object {
         const val MAX_LOG_LINES = 500

@@ -1,5 +1,11 @@
 # MoonClicker (XQ 二次开发版) 自动化演进路线图
 
+> **治理优先级与防冲突规则**：
+> 1. 本项目由三份协同文档构成单一事实源：`AUDIT_BACKLOG.md`（存量缺陷与半成品清零总表）、`AI_QUALITY_GATES.md`（四道硬门禁）与本文件 `AI_ROADMAP.md`（新功能路线图）。
+> 2. **防冲突优先级**：存在未关闭的 `AUDIT_BACKLOG.md` `[P0]` 项时，100% 优先清零 `AUDIT_BACKLOG.md`；P0 清零后，保持至少 80% 轮次修复存量 P1 缺口、20% 轮次推进本路线图新特性。
+> 3. **提交前门禁**：所有改动必须通过 `scripts/verify_gates.sh` 及 `AI_QUALITY_GATES.md` 四道硬门禁。
+
+
 本路线图聚焦实质性功能跃升、架构升级与底层性能优化，每小时按优先级（P0 -> P1 -> P2）按序推进一个完整垂直切片（Vertical Slice），严禁破坏既有 Lua API 兼容性。
 
 ---

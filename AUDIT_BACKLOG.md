@@ -1,0 +1,33 @@
+# MoonClicker 全仓存量审计与缺陷清零总表 (AUDIT_BACKLOG)
+
+本文件作为 **MoonClicker 存量缺陷与半成品缺口的唯一权威清单**，与 `AI_ROADMAP.md`（新功能路线图）及 `AI_QUALITY_GATES.md`（验收门禁）协同工作：
+- **优先级裁决规则（避免冲突）**：每小时自动化演进必须优先消化本清单中未勾选的 **P0 → P1** 缺口；**只要存在未关闭的 P0 缺口，100% 优先清零 P0**；P0 清零后保持 **至少 80% 轮次修存量 P1 缺口、20% 轮次推进 `AI_ROADMAP.md` 新特性**。
+- **关闭条件**：每一项勾选 `[x]` 前，必须全部通过 `AI_QUALITY_GATES.md` 的四道硬门禁（生命周期对称、三端能力对齐、默认持久化、端到端契约测试）。
+
+## A. 生命周期与状态对称性缺口（有启无停 / 无清理 / 无恢复）
+- [x] **AUD-A1 [P0] 定时任务闭环补全（启停对称 + 超时自停 + 重启恢复）**：`ScriptScheduler` 原仅支持定时启动，缺少定时停止 Cron、最长运行时长自动停止、停止闹钟联动调度及 `BOOT_COMPLETED` 开机重注册。
+- [ ] **AUD-A2 [P0] 注入通道故障自动降级与无感恢复**：Shizuku / Root / 无障碍通道断连后缺少健康心跳探测与自动切换/重连闭环（同步关闭 `AI_ROADMAP.md` M2-0）。
+- [ ] **AUD-A3 [P1] 虚拟屏生命周期清理与孤儿显示回收**：脚本异常退出或 App 强杀后，遗留的虚拟屏镜像租约与 Surface 需支持自动检测与一键/自动回收。
+- [ ] **AUD-A4 [P1] 脚本订阅更新失败回滚与断点校验**：`ScriptSubscriptionManager` 更新远程脚本若中途失败或包损坏，需原子回滚至上一可用版本并记录失败日志。
+- [ ] **AUD-A5 [P1] 悬浮窗服务与全屏镜像双向状态同步**：熄屏挂机（`ScreenOffAfkManager`）与悬浮窗暂停/停止操作在边界切换时需保证状态机严格一致，防止残留黑屏遮罩。
+- [ ] **AUD-A6 [P2] 模板删除与孤儿图片清理闭环**：`TemplateStore.delete` 当前仅删除 `templates.json` 内登记项，需补充孤儿图片扫描与一键清理入口。
+
+## B. UI / Lua / MCP 三端能力对齐缺口（信息孤岛与接口不对称）
+- [x] **AUD-B1 [P0] 脚本内部图片资源对 MCP 开放调用**：新增统一 `ScriptAssetRepository`（`script://<scriptId>/<path>`）并在 `WorkbenchMcpRoutes` 注册 `list_script_assets` 与 `get_script_asset`，自动携带 `templates.json` ROI。
+- [x] **AUD-B2 [P0] 定时任务控制对 MCP 开放对齐**：在 `WorkbenchMcpRoutes` 新增 `get_script_schedule`、`set_script_schedule`、`remove_script_schedule`，与 App UI 共享同一套 `ScriptScheduler` 启停/时长能力。
+- [ ] **AUD-B3 [P0] MCP 脚本配置变量读写对齐**：`ScriptVariableRule` 目前仅在 App 详情页可编辑，需在 MCP 中开放 `get_script_variables` / `set_script_variable` 以便外部 Agent 直接调参。
+- [ ] **AUD-B4 [P1] MCP 模板裁剪与写入能力对齐**：MCP 仅能读脚本图片，尚未暴露与 `TemplateStore.write` / `delete` 对齐的模板创建与删除工具。
+- [ ] **AUD-B5 [P1] 悬浮窗实时日志控制台与取色工具对齐**：在悬浮球菜单中落地实时日志面板（复用 `PersistentLogStore`）与实时取色器（复用 `ColorSyntaxHelper`），与 App 端能力一致（同步覆盖 M4-3/M4-4）。
+- [ ] **AUD-B6 [P1] MCP 注入通道与权限健康状态查询**：在 MCP 暴露 `get_health_status`（返回当前工作模式、无障碍/Shizuku/Root/电量温控状态），避免远程调用盲目失败。
+
+## C. 可观测性与持久化底座缺口（黑盒运行 / 重启丢数据）
+- [x] **AUD-C1 [P0] 脚本运行日志默认自动落盘与跨重启可查**：新增 `PersistentLogStore`，`ScriptSession` 与 `ScriptScheduler` 自动落盘写入并滚动裁剪；App 详情页与 MCP `script_logs`（支持关键词过滤）统一读取持久化日志。
+- [ ] **AUD-C2 [P1] 脚本运行历史统计与退出原因持久化**：记录每次运行的开始时间、结束时间、耗时、触发来源（手动/定时/MCP）及退出原因（正常/手动停止/定时停止/超时/崩溃），在详情页与 MCP 可查。
+- [ ] **AUD-C3 [P1] 崩溃日志与 Lua 异常报告统一归档与 MCP 可读**：打通 `CrashLogManager` 与 `LuaErrorDiagnostic`，支持在 UI 与 MCP 一键查看最近崩溃上下文。
+- [ ] **AUD-C4 [P2] MCP 调用审计日志与错误码标准化**：记录 MCP 关键写操作（启停脚本、修改定时、执行 REPL）审计轨迹，统一结构化错误返回。
+
+## D. 容错、安全与契约测试覆盖缺口
+- [ ] **AUD-D1 [P0] 定时任务并发冲突策略补全**：当定时启动触发时若目标显示器被其他脚本占用或本脚本已在运行，支持可配置策略（跳过 / 重启 / 排队）并落盘告警日志。
+- [ ] **AUD-D2 [P1] Workbench 未配对/Token 失效友好降级与路由回归覆盖**：补全 `WorkbenchServer` 各路由（`/scripts`、`/vision`、`/repl`、`/mcp`）在异常输入、路径穿越与空目录时的契约测试。
+- [ ] **AUD-D3 [P1] 多分辨率/旋转后模板匹配与坐标偏移端到端校验**：校验 `VirtualDisplays` 旋转后 `vision.*` 与 `input.*` 逻辑坐标一致性。
+- [ ] **AUD-D4 [P2] 自动化门禁脚本持续扩展**：在 `scripts/verify_gates.sh` 中逐步接入静态检查（Detekt/Lint）与 MCP Schema 契约快照校验。

@@ -87,6 +87,7 @@ class ScriptSession @Inject constructor(
     private val notifier: ScriptStatusNotifier,
     private val settings: AppSettings,
     private val ocrManager: OcrManager,
+    private val logStore: PersistentLogStore,
 ) {
     private data class Run(val script: Script, val displayId: Int, val engine: ScriptEngine)
 
@@ -146,11 +147,19 @@ class ScriptSession @Inject constructor(
     /** 每支腳本最近一次執行的日誌環形緩衝（上限 500 行），供詳情頁即時檢視與匯出。 */
     private val logHistory = MutableStateFlow<Map<String, List<String>>>(emptyMap())
 
-    fun logsOf(scriptId: String): Flow<List<String>> =
-        logHistory.map { it[scriptId].orEmpty() }.distinctUntilChanged()
+    fun logsOf(scriptId: String): Flow<List<String>> {
+        if (!logHistory.value.containsKey(scriptId)) {
+            val persisted = logStore.readLines(scriptId, limit = 500)
+            if (persisted.isNotEmpty()) {
+                logHistory.update { map -> if (map.containsKey(scriptId)) map else map + (scriptId to persisted) }
+            }
+        }
+        return logHistory.map { it[scriptId].orEmpty() }.distinctUntilChanged()
+    }
 
     fun clearLogs(scriptId: String) {
-        logHistory.update { it - scriptId }
+        logStore.clear(scriptId)
+        logHistory.update { it + (scriptId to emptyList()) }
     }
 
     /** 每支腳本最後一次執行的 log 轉送。換下一次執行時取消。 */
@@ -293,11 +302,15 @@ class ScriptSession @Inject constructor(
     private fun forwardLog(engine: ScriptEngine) {
         val scriptId = engine.run.scriptId
         logJobs.remove(scriptId)?.cancel()
-        logHistory.update { it + (scriptId to emptyList()) }
+        val startLine = logStore.appendSystem(scriptId, "SESSION", "脚本启动 (display=${engine.run.displayId})")
+        logHistory.update { map ->
+            val prev = map[scriptId] ?: logStore.readLines(scriptId, limit = 500).dropLast(1)
+            val next = (prev + startLine).takeLast(500)
+            map + (scriptId to next)
+        }
         logJobs[scriptId] = scope.launch {
-            val fmt = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
             engine.logLines.collect { line ->
-                val stamped = "${fmt.format(java.util.Date())} | $line"
+                val stamped = logStore.append(scriptId, line)
                 logHistory.update { map ->
                     val prev = map[scriptId].orEmpty()
                     val next = if (prev.size >= 500) {
@@ -313,6 +326,7 @@ class ScriptSession @Inject constructor(
     }
 
     fun stop(scriptId: String) {
+        logStore.appendSystem(scriptId, "SESSION", "收到停止指令")
         scope.launch { runs.value[scriptId]?.engine?.stop() }
     }
 

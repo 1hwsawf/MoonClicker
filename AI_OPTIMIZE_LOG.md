@@ -488,3 +488,14 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:engine:buildCMakeDebug[arm64-v8a]`、`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
 - **下一轮接力计划**：推进 `M2-0 注入通道故障自动降级与无感恢复`（跨过午夜 00:00 后同步执行每日自动发版上传至 Google Drive `xq` 目录）。
+
+## [2026-12-22 23:59] 五大防冲突治理方案全面落地与首批核心缺口清零 (v1.1.37)
+- **所属里程碑**：AUD-A1 / AUD-B1 / AUD-B2 / AUD-C1 + 五大防冲突治理体系
+- **核心新增/重构内容**：
+  1. **全生命周期闭环（AUD-A1）**：`ScriptScheduler` 与详情页 UI 补齐定时停止 Cron、单次最长运行时长自动停止、多闹钟最早唤醒聚合及 `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` 重启恢复。
+  2. **UI/Lua/MCP 三端对齐（AUD-B1 / AUD-B2）**：新增 `ScriptAssetRepository`（`script://<scriptId>/<path>` + `templates.json` ROI + `SafePath` 防穿越），在 `WorkbenchMcpRoutes` 开放 `list_script_assets`、`get_script_asset`、`get_script_schedule`、`set_script_schedule`、`remove_script_schedule`。
+  3. **默认自动落盘日志底座（AUD-C1）**：新增 `PersistentLogStore`，打通 `ScriptSession`、`ScriptScheduler`、详情页与 MCP `script_logs`（支持跨重启回溯与关键词过滤）。
+  4. **防冲突治理与存量清零优先**：建立 `AUDIT_BACKLOG.md`、`AI_QUALITY_GATES.md`、更新 `AI_ROADMAP.md` 裁决规则并同步更新“升级lua”每小时定时任务提示词（P0 存量缺口 100% 优先）。
+  5. **自动化门禁与契约测试**：新增 `scripts/verify_gates.sh` 及 4 组端到端契约测试（`PersistentLogStoreTest`、`ScriptAssetRepositoryTest`、`ScriptSchedulerSymmetryTest`、`WorkbenchMcpParityContractTest`）。
+- **验证结果**：`scripts/verify_gates.sh` 全量 276 项单元测试与 `:app:assembleDebug` 全部通过。
+- **下一轮接力计划**：优先清零 `AUDIT_BACKLOG.md` 下一个 P0 缺口（AUD-A2 注入通道故障自动降级与无感恢复 / AUD-B3 MCP 脚本变量读写对齐）。

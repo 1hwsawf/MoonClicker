@@ -1,0 +1,151 @@
+package com.xaxaxax.moonclicker.workbench
+
+import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.script.ScheduleController
+import com.xaxaxax.moonclicker.script.Script
+import com.xaxaxax.moonclicker.script.ScriptLogLine
+import com.xaxaxax.moonclicker.script.ScriptSchedule
+import com.xaxaxax.moonclicker.script.ScriptScheduler
+import com.xaxaxax.moonclicker.script.ScriptStartOutcome
+import com.xaxaxax.moonclicker.script.TemplateRoi
+import com.xaxaxax.moonclicker.script.TemplateStore
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.Base64
+
+private class FakeScheduleController : ScheduleController {
+    private val map = LinkedHashMap<String, ScriptSchedule>()
+    override fun getSchedule(scriptId: String): ScriptSchedule? = map[scriptId]
+    override fun listSchedules(): List<ScriptSchedule> = map.values.toList()
+    override fun upsert(raw: ScriptSchedule) {
+        map[raw.scriptId] = ScriptScheduler.normalizeSchedule(raw, nowMs = 1_700_000_000_000L)
+    }
+    override fun remove(scriptId: String) {
+        map.remove(scriptId)
+    }
+}
+
+private object NoopScriptRunner : ScriptRunner, ScriptStream {
+    override fun isRunning(scriptId: String) = false
+    override suspend fun start(script: Script) = ScriptStartOutcome.Started
+    override suspend fun startOnDisplay(script: Script, displayId: Int) = ScriptStartOutcome.Started
+    override suspend fun stop(scriptId: String?) = Unit
+    override val logLines: Flow<ScriptLogLine> = emptyFlow()
+    override val sharedData: Flow<Map<String, Map<String, Any>>> = flowOf(emptyMap())
+    override val runningScriptIds: Flow<List<String>> = flowOf(emptyList())
+}
+
+/**
+ * 端到端契约测试：验证 MCP 路由与脚本图片资源、持久化日志、对称定时启停的完整接线。
+ */
+class WorkbenchMcpParityContractTest {
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    private fun seedScript(root: File, id: String): File {
+        val dir = File(root, id).apply { mkdirs() }
+        File(dir, "script.json").writeText("""{"name":"$id","uniqueId":"$id-uid"}""")
+        File(dir, "main.lua").writeText("log('hello')")
+        return dir
+    }
+
+    @Test
+    fun `mcp exposes script internal images via list_script_assets and get_script_asset`() = testApplication {
+        val scriptsRoot = temp.newFolder("scripts")
+        val scriptDir = seedScript(scriptsRoot, "demo")
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 10, 20, 30)
+        TemplateStore.write(scriptDir, "start.png", TemplateRoi(1, 2, 30, 40), pngBytes)
+
+        application {
+            workbenchModule(scriptsRoot, NoopScriptRunner, NoopScriptRunner)
+        }
+
+        val listResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_script_assets","arguments":{"scriptId":"demo"}}}""")
+        }
+        assertEquals(HttpStatusCode.OK, listResp.status)
+        val listJson = Json.parseToJsonElement(listResp.bodyAsText()).jsonObject
+        val listText = listJson["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(listText.contains("script://demo/start.png"))
+        assertTrue(listText.contains("roi=(1,2,30x40)"))
+
+        val getResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_script_asset","arguments":{"uri":"script://demo/start.png"}}}""")
+        }
+        assertEquals(HttpStatusCode.OK, getResp.status)
+        val contentArr = Json.parseToJsonElement(getResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray
+        assertEquals(2, contentArr.size)
+        val imgBlock: JsonObject = contentArr[1].jsonObject
+        assertEquals("image", imgBlock["type"]!!.jsonPrimitive.content)
+        assertEquals("image/png", imgBlock["mimeType"]!!.jsonPrimitive.content)
+        assertEquals(Base64.getEncoder().encodeToString(pngBytes), imgBlock["data"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `mcp script_logs reads persisted logs with keyword filter and manages symmetric schedules`() = testApplication {
+        val scriptsRoot = temp.newFolder("scripts_logs")
+        seedScript(scriptsRoot, "auto")
+        val logStore = PersistentLogStore.forDirectory(temp.newFolder("persisted_logs"))
+        logStore.append("auto", "boot ok")
+        logStore.append("auto", "WARN low battery")
+        val schedules = FakeScheduleController()
+
+        application {
+            workbenchModule(
+                scriptsRoot = scriptsRoot,
+                scriptRunner = NoopScriptRunner,
+                scriptStream = NoopScriptRunner,
+                logStore = logStore,
+                scheduleController = schedules,
+            )
+        }
+
+        // 1. 持久化日志 + 关键词过滤
+        val logResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"script_logs","arguments":{"scriptId":"auto","keyword":"WARN"}}}""")
+        }
+        val logText = Json.parseToJsonElement(logResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(logText.contains("WARN low battery"))
+        assertTrue(!logText.contains("boot ok"))
+
+        // 2. 设置定时启停 + 最长运行时长
+        val setResp = client.post("/mcp") {
+            setBody(
+                """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"set_script_schedule","arguments":{"scriptId":"auto","enabled":true,"cronExpression":"0 8 * * *","stopEnabled":true,"stopCronExpression":"0 22 * * *","maxDurationMinutes":120}}}"""
+            )
+        }
+        val setText = Json.parseToJsonElement(setResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(setText.contains("stop=true(0 22 * * *)"))
+        assertTrue(setText.contains("maxDurationMin=120"))
+
+        // 3. 查询与删除对称验证
+        val getResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"get_script_schedule","arguments":{"scriptId":"auto"}}}""")
+        }
+        val getText = Json.parseToJsonElement(getResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(getText.contains("start=true(0 8 * * *)"))
+
+        val rmResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"remove_script_schedule","arguments":{"scriptId":"auto"}}}""")
+        }
+        val rmText = Json.parseToJsonElement(rmResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(rmText.contains("Removed schedule for auto"))
+    }
+}

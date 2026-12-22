@@ -115,6 +115,13 @@ fun ScriptDetailScreen(
         mutableStateOf(uiState.schedule?.effectiveCron() ?: ScriptSchedule.DEFAULT_CRON)
     }
     var schedRepeat by remember(uiState.schedule) { mutableStateOf(uiState.schedule?.repeat ?: true) }
+    var schedStopEnabled by remember(uiState.schedule) { mutableStateOf(uiState.schedule?.stopEnabled ?: false) }
+    var schedStopCron by remember(uiState.schedule) {
+        mutableStateOf(uiState.schedule?.stopCronExpression?.ifBlank { "0 22 * * *" } ?: "0 22 * * *")
+    }
+    var schedMaxDurationText by remember(uiState.schedule) {
+        mutableStateOf((uiState.schedule?.maxDurationMinutes ?: 0).takeIf { it > 0 }?.toString() ?: "")
+    }
 
     LaunchedEffect(message) {
         val text = message ?: return@LaunchedEffect
@@ -398,21 +405,70 @@ fun ScriptDetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
+                            Text("开启定时自动停止", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = schedStopEnabled, onCheckedChange = { schedStopEnabled = it })
+                        }
+                        val stopCronPreview = remember(schedStopCron) { CronExpression.parse(schedStopCron) }
+                        if (schedStopEnabled) {
+                            OutlinedTextField(
+                                value = schedStopCron,
+                                onValueChange = { schedStopCron = it },
+                                label = { Text("停止 Cron 表达式（分 时 日 月 周）") },
+                                placeholder = { Text("0 22 * * *") },
+                                singleLine = true,
+                                isError = stopCronPreview.isFailure,
+                                textStyle = TextStyle(fontFamily = MonoFontFamily),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (stopCronPreview.isFailure) {
+                                Text(
+                                    text = stopCronPreview.exceptionOrNull()?.message ?: "停止 Cron 表达式无效",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            } else {
+                                val nextStopMs = stopCronPreview.getOrNull()?.nextTriggerAfter(System.currentTimeMillis())
+                                if (nextStopMs != null) {
+                                    val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm (EEE)", Locale.getDefault())
+                                    Text(
+                                        text = "预计下次停止：${fmt.format(Date(nextStopMs))}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = schedMaxDurationText,
+                            onValueChange = { input -> schedMaxDurationText = input.filter { it.isDigit() }.take(4) },
+                            label = { Text("单次最长运行时长（分钟，留空或 0 不限）") },
+                            placeholder = { Text("例如 60") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
                             Text("循环重复执行", style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = schedRepeat, onCheckedChange = { schedRepeat = it })
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
-                                enabled = cronPreview.isSuccess,
+                                enabled = cronPreview.isSuccess && (!schedStopEnabled || stopCronPreview.isSuccess),
                                 onClick = {
                                     viewModel.saveCronSchedule(
                                         enabled = schedEnabled,
                                         cronExpression = schedCron,
                                         repeat = schedRepeat,
+                                        stopEnabled = schedStopEnabled,
+                                        stopCronExpression = schedStopCron,
+                                        maxDurationMinutes = schedMaxDurationText.toIntOrNull() ?: 0,
                                     )
                                 }
                             ) {
-                                Text("保存 Cron 定时")
+                                Text("保存定时启停")
                             }
                             if (uiState.schedule != null) {
                                 OutlinedButton(onClick = viewModel::removeSchedule) {

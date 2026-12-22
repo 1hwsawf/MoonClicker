@@ -8,7 +8,10 @@ import com.xaxaxax.moonclicker.core.OcrManager
 import com.xaxaxax.moonclicker.overlay.FloatingScreenshotStore
 import com.xaxaxax.moonclicker.script.ReplManager
 import com.xaxaxax.moonclicker.script.Script
+import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.script.ScheduleController
 import com.xaxaxax.moonclicker.script.ScriptLogLine
+import com.xaxaxax.moonclicker.script.ScriptScheduler
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.script.ScriptStartOutcome
 import com.xaxaxax.moonclicker.script.ScriptTarget
@@ -147,6 +150,8 @@ class WorkbenchServer @Inject constructor(
     private val ocrManager: OcrManager,
     private val replManager: ReplManager,
     private val floatingScreenshots: FloatingScreenshotStore,
+    private val logStore: PersistentLogStore,
+    private val scriptScheduler: ScriptScheduler,
     val authStore: WorkbenchAuthStore,
 ) {
     private val replRunner = object : ReplRunner {
@@ -263,6 +268,8 @@ class WorkbenchServer @Inject constructor(
                         },
                         appVersion = BuildConfig.VERSION_NAME,
                         floatingScreenshots = floatingScreenshots,
+                        logStore = logStore,
+                        scheduleController = scriptScheduler,
                     )
                 },
             ).start(wait = false)
@@ -411,6 +418,8 @@ fun Application.workbenchModule(
     },
     appVersion: String = "test",
     floatingScreenshots: FloatingScreenshotStore? = null,
+    logStore: PersistentLogStore? = null,
+    scheduleController: ScheduleController? = null,
 ) {
     install(WebSockets)
     // 誰透過 HTTP 單檔案 API 寫入，都要推給每個開著的 WebSocket——一個 VS Code client
@@ -552,7 +561,7 @@ fun Application.workbenchModule(
         scriptRoutes(scriptsRoot, scriptRunner, fileChanges)
         visionRoutes(scriptsRoot, scriptRunner, fileChanges, ocrAvailable)
         if (repl != null) replRoutes(repl)
-        mcpRoutes(this@workbenchModule, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, appVersion, floatingScreenshots)
+        mcpRoutes(this@workbenchModule, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, appVersion, floatingScreenshots, logStore, scheduleController)
         get("/floating-screenshots/latest") {
             val shot = floatingScreenshots?.latest()
             if (shot == null) {

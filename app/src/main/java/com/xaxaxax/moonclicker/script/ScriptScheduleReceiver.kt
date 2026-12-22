@@ -6,7 +6,7 @@ import android.content.Intent
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
-/** 接收 AlarmManager 定时唤醒广播并触发到期的脚本任务。 */
+/** 接收 AlarmManager 定时唤醒与系统重启广播，驱动定时启停与闹钟自恢复。 */
 @AndroidEntryPoint
 class ScriptScheduleReceiver : BroadcastReceiver() {
 
@@ -14,7 +14,10 @@ class ScriptScheduleReceiver : BroadcastReceiver() {
     lateinit var scheduler: ScriptScheduler
 
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != ScriptScheduler.ACTION_TRIGGER_SCHEDULE) return
-        scheduler.checkDueSchedules()
+        when (intent?.action) {
+            ScriptScheduler.ACTION_TRIGGER_SCHEDULE -> scheduler.checkDueSchedules()
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED -> scheduler.rescheduleOnBoot()
+        }
     }
 }

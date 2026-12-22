@@ -158,7 +158,7 @@ class WorkbenchMcpRoutesTest {
             assertEquals(
                 listOf(
                     "list_displays", "screenshot", "view_tree", "tap", "swipe", "repl_eval", "repl_reset",
-                    "list_scripts", "start_script", "stop_script", "pause_script", "resume_script", "script_logs",
+                    "list_scripts", "start_script", "stop_script", "pause_script", "resume_script", "list_script_assets", "get_script_asset", "script_logs",
                 ),
                 names,
             )

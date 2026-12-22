@@ -175,17 +175,29 @@ class ScriptDetailViewModel @Inject constructor(
         }
     }
 
-    /** 保存或更新该脚本的 Cronjob 定时任务。 */
+    /** 保存或更新该脚本的 Cronjob 定时任务（支持定时启动、定时停止与最长运行时长上限）。 */
     fun saveCronSchedule(
         enabled: Boolean,
         cronExpression: String,
         repeat: Boolean,
+        stopEnabled: Boolean = false,
+        stopCronExpression: String = "",
+        maxDurationMinutes: Int = 0,
     ) {
         val parsed = CronExpression.parse(cronExpression)
         if (parsed.isFailure) {
-            _message.value = parsed.exceptionOrNull()?.message ?: "Cron 表达式格式错误"
+            _message.value = parsed.exceptionOrNull()?.message ?: "启动 Cron 表达式格式错误"
             return
         }
+        val trimmedStop = stopCronExpression.trim()
+        if (stopEnabled) {
+            val parsedStop = CronExpression.parse(trimmedStop)
+            if (parsedStop.isFailure) {
+                _message.value = parsedStop.exceptionOrNull()?.message ?: "停止 Cron 表达式格式错误"
+                return
+            }
+        }
+        val safeDuration = maxDurationMinutes.coerceIn(0, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES)
         scheduler.upsert(
             ScriptSchedule(
                 scriptId = scriptId,
@@ -193,9 +205,17 @@ class ScriptDetailViewModel @Inject constructor(
                 mode = ScheduleMode.CRON,
                 cronExpression = cronExpression.trim(),
                 repeat = repeat,
+                stopEnabled = stopEnabled,
+                stopCronExpression = trimmedStop,
+                maxDurationMinutes = safeDuration,
             )
         )
-        _message.value = if (enabled) "Cron 定时任务已保存并开启" else "定时任务已暂停"
+        _message.value = when {
+            enabled && stopEnabled -> "定时启停任务已保存并开启"
+            enabled -> "Cron 定时启动已保存并开启"
+            stopEnabled -> "定时停止已保存并开启"
+            else -> "定时任务已暂停"
+        }
     }
 
     fun removeSchedule() {
