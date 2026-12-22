@@ -599,3 +599,24 @@
   - `AUDIT_BACKLOG.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
 - **验证结果**：静态占位检查通过；`:app:testDebugUnitTest` 与 `:app:assembleDebug`（复用已编译原生库）全部通过。
 - **下一轮接力计划**：继续 P1 存量缺口清零，推进 **AUD-A5 [P1] 悬浮窗服务与全屏镜像双向状态同步**。
+
+## 2026-12-23 07:48 (+09:00) — v1.1.43 (VERSION_CODE=45)
+- **本轮目标**：推进 P1 存量缺口 **AUD-A5 [P1] 悬浮窗服务与全屏镜像双向状态同步**（至此 A 类生命周期与状态对称性 P0/P1 缺口全部清零）。
+- **核心改动**：
+  1. 新增 `OverlayMirrorCoordinator` 双向状态协调器：统一维护悬浮窗服务运行/展开态、全屏镜像 `displayId` 与熄屏挂机黑屏遮罩状态，强制执行进入全屏自动撤黑屏+隐悬浮窗、全屏期间禁止开黑屏、悬浮窗暂停/停止/音量减急停/关闭服务自动撤黑屏、旧 `displayId` 延迟退出不覆盖新目标等不变式，所有状态切换落盘至 `PersistentLogStore`（`_system_overlay`）。
+  2. 升级 `ScreenOffAfkManager` 接入 `OverlayMirrorCoordinator` 撤销回调，并引入单调递增 `sessionToken` 修复快速 `start() -> stop()` 异步 `addView` 竞态，彻底杜绝残留黑屏遮罩。
+  3. 在 `FloatingControlService`、`FullscreenDisplayViewModel` 与 `FullscreenDisplayActivity` 完成全生命周期双向同步；在 `WorkbenchServer` 与 `WorkbenchMcpRoutes` 暴露 `get_overlay_state` 与 `clear_black_overlay` 应急清屏 MCP 工具。
+  4. 新增 `OverlayMirrorCoordinatorTest`（5 组状态机契约单测）并在 `WorkbenchMcpParityContractTest` 补齐 MCP 端到端契约测试。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/OverlayMirrorCoordinator.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/ScreenOffAfkManager.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/FloatingControlService.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/displaydetail/FullscreenDisplayViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/displaydetail/FullscreenDisplayActivity.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchServer.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpRoutes.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/overlay/OverlayMirrorCoordinatorTest.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpParityContractTest.kt`
+  - `AUDIT_BACKLOG.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
+- **验证结果**：静态占位检查通过；`:app:testDebugUnitTest`（306/306 全量重跑）与 `:app:assembleDebug`（复用已编译原生库）全部通过。
+- **下一轮接力计划**：推进 B 类三端能力对齐 P1 缺口 **AUD-B4 [P1] MCP 模板裁剪与写入能力对齐**。

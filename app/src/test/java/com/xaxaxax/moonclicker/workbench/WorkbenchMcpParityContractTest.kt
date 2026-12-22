@@ -8,6 +8,8 @@ import com.xaxaxax.moonclicker.backend.WorkMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import com.xaxaxax.moonclicker.overlay.OverlayMirrorCoordinator
+import com.xaxaxax.moonclicker.overlay.OverlayMirrorState
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.shizuku.DisplayReclaimPort
 import com.xaxaxax.moonclicker.shizuku.DisplayReclaimResult
@@ -449,5 +451,47 @@ class WorkbenchMcpParityContractTest {
         val syncText = Json.parseToJsonElement(syncResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
         assertTrue(syncText.contains("rolledBack=[demo]"))
         assertEquals("log('stable_v1')", File(existingDir, "main.lua").readText())
+    }
+
+    @Test
+    fun `mcp get_overlay_state and clear_black_overlay expose synchronized state and emergency dismiss`() = testApplication {
+        val scriptsRoot = temp.newFolder("scripts_overlay_mcp")
+        val logStore = PersistentLogStore.forDirectory(temp.newFolder("overlay_mcp_logs"))
+        val coordinator = OverlayMirrorCoordinator(logStore)
+        var dismissedByMcp = false
+        coordinator.registerScreenOffDismisser { if (it == "mcp_recover") dismissedByMcp = true }
+        coordinator.onFloatingServiceStateChanged(running = true, expanded = false)
+        assertTrue(coordinator.requestScreenOffAfkStart("user"))
+
+        val overlayCtrl = object : OverlayStateController {
+            override fun state(): OverlayMirrorState = coordinator.state.value
+            override fun clearBlackOverlay(reason: String): OverlayMirrorState =
+                coordinator.forceClearBlackOverlay(reason)
+        }
+
+        application {
+            workbenchModule(
+                scriptsRoot = scriptsRoot,
+                scriptRunner = NoopScriptRunner,
+                scriptStream = NoopScriptRunner,
+                logStore = logStore,
+                overlayStateController = overlayCtrl,
+            )
+        }
+
+        val stateResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":60,"method":"tools/call","params":{"name":"get_overlay_state","arguments":{}}}""")
+        }
+        val stateText = Json.parseToJsonElement(stateResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(stateText.contains("floatingRunning=true"))
+        assertTrue(stateText.contains("screenOffAfkActive=true"))
+        assertTrue(stateText.contains("AFK_START"))
+
+        val clearResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"clear_black_overlay","arguments":{"reason":"mcp_recover"}}}""")
+        }
+        val clearText = Json.parseToJsonElement(clearResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(clearText.contains("screenOffAfkActive=false"))
+        assertTrue(dismissedByMcp)
     }
 }

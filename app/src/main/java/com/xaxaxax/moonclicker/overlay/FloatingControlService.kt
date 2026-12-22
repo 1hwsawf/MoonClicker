@@ -80,6 +80,7 @@ class FloatingControlService : Service() {
     @Inject lateinit var shizukuManager: ShizukuManager
     @Inject lateinit var screenshotStore: FloatingScreenshotStore
     @Inject lateinit var appSettings: AppSettings
+    @Inject lateinit var overlayCoordinator: OverlayMirrorCoordinator
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -126,6 +127,7 @@ class FloatingControlService : Service() {
                 if (now - lastVolumeStopMs > 600L) {
                     lastVolumeStopMs = now
                     scriptSession.stopAll()
+                    overlayCoordinator.onScriptPausedOrStopped("volume_hotkey_stop")
                     Toast.makeText(
                         this@FloatingControlService,
                         "音量减快捷键：已停止脚本",
@@ -150,7 +152,9 @@ class FloatingControlService : Service() {
         }
         registerVolumeReceiver()
         createOverlay()
+        overlayCoordinator.onFloatingServiceStateChanged(running = true, expanded = false)
         observeSession()
+        observeCoordinatorState()
         observeStaticAutoScreenshot()
     }
 
@@ -168,6 +172,7 @@ class FloatingControlService : Service() {
         autoShotJob?.cancel()
         runCatching { unregisterReceiver(volumeReceiver) }
         removeOverlay()
+        overlayCoordinator.onFloatingServiceStateChanged(running = false, expanded = false)
         scope.cancel()
         super.onDestroy()
     }
@@ -233,6 +238,17 @@ class FloatingControlService : Service() {
      * 当差异 <= 设定阈值且连续静止达到设定秒数时，自动保存一次高清截图；
      * 画面重新变化后才会再次进入下一次静止计时，避免同一静止画面反复刷屏截图。
      */
+    private fun observeCoordinatorState() {
+        scope.launch {
+            overlayCoordinator.state.collect { state ->
+                if (state.floatingHiddenForFullscreen || state.screenOffAfkActive) {
+                    if (expanded) setExpandedState(false)
+                }
+                rootView?.visibility = if (state.floatingHiddenForFullscreen) View.GONE else View.VISIBLE
+            }
+        }
+    }
+
     private fun observeStaticAutoScreenshot() {
         scope.launch {
             combine(
@@ -450,6 +466,7 @@ class FloatingControlService : Service() {
             wakeCapsule()
             if (scriptSession.isAnyRunning.value && !scriptSession.isAnyPaused.value) {
                 scriptSession.togglePauseAll()
+                overlayCoordinator.onScriptPausedOrStopped("floating_pause")
             } else if (!scriptSession.isAnyRunning.value) {
                 Toast.makeText(this, "当前没有运行中的脚本", Toast.LENGTH_SHORT).show()
             }
@@ -458,6 +475,7 @@ class FloatingControlService : Service() {
             wakeCapsule()
             if (scriptSession.isAnyRunning.value) {
                 scriptSession.stopAll()
+                overlayCoordinator.onScriptPausedOrStopped("floating_stop")
                 Toast.makeText(this, "已停止脚本", Toast.LENGTH_SHORT).show()
             }
         }
@@ -615,6 +633,7 @@ class FloatingControlService : Service() {
     private fun setExpandedState(expand: Boolean) {
         if (expanded == expand) return
         expanded = expand
+        overlayCoordinator.onFloatingServiceStateChanged(running = true, expanded = expand)
         collapsedCapsule?.visibility = if (expand) View.GONE else View.VISIBLE
         expandedCard?.visibility = if (expand) View.VISIBLE else View.GONE
 

@@ -6,6 +6,8 @@ import com.xaxaxax.moonclicker.IMoonClickerService
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.core.OcrManager
 import com.xaxaxax.moonclicker.overlay.FloatingScreenshotStore
+import com.xaxaxax.moonclicker.overlay.OverlayMirrorCoordinator
+import com.xaxaxax.moonclicker.overlay.OverlayMirrorState
 import com.xaxaxax.moonclicker.script.ReplManager
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.PersistentLogStore
@@ -122,6 +124,12 @@ interface SubscriptionController {
     fun recoverInterrupted(): List<TransactionRecoveryRecord>
 }
 
+/** 悬浮窗、全屏镜像与熄屏黑屏遮罩双向状态控制器（供 MCP 与测试复用）。 */
+interface OverlayStateController {
+    fun state(): OverlayMirrorState
+    fun clearBlackOverlay(reason: String = "mcp"): OverlayMirrorState
+}
+
 interface ScriptStream {
     val logLines: Flow<ScriptLogLine>
     /** 每支執行過的腳本最後的 data，以腳本 id 為鍵；訂閱時要先送出目前的值。 */
@@ -182,6 +190,7 @@ class WorkbenchServer @Inject constructor(
     private val scriptScheduler: ScriptScheduler,
     private val displayReclaimer: VirtualDisplayReclaimer,
     private val subscriptionManager: ScriptSubscriptionManager,
+    private val overlayCoordinator: OverlayMirrorCoordinator,
     val authStore: WorkbenchAuthStore,
 ) {
     private val replRunner = object : ReplRunner {
@@ -314,6 +323,11 @@ class WorkbenchServer @Inject constructor(
                                 else subscriptionManager.syncSubscription(id)
                             override fun recoverInterrupted(): List<TransactionRecoveryRecord> =
                                 subscriptionManager.recoverInterruptedUpdates()
+                        },
+                        overlayStateController = object : OverlayStateController {
+                            override fun state(): OverlayMirrorState = overlayCoordinator.state.value
+                            override fun clearBlackOverlay(reason: String): OverlayMirrorState =
+                                overlayCoordinator.forceClearBlackOverlay(reason)
                         },
                         onScriptSourceChanged = { scriptStore.notifySourceChanged() },
                     )
@@ -475,6 +489,7 @@ fun Application.workbenchModule(
     },
     displayReclaimController: DisplayReclaimController? = null,
     subscriptionController: SubscriptionController? = null,
+    overlayStateController: OverlayStateController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
     install(WebSockets)
@@ -631,6 +646,7 @@ fun Application.workbenchModule(
             channelHealthController,
             displayReclaimController,
             subscriptionController,
+            overlayStateController,
             onScriptSourceChanged = { id ->
                 fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))
                 onScriptSourceChanged(id)

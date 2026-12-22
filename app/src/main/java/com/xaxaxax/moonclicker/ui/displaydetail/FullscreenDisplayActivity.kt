@@ -153,7 +153,10 @@ fun FullscreenDisplayScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, targetDisplayId) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) {
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onMirrorEntered(targetDisplayId)
+            } else if (event == Lifecycle.Event.ON_PAUSE) {
+                viewModel.onMirrorExited(targetDisplayId)
                 surfaceViewRef.value?.let { surfaceView ->
                     val bitmap = Bitmap.createBitmap(
                         surfaceView.width.coerceAtLeast(1),
@@ -176,7 +179,10 @@ fun FullscreenDisplayScreen(
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            viewModel.onMirrorExited(targetDisplayId)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     // ADR-0017：鏡像跟著這個 Activity 的視窗自然旋轉，不釘住面板；VD 怎麼轉是它自己的事，

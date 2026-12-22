@@ -11,6 +11,7 @@ import com.xaxaxax.moonclicker.DisplaySink
 import com.xaxaxax.moonclicker.IMoonClickerService
 import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.core.AppSettings
+import com.xaxaxax.moonclicker.overlay.OverlayMirrorCoordinator
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +41,19 @@ class FullscreenDisplayViewModel @Inject constructor(
     private val shizukuManager: ShizukuManager,
     private val thumbnailCache: DisplayThumbnailCache,
     private val appSettings: AppSettings,
+    private val overlayCoordinator: OverlayMirrorCoordinator,
 ) : ViewModel() {
+    private var activeMirrorDisplayId: Int? = null
+
+    fun onMirrorEntered(displayId: Int) {
+        activeMirrorDisplayId = displayId
+        overlayCoordinator.onFullscreenMirrorEntered(displayId)
+    }
+
+    fun onMirrorExited(displayId: Int) {
+        if (activeMirrorDisplayId == displayId) activeMirrorDisplayId = null
+        overlayCoordinator.onFullscreenMirrorExited(displayId)
+    }
 
     data class UiState(
         val showAppList: Boolean = false,
@@ -228,6 +241,8 @@ class FullscreenDisplayViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        activeMirrorDisplayId?.let { overlayCoordinator.onFullscreenMirrorExited(it) }
+        activeMirrorDisplayId = null
         sinks.values.forEach { it.close() }
         sinks.clear()
     }

@@ -5,6 +5,7 @@ import com.xaxaxax.moonclicker.backend.ChannelHealthSnapshot
 import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
 import com.xaxaxax.moonclicker.engine.ReplStatus
 import com.xaxaxax.moonclicker.overlay.FloatingScreenshotStore
+import com.xaxaxax.moonclicker.overlay.OverlayMirrorCoordinator
 import com.xaxaxax.moonclicker.script.ScriptStartOutcome
 import com.xaxaxax.moonclicker.script.CronExpression
 import com.xaxaxax.moonclicker.script.PersistentLogStore
@@ -74,9 +75,10 @@ fun Route.mcpRoutes(
     channelHealthController: ChannelHealthController? = null,
     displayReclaimController: DisplayReclaimController? = null,
     subscriptionController: SubscriptionController? = null,
+    overlayStateController: OverlayStateController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, onScriptSourceChanged)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, onScriptSourceChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -175,6 +177,7 @@ private class McpTools(
     private val channelHealthController: ChannelHealthController? = null,
     private val displayReclaimController: DisplayReclaimController? = null,
     private val subscriptionController: SubscriptionController? = null,
+    private val overlayStateController: OverlayStateController? = null,
     private val onScriptSourceChanged: (String) -> Unit = {},
 ) {
     private class Tool(val definition: JsonObject, val run: suspend (JsonObject) -> JsonObject)
@@ -729,6 +732,39 @@ private class McpTools(
                         }
                     }
                 )
+            }
+        }
+
+        if (overlayStateController != null) {
+            tool(
+                "get_overlay_state",
+                "Inspect synchronized state of the floating control service, fullscreen mirror activity, and screen-off AFK black overlay, along with recent persisted transition logs.",
+                { int("logLines", "Maximum persisted overlay transition log lines to include (default 15).") },
+            ) { args ->
+                val limit = (args.int("logLines") ?: 15).coerceIn(1, 100)
+                val st = overlayStateController.state()
+                val recentLogs = logStore?.readLines(OverlayMirrorCoordinator.OVERLAY_LOG_ID, limit = limit).orEmpty()
+                text(
+                    buildString {
+                        append("floatingRunning=${st.floatingServiceRunning} floatingExpanded=${st.floatingExpanded} ")
+                        append("hiddenForFullscreen=${st.floatingHiddenForFullscreen} fullscreenDisplayId=${st.fullscreenDisplayId} ")
+                        append("screenOffAfkActive=${st.screenOffAfkActive} lastReason=${st.lastTransitionReason}")
+                        if (recentLogs.isNotEmpty()) {
+                            append("\nrecentLogs:")
+                            for (line in recentLogs) append("\n  $line")
+                        }
+                    }
+                )
+            }
+
+            tool(
+                "clear_black_overlay",
+                "Force-clear any active or residual screen-off AFK black overlay and synchronize floating/fullscreen state.",
+                { string("reason", "Optional reason recorded in persisted overlay logs (default 'mcp_clear').") },
+            ) { args ->
+                val reason = args.string("reason")?.takeIf { it.isNotBlank() } ?: "mcp_clear"
+                val st = overlayStateController.clearBlackOverlay(reason)
+                text("screenOffAfkActive=${st.screenOffAfkActive} lastReason=${st.lastTransitionReason}")
             }
         }
     }

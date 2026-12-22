@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -31,11 +32,13 @@ import javax.inject.Singleton
  * 1. 持有 CPU PARTIAL_WAKE_LOCK，避免腳本在掛機期間被系統休眠中斷。
  * 2. 以全螢幕純黑 OLED 省電覆蓋層（最低亮度 + 防誤觸）覆蓋畫面，雙擊螢幕退出。
  * 3. Root 模式且啟用「硬體背光關閉」時，額外嘗試將系統背光降為 0 並在退出時還原。
+ * 4. 與 [OverlayMirrorCoordinator] 雙向聯動並使用單調遞增 sessionToken 防競態，杜絕殘留黑屏遮罩。
  */
 @Singleton
 class ScreenOffAfkManager @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val appSettings: AppSettings,
+    private val coordinator: OverlayMirrorCoordinator,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -44,42 +47,61 @@ class ScreenOffAfkManager @Inject constructor(
     private val _isActive = MutableStateFlow(false)
     val isActive: StateFlow<Boolean> = _isActive.asStateFlow()
 
+    /** 單調遞增會話令牌，防止快速 start() -> stop() 期間延遲排隊的 addView 寫入殘留遮罩。 */
+    private val sessionToken = AtomicLong(0L)
+
     private var overlayView: View? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var savedBrightness: Int? = null
     private var lastTapMs: Long = 0L
 
+    init {
+        coordinator.registerScreenOffDismisser { reason ->
+            stop(reason = reason)
+        }
+    }
+
     fun toggle(): Boolean {
         if (_isActive.value) {
-            stop()
+            stop(reason = "toggle_off")
             return false
         }
-        return start()
+        return start(trigger = "toggle_on")
     }
 
     @SuppressLint("WakelockTimeout")
-    fun start(): Boolean {
+    fun start(trigger: String = "user"): Boolean {
         if (_isActive.value) return true
         if (!Settings.canDrawOverlays(context)) {
             Timber.w("ScreenOffAfkManager: overlay permission not granted")
             return false
         }
+        if (!coordinator.requestScreenOffAfkStart(trigger)) {
+            Timber.i("ScreenOffAfkManager: start blocked by coordinator (trigger=%s)", trigger)
+            return false
+        }
+        val token = sessionToken.incrementAndGet()
+        _isActive.value = true
         acquireWakeLock()
-        mainHandler.post { showBlackOverlay() }
+        mainHandler.post { showBlackOverlay(token) }
         if (appSettings.workMode.value == WorkMode.ROOT && appSettings.screenOffHardwareBacklight.value) {
             Thread { applyRootBacklight(off = true) }.start()
         }
-        _isActive.value = true
         return true
     }
 
-    fun stop() {
-        if (!_isActive.value && overlayView == null) return
+    fun stop(reason: String = "user") {
+        val wasActive = _isActive.value || overlayView != null
+        sessionToken.incrementAndGet()
         _isActive.value = false
+        mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post { removeBlackOverlay() }
         releaseWakeLock()
         if (savedBrightness != null) {
             Thread { applyRootBacklight(off = false) }.start()
+        }
+        if (wasActive || coordinator.state.value.screenOffAfkActive) {
+            coordinator.onScreenOffAfkStopped(reason)
         }
     }
 
@@ -104,7 +126,8 @@ class ScreenOffAfkManager @Inject constructor(
         }
     }
 
-    private fun showBlackOverlay() {
+    private fun showBlackOverlay(token: Long) {
+        if (token != sessionToken.get() || !_isActive.value) return
         if (overlayView != null) return
         val container = FrameLayout(context).apply {
             setBackgroundColor(Color.BLACK)
@@ -132,7 +155,7 @@ class ScreenOffAfkManager @Inject constructor(
                 val now = System.currentTimeMillis()
                 if (now - lastTapMs <= 450L) {
                     lastTapMs = 0L
-                    stop()
+                    stop(reason = "double_tap")
                 } else {
                     lastTapMs = now
                     hint.visibility = View.VISIBLE
@@ -170,6 +193,8 @@ class ScreenOffAfkManager @Inject constructor(
         }.onFailure {
             Timber.e(it, "Failed to attach ScreenOffAfk overlay")
             _isActive.value = false
+            releaseWakeLock()
+            coordinator.onScreenOffAfkStopped("attach_failed")
         }
     }
 
