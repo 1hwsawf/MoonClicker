@@ -25,6 +25,7 @@ import com.xaxaxax.moonclicker.overlay.VolumeKeyEmergencyStopper
 import com.xaxaxax.moonclicker.overlay.VolumeKeyTriggerResult
 import com.xaxaxax.moonclicker.core.CrashLogManager
 import com.xaxaxax.moonclicker.script.ScriptScheduler
+import com.xaxaxax.moonclicker.script.UnicodeTextInputHelper
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import com.xaxaxax.moonclicker.shizuku.UserServiceAutoStopper
@@ -104,6 +105,9 @@ class MoonClickerApplication : Application() {
         CrashLogManager.installGlobalHandler(this, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
         MoonClickerAccessibilityService.onVolumeDownStop = { handleVolumeDownShortcut() }
+        UnicodeTextInputHelper.accessibilityTextSetter = { text, clearFirst ->
+            MoonClickerAccessibilityService.instance?.setFocusedInputText(text, clearFirst) == true
+        }
         MoonClickerAccessibilityService.onServiceDisconnected = {
             if (appSettings.workMode.value == WorkMode.ACCESSIBILITY) {
                 Timber.w("Accessibility service disconnected while in ACCESSIBILITY work mode")

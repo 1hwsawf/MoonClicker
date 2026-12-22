@@ -7,6 +7,8 @@ import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
+import android.os.Bundle
+import com.xaxaxax.moonclicker.script.UnicodeTextInputHelper
 import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
@@ -125,6 +127,10 @@ class MoonClickerAccessibilityService : AccessibilityService() {
     }
 
     fun performKeyAction(keyCode: Int): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && keyCode == KeyEvent.KEYCODE_PASTE) {
+            val focused = findFocusedEditableNode() ?: return false
+            return runCatching { focused.performAction(AccessibilityNodeInfo.ACTION_PASTE) }.getOrDefault(false)
+        }
         val action = when (keyCode) {
             KeyEvent.KEYCODE_BACK -> GLOBAL_ACTION_BACK
             KeyEvent.KEYCODE_HOME -> GLOBAL_ACTION_HOME
@@ -138,6 +144,47 @@ class MoonClickerAccessibilityService : AccessibilityService() {
             else -> return false
         }
         return performGlobalAction(action)
+    }
+
+    /**
+     * 透過無障礙 `ACTION_SET_TEXT` 向當前焦點輸入框直接寫入中文/Unicode/Emoji。
+     * @return 成功寫入回傳 true；若當前無可編輯焦點節點回傳 false 讓上層降級剪貼簿貼上。
+     */
+    fun setFocusedInputText(text: String, clearFirst: Boolean): Boolean {
+        val node = findFocusedEditableNode() ?: return false
+        val isShowingHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { node.isShowingHintText }.getOrDefault(false)
+        } else {
+            false
+        }
+        val finalText = UnicodeTextInputHelper.mergeTextForSetText(
+            existingText = node.text?.toString(),
+            isShowingHint = isShowingHint,
+            incomingText = text,
+            clearFirst = clearFirst,
+        )
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText)
+        }
+        return runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) }.getOrDefault(false)
+    }
+
+    private fun findFocusedEditableNode(): AccessibilityNodeInfo? {
+        val direct = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        if (direct != null && direct.isEditable) return direct
+        val root = rootInActiveWindow ?: return direct
+        return findEditableFocusedRecursive(root, 0) ?: direct
+    }
+
+    private fun findEditableFocusedRecursive(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+        if (depth > 24) return null
+        if (node.isEditable && node.isFocused) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findEditableFocusedRecursive(child, depth + 1)
+            if (found != null) return found
+        }
+        return null
     }
 
     /**

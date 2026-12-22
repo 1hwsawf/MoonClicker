@@ -1340,6 +1340,62 @@ int lua_input_text(lua_State *L) {
     return 1;
 }
 
+/**
+ * 中文、Unicode 與 Emoji 全兼容文字輸入：
+ * `input.type(text [, clear_or_opts])`
+ * 支援第二參數為 boolean（是否先清空）或 table `{ clear = true, restore_clipboard = true, submit = false }`。
+ * 透過原始 UTF-8 byte[] 經 JNI 傳遞，避免 JNI Modified UTF-8 損毀 4-byte Emoji。
+ */
+int lua_input_type(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    size_t length = 0;
+    const char *text = luaL_checklstring(L, 1, &length);
+    bool clearFirst = false;
+    bool restoreClipboard = true;
+    bool submit = false;
+
+    if (lua_isboolean(L, 2)) {
+        clearFirst = lua_toboolean(L, 2) != 0;
+    } else if (lua_istable(L, 2)) {
+        lua_getfield(L, 2, "clear");
+        if (lua_isboolean(L, -1)) clearFirst = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "restore_clipboard");
+        if (lua_isboolean(L, -1)) restoreClipboard = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "submit");
+        if (lua_isboolean(L, -1)) submit = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+    } else if (!lua_isnoneornil(L, 2)) {
+        return luaL_argerror(L, 2, "expected boolean or options table");
+    }
+
+    requireInput(L, runtime);
+
+    JNIEnv *env = runtime->env();
+    jbyteArray jBytes = env->NewByteArray(static_cast<jsize>(length));
+    if (jBytes != nullptr && length > 0) {
+        env->SetByteArrayRegion(jBytes, 0, static_cast<jsize>(length),
+                                reinterpret_cast<const jbyte *>(text));
+    }
+    LocalRef<jbyteArray> bytesRef(env, jBytes);
+    lua_pushboolean(
+        L,
+        runtime->hostBoolean(
+            L,
+            "input.type",
+            runtime->host().typeText,
+            bytesRef.get(),
+            static_cast<jboolean>(clearFirst ? JNI_TRUE : JNI_FALSE),
+            static_cast<jboolean>(restoreClipboard ? JNI_TRUE : JNI_FALSE),
+            static_cast<jboolean>(submit ? JNI_TRUE : JNI_FALSE)
+        )
+    );
+    return 1;
+}
+
 int lua_input_back(lua_State *L) {
     lua_pushboolean(L, callKey(L, self(L), "input.back", AKEYCODE_BACK));
     return 1;
@@ -1809,6 +1865,7 @@ const luaL_Reg kInput[] = {
         {"up",          lua_input_up},
         {"key",         lua_input_key},
         {"text",        lua_input_text},
+        {"type",        lua_input_type},
         {"back",        lua_input_back},
         {"home",        lua_input_home},
         {"recents",     lua_input_recents},

@@ -40,9 +40,9 @@ internal class DeviceBridge(
         return resp.toByteArray(Charsets.UTF_8)
     }
 
-    private fun handleGetClipboard(): String {
-        val ctx = context ?: return """{"ok":false,"text":""}"""
-        val text = runOnMainSync {
+    internal fun getClipboardText(): String? {
+        val ctx = context ?: return null
+        return runOnMainSync {
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clip = cm?.primaryClip
             if (clip != null && clip.itemCount > 0) {
@@ -51,6 +51,20 @@ internal class DeviceBridge(
                 ""
             }
         }
+    }
+
+    internal fun setClipboardText(text: String): Boolean {
+        val ctx = context ?: return false
+        return runOnMainSync {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: return@runOnMainSync false
+            cm.setPrimaryClip(ClipData.newPlainText("MoonClicker", text))
+            true
+        } ?: false
+    }
+
+    private fun handleGetClipboard(): String {
+        val text = getClipboardText()
         return if (text != null) {
             """{"ok":true,"text":${escapeJson(text)}}"""
         } else {
@@ -59,13 +73,7 @@ internal class DeviceBridge(
     }
 
     private fun handleSetClipboard(text: String): String {
-        val ctx = context ?: return """{"ok":false}"""
-        val ok = runOnMainSync {
-            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                ?: return@runOnMainSync false
-            cm.setPrimaryClip(ClipData.newPlainText("MoonClicker", text))
-            true
-        } ?: false
+        val ok = setClipboardText(text)
         return """{"ok":$ok}"""
     }
 

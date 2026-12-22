@@ -453,3 +453,23 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
 - **下一轮接力计划**：推进 `M3-7 中文与 Emoji 文本输入增强 (input.type)`。
+
+### [2026-12-22 22:55] M3-7 中文与 Emoji 文本输入增强 (input.type) · v1.1.35 (VERSION_CODE=37)
+- **所属里程碑**：M3 实战级 Lua 自动化生态
+- **核心新增/重构内容**：
+  - 在 `LuaBindings.cpp`、`ScriptRuntime.h/.cpp` 新增 `input.type(text [, clear_or_opts])` API，通过原始 UTF-8 `byte[]` 跨 JNI 传递（彻底避免 JNI Modified UTF-8 破坏 4-byte Emoji），支持 `{ clear = true, restore_clipboard = true, submit = false }` 配置，并 100% 保持既有 `input.text` 向后兼容。
+  - 新增 `UnicodeTextInputHelper` 三级自适应输入引擎并接入 `ScriptHost` 与 `DeviceBridge`：① 实体屏优先走无障碍焦点 `ACTION_SET_TEXT`（智能忽略提示占位字且不污染剪贴板）；② 纯可印 ASCII 无清空时直走硬件键事件；③ 通用剪贴板 + `KEYCODE_PASTE` / `Ctrl+V` 降级通道（支持全选清空、回车提交与自动恢复原剪贴板），全面兼容 Shizuku / Root / 虚拟屏与无障碍模式。
+  - 在 `MoonClickerAccessibilityService` 新增 `setFocusedInputText` 与 `KEYCODE_PASTE` 节点粘贴支持并在 `MoonClickerApplication` 完成钩子装配；补充 `UnicodeTextInputHelperTest` 6 项单元测试。
+- **修改文件清单**：
+  - `engine/src/main/java/com/xaxaxax/moonclicker/script/UnicodeTextInputHelper.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/UnicodeTextInputHelperTest.kt`（新增）
+  - `engine/src/main/cpp/ScriptRuntime.h`
+  - `engine/src/main/cpp/ScriptRuntime.cpp`
+  - `engine/src/main/cpp/LuaBindings.cpp`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/script/DeviceBridge.kt`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/script/ScriptHost.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/MoonClickerAccessibilityService.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/MoonClickerApplication.kt`
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:engine:buildCMakeDebug[arm64-v8a]`、`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
+- **下一轮接力计划**：推进 `M3-5 无障碍节点链式查询与超时等待 (node.*)`。

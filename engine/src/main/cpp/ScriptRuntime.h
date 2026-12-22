@@ -32,6 +32,7 @@ struct HostMethods {
     jmethodID pointerUp = nullptr;  // (I)V
     jmethodID key = nullptr;        // (I)Z
     jmethodID text = nullptr;       // (Ljava/lang/String;)Z
+    jmethodID typeText = nullptr;   // ([BZZZ)Z  UTF-8 bytes, clearFirst, restoreClipboard, submit
     jmethodID launch = nullptr;     // (Ljava/lang/String;Z)Z
     jmethodID listApps = nullptr;   // ()[Lcom/xaxaxax/moonclicker/MoonClickerAppTask;
     jmethodID mute = nullptr;       // (Ljava/lang/String;Z)Z

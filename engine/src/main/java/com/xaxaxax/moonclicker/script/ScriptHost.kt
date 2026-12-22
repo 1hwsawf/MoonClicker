@@ -94,6 +94,89 @@ internal class ScriptHost(
         return events.all { service.injectKeyEvent(it, displayId) }
     }
 
+    /**
+     * 供 Lua `input.type` 呼叫：完整支援中文、Unicode 與 4-byte Emoji 輸入。
+     * 優先走無障礙焦點直寫（不污染剪貼簿），否則依序降級至純 ASCII 硬體鍵或剪貼簿貼上。
+     */
+    @Keep
+    fun typeText(
+        utf8Bytes: ByteArray,
+        clearFirst: Boolean,
+        restoreClipboard: Boolean,
+        submit: Boolean,
+    ): Boolean {
+        val decoded = utf8Bytes.decodeToString()
+        val backend = object : UnicodeTextInputHelper.InputBackend {
+            override fun tryAccessibilitySetText(text: String, clearFirst: Boolean): Boolean =
+                runCatching { UnicodeTextInputHelper.accessibilityTextSetter?.invoke(text, clearFirst) == true }
+                    .getOrDefault(false)
+
+            override fun injectAsciiText(text: String): Boolean =
+                runCatching { text(text) }.getOrDefault(false)
+
+            override fun getClipboard(): String? = deviceBridge.getClipboardText()
+
+            override fun setClipboard(text: String): Boolean = deviceBridge.setClipboardText(text)
+
+            override fun sendSelectAllAndDelete(): Boolean {
+                val selectAll = injectKeyWithMeta(
+                    android.view.KeyEvent.KEYCODE_A,
+                    android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_CTRL_LEFT_ON,
+                )
+                val del = key(android.view.KeyEvent.KEYCODE_DEL)
+                return selectAll || del
+            }
+
+            override fun sendPaste(): Boolean {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                    if (key(android.view.KeyEvent.KEYCODE_PASTE)) return true
+                }
+                return injectKeyWithMeta(
+                    android.view.KeyEvent.KEYCODE_V,
+                    android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_CTRL_LEFT_ON,
+                )
+            }
+
+            override fun sendEnter(): Boolean = key(android.view.KeyEvent.KEYCODE_ENTER)
+
+            override fun sleepMs(ms: Long) {
+                if (ms > 0L && !cancellationToken.isCancelled) {
+                    runCatching { Thread.sleep(ms) }
+                }
+            }
+        }
+        return UnicodeTextInputHelper.execute(
+            text = decoded,
+            displayId = displayId,
+            clearFirst = clearFirst,
+            restoreClipboard = restoreClipboard,
+            submit = submit,
+            backend = backend,
+        )
+    }
+
+    private fun injectKeyWithMeta(keyCode: Int, metaState: Int): Boolean {
+        val downTime = android.os.SystemClock.uptimeMillis()
+        val down = android.view.KeyEvent(
+            downTime,
+            downTime,
+            android.view.KeyEvent.ACTION_DOWN,
+            keyCode,
+            0,
+            metaState,
+        )
+        if (!service.injectKeyEvent(down, displayId)) return false
+        val up = android.view.KeyEvent(
+            downTime,
+            android.os.SystemClock.uptimeMillis(),
+            android.view.KeyEvent.ACTION_UP,
+            keyCode,
+            0,
+            metaState,
+        )
+        return service.injectKeyEvent(up, displayId)
+    }
+
     @Keep
     fun launch(packageName: String, excludeFromRecents: Boolean): Boolean =
         service.launchInDisplay(packageName, displayId, excludeFromRecents)
