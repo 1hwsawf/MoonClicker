@@ -301,3 +301,16 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:app:testDebugUnitTest`（全部 226 项通过，含 `KeepAliveHealthCheckerTest`）与 `:app:assembleDebug` 均 0 错误通过。
 - **下一轮接力计划**：推进 `M2-6 多点找色快捷封装与色差工具` 或 `M4-3 无障碍服务断连监听与友好恢复提示`。
+
+### [2026-12-22 13:16] 全面扩充 56 项演进路线图并实现 M7-1 Gradle 动态多 ABI 构建 · v1.1.26 (VERSION_CODE=28)
+- **所属里程碑**：M7 Workbench 联调、跨架构构建与工程质量
+- **核心新增/重构内容**：
+  - 将 56 项全量架构与功能演进清单按 P0/P1/P2 优先级整合并入 `AI_ROADMAP.md`（覆盖 M1~M8 共 8 大里程碑），供每小时自动演进循环按序推进。
+  - 在 `app/build.gradle.kts` 与 `engine/build.gradle.kts` 实现 `-Pabi=...` 动态多 ABI 构建参数（默认保持 `arm64-v8a`，支持 `-Pabi=x86` 或 `-Pabi=arm64-v8a,x86` 一键切换，无需再手动修改构建脚本）。
+- **修改文件清单**：
+  - `AI_ROADMAP.md`
+  - `app/build.gradle.kts`
+  - `engine/build.gradle.kts`
+  - `version.properties`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:app:assembleDebug` 默认 `arm64-v8a` 验证 0 错误通过。
+- **下一轮接力计划**：按 `AI_ROADMAP.md` 中 P0 优先级依次推进 `M1-2 截屏帧缓冲复用池`、`M2-2 Lua 引擎死循环毫秒级强杀增强`、`M3-6 color.* 多点找色快捷封装` 等高价值垂直切片。

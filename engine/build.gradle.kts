@@ -19,8 +19,15 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        val targetAbis = providers.gradleProperty("abi").orNull
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOf("arm64-v8a")
+
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += targetAbis
         }
 
         externalNativeBuild {

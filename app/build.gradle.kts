@@ -65,11 +65,18 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
     }
 
+    val targetAbis = providers.gradleProperty("abi").orNull
+        ?.split(",")
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.takeIf { it.isNotEmpty() }
+        ?: listOf("arm64-v8a")
+
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a")
+            include(*targetAbis.toTypedArray())
             isUniversalApk = false
         }
     }
