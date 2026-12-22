@@ -122,7 +122,9 @@ cv::Mat VisionMatcher::templateFor(const VisionRequest &request) {
     // 模板是邏輯空間的產物，影格現在也是（distributor 已經把 v 轉正，見 ADR-0017），
     // 兩者同一個方向，不需要再轉模板去對齊。見 ADR-0013。
 
-    if (image.channels() == 3) {
+    if (image.channels() == 4) {
+        cv::cvtColor(image, image, cv::COLOR_BGRA2RGBA);
+    } else if (image.channels() == 3) {
         cv::cvtColor(image, image, cv::COLOR_BGR2RGBA);
     } else if (image.channels() == 1) {
         cv::cvtColor(image, image, cv::COLOR_GRAY2RGBA);
@@ -580,5 +582,16 @@ bool VisionMatcher::saveSnapshot(const std::string &absPath, bool hasRoi, const 
     if (p.has_parent_path()) {
         std::filesystem::create_directories(p.parent_path(), ec);
     }
-    return cv::imwrite(absPath, out);
+    // VisionMatcher 內部影格為 RGBA（NativeImageReader AIMAGE_FORMAT_RGBA_8888），
+    // OpenCV cv::imwrite 預設輸入為 BGR/BGRA，必須先轉換通道，否則截圖紅藍通道會互調。
+    // 同時對 4 通道轉為 3 通道 BGR 可避免部分虛擬螢幕 alpha 非 255 造成透明異常並相容 JPEG。
+    cv::Mat encoded;
+    if (out.channels() == 4) {
+        cv::cvtColor(out, encoded, cv::COLOR_RGBA2BGR);
+    } else if (out.channels() == 3) {
+        cv::cvtColor(out, encoded, cv::COLOR_RGB2BGR);
+    } else {
+        encoded = out;
+    }
+    return cv::imwrite(absPath, encoded);
 }
