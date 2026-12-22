@@ -54,6 +54,11 @@ class ScriptStore @Inject constructor(
         true
     }.onFailure { Timber.w(it, "Could not write ${script.mainFile.path}") }.getOrDefault(false)
 
+    /** 外部（如 MCP 或統一倉儲層）修改 `main.lua` 後主動觸發 UI 重新載入。 */
+    fun notifySourceChanged() {
+        _sourceRevision.value += 1L
+    }
+
     /** 腳本資料夾裡的圖片，也就是 `vision` 用得到的模板。 */
     fun templates(script: Script): List<File> =
         script.dir.walkTopDown()

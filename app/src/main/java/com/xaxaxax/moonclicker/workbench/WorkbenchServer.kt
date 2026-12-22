@@ -270,6 +270,7 @@ class WorkbenchServer @Inject constructor(
                         floatingScreenshots = floatingScreenshots,
                         logStore = logStore,
                         scheduleController = scriptScheduler,
+                        onScriptSourceChanged = { scriptStore.notifySourceChanged() },
                     )
                 },
             ).start(wait = false)
@@ -420,6 +421,7 @@ fun Application.workbenchModule(
     floatingScreenshots: FloatingScreenshotStore? = null,
     logStore: PersistentLogStore? = null,
     scheduleController: ScheduleController? = null,
+    onScriptSourceChanged: (String) -> Unit = {},
 ) {
     install(WebSockets)
     // 誰透過 HTTP 單檔案 API 寫入，都要推給每個開著的 WebSocket——一個 VS Code client
@@ -561,7 +563,22 @@ fun Application.workbenchModule(
         scriptRoutes(scriptsRoot, scriptRunner, fileChanges)
         visionRoutes(scriptsRoot, scriptRunner, fileChanges, ocrAvailable)
         if (repl != null) replRoutes(repl)
-        mcpRoutes(this@workbenchModule, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, appVersion, floatingScreenshots, logStore, scheduleController)
+        mcpRoutes(
+            this@workbenchModule,
+            scriptsRoot,
+            scriptRunner,
+            scriptStream,
+            displaySource,
+            repl,
+            appVersion,
+            floatingScreenshots,
+            logStore,
+            scheduleController,
+            onScriptSourceChanged = { id ->
+                fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))
+                onScriptSourceChanged(id)
+            },
+        )
         get("/floating-screenshots/latest") {
             val shot = floatingScreenshots?.latest()
             if (shot == null) {

@@ -10,6 +10,9 @@ import com.xaxaxax.moonclicker.script.ScheduleMode
 import com.xaxaxax.moonclicker.script.ScriptAssetRepository
 import com.xaxaxax.moonclicker.script.ScriptSchedule
 import com.xaxaxax.moonclicker.script.ScriptStore
+import com.xaxaxax.moonclicker.script.ScriptVariable
+import com.xaxaxax.moonclicker.script.ScriptVariableRepository
+import com.xaxaxax.moonclicker.script.VarRuleType
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.call
@@ -42,6 +45,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -62,8 +66,9 @@ fun Route.mcpRoutes(
     floatingScreenshots: FloatingScreenshotStore? = null,
     logStore: PersistentLogStore? = null,
     scheduleController: ScheduleController? = null,
+    onScriptSourceChanged: (String) -> Unit = {},
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, onScriptSourceChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -124,7 +129,7 @@ private val MCP_INSTRUCTIONS = """
     Prefer view_tree to locate elements and tap their @x,y centers; use screenshot when the tree lacks the information.
     repl_eval runs Lua with the MoonClicker script API (input, vision, ocr, ui, app, data, log); see https://github.com/kuomartin/MoonClicker/blob/master/docs/lua-api.md.
     Use list_script_assets and get_script_asset to inspect images/templates stored inside any script directory (supports script://<scriptId>/<path> URIs and templates.json ROIs).
-    Use script_logs to read persisted script logs (with optional keyword filter) and get_script_schedule / set_script_schedule / remove_script_schedule to manage symmetric scheduled start/stop/maxDuration rules.
+    Use script_logs to read persisted script logs (with optional keyword filter), get_script_schedule / set_script_schedule / remove_script_schedule to manage symmetric scheduled start/stop/maxDuration rules, and get_script_variables / set_script_variable / remove_script_variable to inspect and tune script @var parameters.
 """.trimIndent()
 
 private fun rpcResult(id: JsonElement, result: JsonElement) = buildJsonObject {
@@ -159,6 +164,7 @@ private class McpTools(
     private val floatingScreenshots: FloatingScreenshotStore? = null,
     private val logStore: PersistentLogStore? = null,
     private val scheduleController: ScheduleController? = null,
+    private val onScriptSourceChanged: (String) -> Unit = {},
 ) {
     private class Tool(val definition: JsonObject, val run: suspend (JsonObject) -> JsonObject)
 
@@ -513,6 +519,85 @@ private class McpTools(
             }
             text(lines.joinToString("\n").ifEmpty { "No log lines from $scriptId" })
         }
+
+        tool(
+            "get_script_variables",
+            "List editable top-level @var configuration variables parsed from a script's main.lua, including types, values, labels, and constraints.",
+            { string("scriptId", "Script id from list_scripts.", required = true) },
+        ) { args ->
+            val scriptId = args.requireString("scriptId")
+            val vars = ScriptVariableRepository.listVariables(scriptsRoot, scriptId).toolResult()
+            if (vars.isEmpty()) {
+                text("No editable variables in script $scriptId")
+            } else {
+                text(vars.joinToString("\n") { formatVariableSummary(it) })
+            }
+        }
+
+        tool(
+            "set_script_variable",
+            "Create or update a script configuration variable in main.lua with full rule validation and persistent audit logging.",
+            {
+                string("scriptId", "Script id from list_scripts.", required = true)
+                string("name", "Lua identifier name of the variable.", required = true)
+                string("value", "New value as string (e.g. '1200', 'true', 'red').", required = true)
+                string("type", "Optional rule type: number, boolean, string, or select. Preserves existing type when omitted.")
+                string("label", "Optional human-readable label.")
+                number("min", "Optional minimum bound for number variables.")
+                number("max", "Optional maximum bound for number variables.")
+                number("step", "Optional step increment for number variables.")
+                string("options", "Optional comma-separated allowed options for select variables.")
+            },
+        ) { args ->
+            val scriptId = args.requireString("scriptId")
+            val name = args.requireString("name")
+            val value = args.scalarString("value") ?: throw ToolError("Missing argument: value")
+            val typeToken = args.string("type")
+            val parsedType = typeToken?.let { token ->
+                VarRuleType.entries.firstOrNull { it.token.equals(token.trim(), ignoreCase = true) }
+                    ?: throw ToolError("Invalid variable type: $token (expected number, boolean, string, or select)")
+            }
+            val options = args.string("options")?.let { raw ->
+                raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            }
+            val updated = ScriptVariableRepository.setVariable(
+                scriptsRoot = scriptsRoot,
+                scriptId = scriptId,
+                name = name,
+                value = value,
+                type = parsedType,
+                label = args.string("label"),
+                min = args.double("min"),
+                max = args.double("max"),
+                step = args.double("step"),
+                options = options,
+                logStore = logStore,
+                sourceTag = MCP_CLIENT,
+            ).toolResult()
+            onScriptSourceChanged(scriptId)
+            text("Saved variable: ${formatVariableSummary(updated)}")
+        }
+
+        tool(
+            "remove_script_variable",
+            "Remove an editable configuration variable (and its -- @var rule comment) from a script's main.lua.",
+            {
+                string("scriptId", "Script id from list_scripts.", required = true)
+                string("name", "Variable name to remove.", required = true)
+            },
+        ) { args ->
+            val scriptId = args.requireString("scriptId")
+            val name = args.requireString("name")
+            ScriptVariableRepository.removeVariable(
+                scriptsRoot = scriptsRoot,
+                scriptId = scriptId,
+                name = name,
+                logStore = logStore,
+                sourceTag = MCP_CLIENT,
+            ).toolResult()
+            onScriptSourceChanged(scriptId)
+            text("Removed variable $name from $scriptId")
+        }
     }
 
     val definitions: JsonArray get() = JsonArray(tools.values.map { it.definition })
@@ -592,6 +677,16 @@ private class McpTools(
     private fun formatScheduleSummary(s: ScriptSchedule): String =
         "${s.scriptId}: start=${s.enabled}(${s.effectiveCron()}) stop=${s.stopEnabled}(${s.stopCronExpression.ifBlank { "-" }}) maxDurationMin=${s.maxDurationMinutes} repeat=${s.repeat}"
 
+    private fun formatVariableSummary(v: ScriptVariable): String = buildString {
+        append(v.name).append('=').append(v.value).append(" (").append(v.type.token)
+        v.min?.let { append(", min=").append(com.xaxaxax.moonclicker.script.ScriptVariableRule.formatNumber(it)) }
+        v.max?.let { append(", max=").append(com.xaxaxax.moonclicker.script.ScriptVariableRule.formatNumber(it)) }
+        v.step?.let { append(", step=").append(com.xaxaxax.moonclicker.script.ScriptVariableRule.formatNumber(it)) }
+        if (v.options.isNotEmpty()) append(", options=").append(v.options.joinToString("/"))
+        if (v.label.isNotBlank()) append(", label=").append(v.label)
+        append(')')
+    }
+
     companion object {
         const val MAX_LOG_LINES = 500
         const val SCREENSHOT_MAX_EDGE = 1280
@@ -613,13 +708,19 @@ private class SchemaBuilder {
     }
 
     fun int(name: String, description: String, required: Boolean = false) = prop(name, "integer", description, required)
+    fun number(name: String, description: String, required: Boolean = false) = prop(name, "number", description, required)
     fun string(name: String, description: String, required: Boolean = false) = prop(name, "string", description, required)
     fun bool(name: String, description: String, required: Boolean = false) = prop(name, "boolean", description, required)
 }
 
 private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.let { it.intOrNull ?: it.contentOrNull?.toDoubleOrNull()?.toInt() }
 
+private fun JsonObject.double(key: String): Double? = (this[key] as? JsonPrimitive)?.let { it.doubleOrNull ?: it.contentOrNull?.toDoubleOrNull() }
+
 private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+/** 容错读取标量参数（允许外部 Agent 传数字或布尔而非字符串）。 */
+private fun JsonObject.scalarString(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
 
 private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 

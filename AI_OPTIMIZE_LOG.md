@@ -499,3 +499,23 @@
   5. **自动化门禁与契约测试**：新增 `scripts/verify_gates.sh` 及 4 组端到端契约测试（`PersistentLogStoreTest`、`ScriptAssetRepositoryTest`、`ScriptSchedulerSymmetryTest`、`WorkbenchMcpParityContractTest`）。
 - **验证结果**：`scripts/verify_gates.sh` 全量 276 项单元测试与 `:app:assembleDebug` 全部通过。
 - **下一轮接力计划**：优先清零 `AUDIT_BACKLOG.md` 下一个 P0 缺口（AUD-A2 注入通道故障自动降级与无感恢复 / AUD-B3 MCP 脚本变量读写对齐）。
+## [2026-12-23 01:48] AUD-B3 [P0] MCP 脚本配置变量读写与删除对齐 (v1.1.38)
+- **所属里程碑**：`AUDIT_BACKLOG.md` AUD-B3 [P0]（UI / Lua / MCP 三端能力对齐）
+- **核心新增/重构内容**：
+  1. 新增 `ScriptVariableRepository` 统一解析、校验、写入与删除脚本内 `-- @var` 及顶层简单配置变量，并落盘记录变量变更审计日志至 `PersistentLogStore`。
+  2. 重构 `ScriptDetailViewModel` 与 `ScriptStore` 复用同一套变量仓库逻辑，消除 UI 端与服务端的双份解析漂移。
+  3. 在 `WorkbenchMcpRoutes` 与 `WorkbenchServer` 对外注册 `get_script_variables`、`set_script_variable`、`remove_script_variable` 三个 MCP 工具，实现读/写/删全生命周期对称。
+  4. 新增 `ScriptVariableRepositoryTest` 契约测试，并在 `WorkbenchMcpParityContractTest` 与 `WorkbenchMcpRoutesTest` 补充三端对齐与异常边界断言。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptVariableRepository.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptStore.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scriptdetail/ScriptDetailViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpRoutes.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchServer.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptVariableRepositoryTest.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpParityContractTest.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpRoutesTest.kt`
+  - `AUDIT_BACKLOG.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
+- **验证结果**：`scripts/verify_gates.sh`（静态占位检查 + `:app:testDebugUnitTest` + `:app:assembleDebug`）全部通过。
+- **下一轮接力计划**：清零下一个 `[P0]` 存量缺口 **AUD-A2 注入通道故障自动降级与无感恢复**（或 **AUD-D1 定时任务并发冲突策略补全**）。
+- **每日发版结果（2026-12-23）**：已构建签名 `arm64-v8a` Release APK `AutoLua_20261223.apk`（7.42 MB），分 4 卷上传至 Google Drive `xq` 目录（part01~part04），同步输出完整压缩包 `AutoLua_20261223_v1.1.38_arm64-release_apk.zip`。

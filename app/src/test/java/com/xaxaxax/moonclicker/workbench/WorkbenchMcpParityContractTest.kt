@@ -148,4 +148,76 @@ class WorkbenchMcpParityContractTest {
         val rmText = Json.parseToJsonElement(rmResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
         assertTrue(rmText.contains("Removed schedule for auto"))
     }
+
+    @Test
+    fun `mcp get_script_variables set_script_variable and remove_script_variable round-trip with audit logs`() = testApplication {
+        val scriptsRoot = temp.newFolder("scripts_vars")
+        val scriptDir = seedScript(scriptsRoot, "game")
+        File(scriptDir, "main.lua").writeText(
+            """
+            -- @var delay_ms number min=50 max=3000 step=50 label="点击延迟"
+            local delay_ms = 200
+            -- @var mode select options="fast,safe" label="模式"
+            local mode = "safe"
+            log("ready")
+            """.trimIndent()
+        )
+        val logStore = PersistentLogStore.forDirectory(temp.newFolder("var_logs"))
+        val changedIds = mutableListOf<String>()
+
+        application {
+            workbenchModule(
+                scriptsRoot = scriptsRoot,
+                scriptRunner = NoopScriptRunner,
+                scriptStream = NoopScriptRunner,
+                logStore = logStore,
+                onScriptSourceChanged = { changedIds += it },
+            )
+        }
+
+        // 1. 读取变量列表
+        val listResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"get_script_variables","arguments":{"scriptId":"game"}}}""")
+        }
+        assertEquals(HttpStatusCode.OK, listResp.status)
+        val listText = Json.parseToJsonElement(listResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(listText.contains("delay_ms=200"))
+        assertTrue(listText.contains("mode=safe"))
+
+        // 2. 合法修改已有变量（保留原 min/max）
+        val setResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"set_script_variable","arguments":{"scriptId":"game","name":"delay_ms","value":"500"}}}""")
+        }
+        val setResult = Json.parseToJsonElement(setResp.bodyAsText()).jsonObject["result"]!!.jsonObject
+        assertTrue(setResult["isError"] == null)
+        assertTrue(setResult["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content.contains("delay_ms=500"))
+
+        // 3. 越界值返回 isError=true
+        val badResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"set_script_variable","arguments":{"scriptId":"game","name":"delay_ms","value":"9000"}}}""")
+        }
+        val badResult = Json.parseToJsonElement(badResp.bodyAsText()).jsonObject["result"]!!.jsonObject
+        assertEquals("true", badResult["isError"]!!.jsonPrimitive.content)
+
+        // 4. 新增变量并对称删除
+        val addResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"set_script_variable","arguments":{"scriptId":"game","name":"debug_on","value":"true","type":"boolean","label":"调试"}}}""")
+        }
+        assertTrue(Json.parseToJsonElement(addResp.bodyAsText()).jsonObject["result"]!!.jsonObject["isError"] == null)
+
+        val rmResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"remove_script_variable","arguments":{"scriptId":"game","name":"debug_on"}}}""")
+        }
+        val rmText = Json.parseToJsonElement(rmResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(rmText.contains("Removed variable debug_on from game"))
+
+        // 5. 验证通知回调与持久化审计日志
+        assertEquals(3, changedIds.size)
+        val logsResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"script_logs","arguments":{"scriptId":"game","keyword":"variable"}}}""")
+        }
+        val logsText = Json.parseToJsonElement(logsResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(logsText.contains("variable updated: delay_ms=500"))
+        assertTrue(logsText.contains("variable removed: debug_on"))
+    }
 }

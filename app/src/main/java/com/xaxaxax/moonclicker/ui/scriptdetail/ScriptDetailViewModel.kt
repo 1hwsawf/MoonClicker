@@ -24,6 +24,8 @@ import com.xaxaxax.moonclicker.script.ScriptSessionState
 import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.script.ScriptTarget
 import com.xaxaxax.moonclicker.script.ScriptVariable
+import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.script.ScriptVariableRepository
 import com.xaxaxax.moonclicker.script.ScriptVariableRule
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -60,6 +62,7 @@ class ScriptDetailViewModel @Inject constructor(
     private val store: ScriptStore,
     private val session: ScriptSession,
     private val scheduler: ScriptScheduler,
+    private val logStore: PersistentLogStore,
     private val shizukuManager: ShizukuManager,
 ) : ViewModel() {
 
@@ -143,35 +146,51 @@ class ScriptDetailViewModel @Inject constructor(
         }
     }
 
-    /** 校验变量规则并将参数修改（含新增、修改、删除）写回 `main.lua`。 */
+    /** 校验变量规则并将参数修改（含新增、修改、删除）通过统一仓储写回 `main.lua` 并落盘审计。 */
     fun saveVariables(variables: List<ScriptVariable>) {
         val script = uiState.value.script ?: return
-        val currentSource = uiState.value.source ?: return
-        for (v in variables) {
-            val err = ScriptVariableRule.validate(v)
-            if (err != null) {
-                _message.value = err
-                return
-            }
-        }
         val existingNames = uiState.value.variables.map { it.name }.toSet()
         val keptNames = variables.map { it.name }.toSet()
         val removedNames = existingNames - keptNames
-        val updatedSource = ScriptVariableRule.apply(currentSource, variables, removedNames)
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) { store.writeSource(script, updatedSource) }
-            _message.value = if (ok) "变量规则已保存并同步到脚本" else "写入脚本失败"
+            val result = withContext(Dispatchers.IO) {
+                ScriptVariableRepository.saveAll(
+                    scriptsRoot = store.root,
+                    scriptId = script.id,
+                    variables = variables,
+                    removedNames = removedNames,
+                    logStore = logStore,
+                    sourceTag = "ui",
+                )
+            }
+            if (result.isSuccess) {
+                store.notifySourceChanged()
+                _message.value = "变量规则已保存并同步到脚本"
+            } else {
+                _message.value = result.exceptionOrNull()?.message ?: "写入脚本失败"
+            }
         }
     }
 
-    /** 从 `main.lua` 直接删除指定变量声明与规则注释。 */
+    /** 通过统一仓储从 `main.lua` 直接删除指定变量声明与规则注释。 */
     fun deleteVariable(name: String) {
         val script = uiState.value.script ?: return
-        val currentSource = uiState.value.source ?: return
-        val updatedSource = ScriptVariableRule.remove(currentSource, name)
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) { store.writeSource(script, updatedSource) }
-            _message.value = if (ok) "已删除变量「$name」并同步到脚本" else "删除变量失败"
+            val result = withContext(Dispatchers.IO) {
+                ScriptVariableRepository.removeVariable(
+                    scriptsRoot = store.root,
+                    scriptId = script.id,
+                    name = name,
+                    logStore = logStore,
+                    sourceTag = "ui",
+                )
+            }
+            if (result.isSuccess) {
+                store.notifySourceChanged()
+                _message.value = "已删除变量「$name」并同步到脚本"
+            } else {
+                _message.value = result.exceptionOrNull()?.message ?: "删除变量失败"
+            }
         }
     }
 
