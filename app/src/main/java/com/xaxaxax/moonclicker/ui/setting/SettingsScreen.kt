@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
@@ -68,6 +69,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.TopLevelDestination
 import com.xaxaxax.moonclicker.backend.WorkMode
+import com.xaxaxax.moonclicker.overlay.VolumeKeyShortcutAction
 import com.xaxaxax.moonclicker.shizuku.ShizukuConnectionStatus
 import com.xaxaxax.moonclicker.ui.component.PermissionRationaleDialog
 import com.xaxaxax.moonclicker.ui.component.PermissionRow
@@ -434,6 +436,7 @@ fun SettingsCategoryScreen(
         },
         onRequestOverlayPermission = { activityResultLauncher.launch(viewModel.getOverlayPermissionIntent()) },
         onFloatingControlEnabledChange = viewModel::setFloatingControlEnabled,
+        onVolumeDownShortcutActionChange = viewModel::setVolumeDownShortcutAction,
         onAutoScreenshotEnabledChange = viewModel::setAutoScreenshotEnabled,
         onAutoScreenshotIntervalSecChange = viewModel::setAutoScreenshotIntervalSec,
         onAutoScreenshotThresholdChange = viewModel::setAutoScreenshotStaticThresholdPercent,
@@ -463,6 +466,7 @@ private fun SettingsCategoryContent(
     onRequestWorkModeAuth: () -> Unit = {},
     onRequestOverlayPermission: () -> Unit = {},
     onFloatingControlEnabledChange: (Boolean) -> Unit = {},
+    onVolumeDownShortcutActionChange: (VolumeKeyShortcutAction) -> Unit = {},
     onAutoScreenshotEnabledChange: (Boolean) -> Unit = {},
     onAutoScreenshotIntervalSecChange: (Int) -> Unit = {},
     onAutoScreenshotThresholdChange: (Int) -> Unit = {},
@@ -648,7 +652,31 @@ private fun SettingsCategoryContent(
                             }
                         }
 
-                        item {
+                                                item {
+                            Section(name = "音量下键快捷控制") {
+                                Text(
+                                    text = "脚本运行期间按音量下键可立即触发保护动作，兼容 Shizuku / Root / 无障碍全模式，防止误触失控无法点停悬浮球。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    VolumeKeyShortcutAction.entries.forEach { option ->
+                                        FilterChip(
+                                            selected = uiState.volumeDownShortcutAction == option,
+                                            onClick = { onVolumeDownShortcutActionChange(option) },
+                                            label = { Text(option.displayLabel) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+item {
                             Section(name = "画面静止自动截图") {
                                 ToggleSettingItem(
                                     name = "画面静止自动截图",

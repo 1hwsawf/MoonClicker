@@ -7,7 +7,15 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import com.xaxaxax.moonclicker.backend.MoonClickerAccessibilityService
+import com.xaxaxax.moonclicker.core.AppSettings
+import com.xaxaxax.moonclicker.overlay.VolumeKeyEmergencyStopper
+import com.xaxaxax.moonclicker.overlay.VolumeKeyTriggerResult
 import com.xaxaxax.moonclicker.core.CrashLogManager
 import com.xaxaxax.moonclicker.script.ScriptScheduler
 import com.xaxaxax.moonclicker.script.ScriptSession
@@ -42,21 +50,66 @@ class MoonClickerApplication : Application() {
     @Inject
     lateinit var scriptSession: ScriptSession
 
+    @Inject
+    lateinit var appSettings: AppSettings
+
+    private val volumeKeyStopper = VolumeKeyEmergencyStopper()
+
+    private fun handleVolumeDownShortcut(): Boolean {
+        val result = volumeKeyStopper.onVolumeDownTriggered(
+            action = appSettings.volumeDownShortcutAction.value,
+            isAnyScriptRunning = scriptSession.isAnyRunning.value,
+            isAnyScriptPaused = scriptSession.isAnyPaused.value,
+        )
+        return when (result) {
+            VolumeKeyTriggerResult.IGNORED -> false
+            VolumeKeyTriggerResult.STOPPED -> {
+                scriptSession.stopAll()
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(this, "音量减快捷键：已急停脚本", Toast.LENGTH_SHORT).show()
+                }
+                true
+            }
+            VolumeKeyTriggerResult.PAUSED -> {
+                scriptSession.pause()
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(this, "音量减快捷键：已暂停脚本", Toast.LENGTH_SHORT).show()
+                }
+                true
+            }
+            VolumeKeyTriggerResult.RESUMED -> {
+                scriptSession.resume()
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(this, "音量减快捷键：已继续脚本", Toast.LENGTH_SHORT).show()
+                }
+                true
+            }
+        }
+    }
+
     override fun onCreate() {
         instance = this
         super.onCreate()
         CrashLogManager.installGlobalHandler(this, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
-        MoonClickerAccessibilityService.onVolumeDownStop = {
-            if (scriptSession.isAnyRunning.value) {
-                scriptSession.stopAll()
-                Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(this, "音量减快捷键：已停止脚本", Toast.LENGTH_SHORT).show()
+        MoonClickerAccessibilityService.onVolumeDownStop = { handleVolumeDownShortcut() }
+        // 兼容 Shizuku / Root 模式：无需开启无障碍也能监听系统音量降低广播实现一键急停或暂停
+        val volumeReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != VolumeKeyEmergencyStopper.ACTION_VOLUME_CHANGED) return
+                val prev = intent.getIntExtra(VolumeKeyEmergencyStopper.EXTRA_PREV_VOLUME_STREAM_VALUE, -1)
+                val now = intent.getIntExtra(VolumeKeyEmergencyStopper.EXTRA_VOLUME_STREAM_VALUE, -1)
+                if (VolumeKeyEmergencyStopper.isVolumeDecreased(prev, now)) {
+                    handleVolumeDownShortcut()
                 }
-                true
-            } else {
-                false
             }
+        }
+        val volumeFilter = IntentFilter(VolumeKeyEmergencyStopper.ACTION_VOLUME_CHANGED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(volumeReceiver, volumeFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(volumeReceiver, volumeFilter)
         }
         ProcessLifecycleOwner.get().lifecycle.addObserver(foregroundLease)
         // 使用者去 Play 商店或瀏覽器裝完 Shizuku 回來時，Shizuku 不會送任何事件，只能在回到前景時重查。

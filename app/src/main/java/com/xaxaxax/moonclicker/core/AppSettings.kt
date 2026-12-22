@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import com.xaxaxax.moonclicker.TopLevelDestination
 import com.xaxaxax.moonclicker.backend.WorkMode
+import com.xaxaxax.moonclicker.overlay.VolumeKeyShortcutAction
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -253,6 +254,17 @@ class AppSettings @Inject constructor(
         _autoScreenshotStaticThresholdPercent.value = clamped
     }
 
+    private val _volumeDownShortcutAction = MutableStateFlow(
+        VolumeKeyShortcutAction.fromStorageId(prefs.getString(KEY_VOLUME_DOWN_SHORTCUT_ACTION, VolumeKeyShortcutAction.STOP.storageId)),
+    )
+    /** 音量下键快捷操作（急停 / 暂停继续 / 关闭）。 */
+    val volumeDownShortcutAction: StateFlow<VolumeKeyShortcutAction> = _volumeDownShortcutAction.asStateFlow()
+
+    fun setVolumeDownShortcutAction(action: VolumeKeyShortcutAction) {
+        prefs.edit { putString(KEY_VOLUME_DOWN_SHORTCUT_ACTION, action.storageId) }
+        _volumeDownShortcutAction.value = action
+    }
+
     companion object {
         private const val PREFS_NAME = "moonclicker_settings"
         private const val KEY_AUTO_FULLSCREEN = "auto_open_fullscreen"
@@ -269,6 +281,7 @@ class AppSettings @Inject constructor(
         private const val KEY_INCLUDE_PRERELEASES = "include_prereleases"
         private const val KEY_WORK_MODE = "work_mode"
         private const val KEY_FLOATING_CONTROL_ENABLED = "floating_control_enabled"
+        private const val KEY_VOLUME_DOWN_SHORTCUT_ACTION = "volume_down_shortcut_action"
         private const val KEY_SCREEN_OFF_HARDWARE_BACKLIGHT = "screen_off_hardware_backlight"
         private const val KEY_EMULATOR_ADAPT_MODE = "emulator_adapt_mode"
         private const val KEY_AUTO_SCREENSHOT_ENABLED = "auto_screenshot_enabled"

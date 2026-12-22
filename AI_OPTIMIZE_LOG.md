@@ -382,3 +382,20 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
 - **下一轮接力计划**：推进 `M4-5 音量键快捷急停/暂停脚本` 或 `M1-3 多分辨率自适应缩放找图 (find_image_multi_scale)`。
+
+### [2026-12-22 19:04] M4-5 全模式音量下键快捷急停/暂停控制 · v1.1.31 (VERSION_CODE=33)
+- **所属里程碑**：M4 悬浮窗交互与真机调试生产力
+- **核心新增/重构内容**：
+  - 新增 `VolumeKeyShortcutAction`（急停脚本 / 暂停与继续 / 关闭）与 `VolumeKeyEmergencyStopper`（内置 600ms 双通道防抖与音量下降判定）。
+  - 在 `MoonClickerApplication` 同时接入无障碍 `onKeyEvent` 与系统 `android.media.VOLUME_CHANGED_ACTION` 广播监听，实现 Shizuku / Root / 无障碍三模式全覆盖，且不发生重复触发。
+  - 在 `AppSettings` 持久化配置，并在设置页「悬浮窗与挂机」分类下新增 Material 3 三档 `FilterChip` 切换卡片；补充 `VolumeKeyEmergencyStopperTest` 单元测试。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/VolumeKeyEmergencyStopper.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/overlay/VolumeKeyEmergencyStopperTest.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/core/AppSettings.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/MoonClickerApplication.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/setting/SettingsViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/setting/SettingsScreen.kt`
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
+- **下一轮接力计划**：推进 `M1-3 多分辨率自适应缩放找图 (find_image_multi_scale)` 或 `M8-2 前台保活通知与异常自恢复强化`。

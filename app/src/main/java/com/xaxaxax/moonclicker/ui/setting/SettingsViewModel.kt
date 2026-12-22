@@ -20,6 +20,7 @@ import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.overlay.FloatingControlService
 import com.xaxaxax.moonclicker.overlay.ScreenOffAfkManager
+import com.xaxaxax.moonclicker.overlay.VolumeKeyShortcutAction
 import com.xaxaxax.moonclicker.permission.PermissionManager
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.shizuku.ShizukuConnectionStatus
@@ -72,6 +73,7 @@ data class SettingsUiState(
     val virtualDeviceBusy: Boolean = false,
     val workMode: WorkMode = WorkMode.SHIZUKU,
     val floatingControlEnabled: Boolean = true,
+    val volumeDownShortcutAction: VolumeKeyShortcutAction = VolumeKeyShortcutAction.STOP,
     val autoScreenshotEnabled: Boolean = false,
     val autoScreenshotIntervalSec: Int = 5,
     val autoScreenshotStaticThresholdPercent: Int = 3,
@@ -164,9 +166,9 @@ class SettingsViewModel @Inject constructor(
         appSettings.floatingControlEnabled,
         appSettings.screenOffHardwareBacklight,
         hasOverlayPermission,
-        screenOffAfkManager.isActive,
-    ) { mode, floating, backlight, overlayPerm, afk ->
-        ExtraModeStateHolder(mode, floating, backlight, overlayPerm, afk)
+        combine(screenOffAfkManager.isActive, appSettings.volumeDownShortcutAction) { afk, vol -> afk to vol },
+    ) { mode, floating, backlight, overlayPerm, (afk, vol) ->
+        ExtraModeStateHolder(mode, floating, backlight, overlayPerm, afk, vol)
     }
 
     private val emulatorState = combine(
@@ -221,6 +223,7 @@ class SettingsViewModel @Inject constructor(
             virtualDeviceBusy = local.busy,
             workMode = local.extra.workMode,
             floatingControlEnabled = local.extra.floatingControlEnabled,
+            volumeDownShortcutAction = local.extra.volumeDownShortcutAction,
             autoScreenshotEnabled = local.autoScreenshotEnabled,
             autoScreenshotIntervalSec = local.autoScreenshotIntervalSec,
             autoScreenshotStaticThresholdPercent = local.autoScreenshotStaticThresholdPercent,
@@ -390,6 +393,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setFloatingControlEnabled(enabled: Boolean) = appSettings.setFloatingControlEnabled(enabled)
 
+    fun setVolumeDownShortcutAction(action: VolumeKeyShortcutAction) {
+        appSettings.setVolumeDownShortcutAction(action)
+    }
+
     fun setAutoScreenshotEnabled(enabled: Boolean) = appSettings.setAutoScreenshotEnabled(enabled)
 
     fun setAutoScreenshotIntervalSec(seconds: Int) = appSettings.setAutoScreenshotIntervalSec(seconds)
@@ -455,6 +462,7 @@ private data class ExtraModeStateHolder(
     val screenOffHardwareBacklight: Boolean,
     val hasOverlayPermission: Boolean,
     val isAfkActive: Boolean,
+    val volumeDownShortcutAction: VolumeKeyShortcutAction,
 )
 
 private data class AutoShotAndEmulatorHolder(
