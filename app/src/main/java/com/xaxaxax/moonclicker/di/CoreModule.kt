@@ -5,6 +5,7 @@ import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.ocr.OcrPack
 import com.xaxaxax.moonclicker.ocr.OcrPackInstaller
 import com.xaxaxax.moonclicker.permission.PermissionManager
+import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import com.xaxaxax.moonclicker.shizuku.UserServiceAutoStopper
 import com.xaxaxax.moonclicker.shizuku.UserServiceForegroundLease
@@ -23,7 +24,7 @@ import javax.inject.Singleton
 object CoreModule {
     @Provides
     @Singleton
-    fun provideShizukuManager(@ApplicationContext context: Context, appSettings: AppSettings) = ShizukuManager(context, appSettings)
+    fun provideShizukuManager(@ApplicationContext context: Context, appSettings: AppSettings, logStore: PersistentLogStore) = ShizukuManager(context, appSettings, logStore)
 
     @Provides
     @Singleton

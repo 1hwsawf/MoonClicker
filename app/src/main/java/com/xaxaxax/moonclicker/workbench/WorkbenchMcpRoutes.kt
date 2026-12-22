@@ -1,5 +1,7 @@
 package com.xaxaxax.moonclicker.workbench
 
+import com.xaxaxax.moonclicker.backend.ChannelFailoverController
+import com.xaxaxax.moonclicker.backend.ChannelHealthSnapshot
 import com.xaxaxax.moonclicker.engine.ReplStatus
 import com.xaxaxax.moonclicker.overlay.FloatingScreenshotStore
 import com.xaxaxax.moonclicker.script.ScriptStartOutcome
@@ -66,9 +68,10 @@ fun Route.mcpRoutes(
     floatingScreenshots: FloatingScreenshotStore? = null,
     logStore: PersistentLogStore? = null,
     scheduleController: ScheduleController? = null,
+    channelHealthController: ChannelHealthController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, onScriptSourceChanged)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, onScriptSourceChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -164,6 +167,7 @@ private class McpTools(
     private val floatingScreenshots: FloatingScreenshotStore? = null,
     private val logStore: PersistentLogStore? = null,
     private val scheduleController: ScheduleController? = null,
+    private val channelHealthController: ChannelHealthController? = null,
     private val onScriptSourceChanged: (String) -> Unit = {},
 ) {
     private class Tool(val definition: JsonObject, val run: suspend (JsonObject) -> JsonObject)
@@ -598,6 +602,30 @@ private class McpTools(
             onScriptSourceChanged(scriptId)
             text("Removed variable $name from $scriptId")
         }
+
+        if (channelHealthController != null) {
+            tool(
+                "get_channel_health",
+                "Inspect injection channel health (Shizuku/Root/Accessibility), active vs preferred mode, degradation status, and recent persisted channel events.",
+            ) { _ ->
+                val snap = channelHealthController.snapshot()
+                val recentLogs = logStore?.readLines(ChannelFailoverController.CHANNEL_LOG_ID, limit = 10).orEmpty()
+                text(formatChannelHealth(snap, recentLogs))
+            }
+
+            tool(
+                "recover_channel",
+                "Probe the injection channels and perform automatic reconnect, failover to a healthy fallback channel, or failback to the preferred channel.",
+                { bool("allowFailover", "Whether to immediately fail over to another healthy channel if in-place reconnect fails, default true.") },
+            ) { args ->
+                val allowFailover = args.bool("allowFailover") ?: true
+                val result = channelHealthController.recover(allowFailover = allowFailover)
+                text(
+                    "action=${result.action.name} previous=${result.previousMode.name} active=${result.activeMode.name} " +
+                        "degraded=${result.snapshot.isDegraded} detail=${result.detail}"
+                )
+            }
+        }
     }
 
     val definitions: JsonArray get() = JsonArray(tools.values.map { it.definition })
@@ -677,7 +705,20 @@ private class McpTools(
     private fun formatScheduleSummary(s: ScriptSchedule): String =
         "${s.scriptId}: start=${s.enabled}(${s.effectiveCron()}) stop=${s.stopEnabled}(${s.stopCronExpression.ifBlank { "-" }}) maxDurationMin=${s.maxDurationMinutes} repeat=${s.repeat}"
 
-    private fun formatVariableSummary(v: ScriptVariable): String = buildString {
+    private fun formatChannelHealth(snap: ChannelHealthSnapshot, recentLogs: List<String>): String = buildString {
+    append("preferred=${snap.preferredMode.name} active=${snap.activeMode.name} degraded=${snap.isDegraded} ")
+    append("heartbeat=${snap.heartbeatRunning} failovers=${snap.failoverCount} recoveries=${snap.recoveryCount} ")
+    append("lastEvent=${snap.lastEvent}")
+    for ((mode, state) in snap.channelStates) {
+        append("\n- ${mode.name}: healthy=${state.healthy} (${state.detail})")
+    }
+    if (recentLogs.isNotEmpty()) {
+        append("\nrecentLogs:")
+        for (line in recentLogs) append("\n  $line")
+    }
+}
+
+private fun formatVariableSummary(v: ScriptVariable): String = buildString {
         append(v.name).append('=').append(v.value).append(" (").append(v.type.token)
         v.min?.let { append(", min=").append(com.xaxaxax.moonclicker.script.ScriptVariableRule.formatNumber(it)) }
         v.max?.let { append(", max=").append(com.xaxaxax.moonclicker.script.ScriptVariableRule.formatNumber(it)) }

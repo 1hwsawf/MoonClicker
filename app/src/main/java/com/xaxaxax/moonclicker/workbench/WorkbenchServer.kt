@@ -17,6 +17,8 @@ import com.xaxaxax.moonclicker.script.ScriptStartOutcome
 import com.xaxaxax.moonclicker.script.ScriptTarget
 import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.script.TemplateRoi
+import com.xaxaxax.moonclicker.backend.ChannelHealthSnapshot
+import com.xaxaxax.moonclicker.backend.ChannelRecoveryResult
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import com.xaxaxax.moonclicker.shizuku.displayInfoList
 import com.xaxaxax.moonclicker.shizuku.toggleDisplayMirror
@@ -94,6 +96,12 @@ interface ScriptRunner {
  * log/data 即時串流需要的最小介面（見 #62）。真正實作直接轉呼叫 [ScriptSession]；存在這一層
  * 是為了讓 `workbenchModule` 的 JVM 測試餵假的 flow，不用真的跑一次原生引擎才能發出 log/data 事件。
  */
+/** 注入通道健康查詢與故障恢復控制器（供 MCP 與測試共用，無需綁定 Android Context）。 */
+interface ChannelHealthController {
+    fun snapshot(): ChannelHealthSnapshot
+    suspend fun recover(allowFailover: Boolean = true): ChannelRecoveryResult
+}
+
 interface ScriptStream {
     val logLines: Flow<ScriptLogLine>
     /** 每支執行過的腳本最後的 data，以腳本 id 為鍵；訂閱時要先送出目前的值。 */
@@ -421,6 +429,13 @@ fun Application.workbenchModule(
     floatingScreenshots: FloatingScreenshotStore? = null,
     logStore: PersistentLogStore? = null,
     scheduleController: ScheduleController? = null,
+    channelHealthController: ChannelHealthController? = shizukuManager?.let { mgr ->
+        object : ChannelHealthController {
+            override fun snapshot(): ChannelHealthSnapshot = mgr.channelHealthFlow.value
+            override suspend fun recover(allowFailover: Boolean): ChannelRecoveryResult =
+                mgr.triggerChannelRecovery(trigger = "mcp", allowFailover = allowFailover)
+        }
+    },
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
     install(WebSockets)
@@ -574,6 +589,7 @@ fun Application.workbenchModule(
             floatingScreenshots,
             logStore,
             scheduleController,
+            channelHealthController,
             onScriptSourceChanged = { id ->
                 fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))
                 onScriptSourceChanged(id)

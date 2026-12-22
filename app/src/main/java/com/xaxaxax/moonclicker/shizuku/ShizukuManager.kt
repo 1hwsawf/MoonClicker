@@ -15,7 +15,13 @@ import com.xaxaxax.moonclicker.MoonClickerService
 import com.xaxaxax.moonclicker.backend.AccessibilityMoonClickerService
 import com.xaxaxax.moonclicker.backend.MoonClickerAccessibilityService
 import com.xaxaxax.moonclicker.backend.RootMoonClickerService
+import com.xaxaxax.moonclicker.backend.ChannelFailoverController
+import com.xaxaxax.moonclicker.backend.ChannelHealthSnapshot
+import com.xaxaxax.moonclicker.backend.ChannelProbePort
+import com.xaxaxax.moonclicker.backend.ChannelRecoveryAction
+import com.xaxaxax.moonclicker.backend.ChannelRecoveryResult
 import com.xaxaxax.moonclicker.backend.WorkMode
+import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.core.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +62,7 @@ private enum class ShizukuAccess { NOT_INSTALLED, NOT_RUNNING, NEED_PERMISSION, 
 class ShizukuManager(
     private val context: Context,
     private val appSettings: AppSettings? = null,
+    private val persistentLogStore: PersistentLogStore? = null,
 ) {
     private val myUid: Int get() = Process.myUid()
 
@@ -68,8 +75,22 @@ class ShizukuManager(
     private val rootService: RootMoonClickerService by lazy { RootMoonClickerService(context) }
     private val accessibilityService: AccessibilityMoonClickerService by lazy { AccessibilityMoonClickerService(context) }
 
-    val workModeFlow: StateFlow<WorkMode> =
+    val preferredWorkModeFlow: StateFlow<WorkMode> =
         appSettings?.workMode ?: MutableStateFlow(WorkMode.SHIZUKU).asStateFlow()
+
+    /** 故障降級期間覆寫的實際運行通道（null 表示與使用者偏好一致）。 */
+    private val _activeModeOverride = MutableStateFlow<WorkMode?>(null)
+
+    val workModeFlow: StateFlow<WorkMode> = combine(
+        preferredWorkModeFlow,
+        _activeModeOverride,
+    ) { preferred, overrideMode ->
+        overrideMode ?: preferred
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.Eagerly,
+        initialValue = preferredWorkModeFlow.value,
+    )
 
     val currentWorkMode: WorkMode
         get() = workModeFlow.value
@@ -158,6 +179,9 @@ class ShizukuManager(
         override fun onServiceDisconnected(name: ComponentName) {
             Timber.d("MoonClickerService disconnected")
             _shizukuServiceFlow.value = null
+            if (leases.count.value > 0) {
+                scope.launch { channelFailover.probeAndRecover("service_disconnected", allowFailover = true) }
+            }
         }
     }
 
@@ -165,11 +189,63 @@ class ShizukuManager(
     private var bindJobStarts = false
     private var connectGeneration = 0
 
+    val channelFailover: ChannelFailoverController = ChannelFailoverController(
+        scope = scope,
+        logStore = persistentLogStore,
+        port = object : ChannelProbePort {
+            override fun currentPreferredMode(): WorkMode = preferredWorkModeFlow.value
+
+            override suspend fun isChannelHealthy(mode: WorkMode): Boolean = when (mode) {
+                WorkMode.SHIZUKU -> runCatching {
+                    Shizuku.pingBinder() && _shizukuServiceFlow.value?.asBinder()?.isBinderAlive == true
+                }.getOrDefault(false)
+                WorkMode.ROOT -> _rootGranted.value && RootMoonClickerService.isRootAvailable()
+                WorkMode.ACCESSIBILITY -> MoonClickerAccessibilityService.instance != null
+            }
+
+            override suspend fun reconnectChannel(mode: WorkMode): Boolean = when (mode) {
+                WorkMode.SHIZUKU -> {
+                    val granted = runCatching {
+                        Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+                    }.getOrDefault(false)
+                    if (!granted) {
+                        false
+                    } else {
+                        _access.value = ShizukuAccess.GRANTED
+                        connectForRecovery()
+                        withTimeoutOrNull(3.seconds) { _shizukuServiceFlow.filterNotNull().first() } != null
+                    }
+                }
+                WorkMode.ROOT -> {
+                    val ok = RootMoonClickerService.isRootAvailable()
+                    _rootGranted.value = ok
+                    ok
+                }
+                WorkMode.ACCESSIBILITY -> MoonClickerAccessibilityService.instance != null
+            }
+
+            override suspend fun activateChannel(mode: WorkMode) {
+                _activeModeOverride.value = if (mode == preferredWorkModeFlow.value) null else mode
+                if (mode == WorkMode.ROOT && !_rootGranted.value) {
+                    _rootGranted.value = RootMoonClickerService.isRootAvailable()
+                }
+            }
+        },
+    )
+
+    val channelHealthFlow: StateFlow<ChannelHealthSnapshot> get() = channelFailover.stateFlow
+
+    suspend fun triggerChannelRecovery(
+        trigger: String = "manual",
+        allowFailover: Boolean = true,
+    ): ChannelRecoveryResult = channelFailover.probeAndRecover(trigger = trigger, allowFailover = allowFailover)
+
     init {
         Shizuku.addBinderReceivedListenerSticky { refreshAccess() }
         Shizuku.addBinderDeadListener {
             _access.value = ShizukuAccess.NOT_RUNNING
             _shizukuServiceFlow.value = null
+            scope.launch { channelFailover.probeAndRecover("binder_dead", allowFailover = true) }
         }
         Shizuku.addRequestPermissionResultListener { requestCode, grantResult ->
             if (requestCode == myUid) {
@@ -181,12 +257,21 @@ class ShizukuManager(
             }
         }
 
-        // 切換到 Root 模式時主動檢查一次 su 權限
+        // 使用者主動切換偏好模式時清除降級覆寫並通知控制器
         scope.launch {
-            workModeFlow.collect { mode ->
-                if (mode == WorkMode.ROOT) {
+            preferredWorkModeFlow.collect { preferred ->
+                _activeModeOverride.value = null
+                channelFailover.onPreferredModeChanged(preferred)
+                if (preferred == WorkMode.ROOT) {
                     checkRootAccessAsync()
                 }
+            }
+        }
+
+        // 有活躍租約時自動開啟通道心跳，空閒時自動停止不耗電
+        scope.launch {
+            leases.count.collect { count ->
+                if (count > 0) channelFailover.startHeartbeat() else channelFailover.stopHeartbeat()
             }
         }
 
@@ -276,6 +361,12 @@ class ShizukuManager(
         }
     }
 
+    private fun connectForRecovery() {
+        if (_shizukuServiceFlow.value != null) return
+        if (_access.value != ShizukuAccess.GRANTED) return
+        runCatching { Shizuku.bindUserService(serviceArgs, serviceConnection) }
+    }
+
     @Synchronized
     private fun connect(startIfNotRunning: Boolean) {
         if (currentWorkMode != WorkMode.SHIZUKU) return
@@ -318,17 +409,31 @@ class ShizukuManager(
         block: suspend (IMoonClickerService) -> R
     ): Result<R> = leases.hold {
         var connected = false
-        runCatching {
+        val firstAttempt = runCatching {
             if (service == null) startUserService()
             val svc = withTimeout(timeout) {
                 serviceFlow.filterNotNull().first()
             }
             connected = true
             block(svc)
-        }.onFailure {
-            if (connected) Timber.e(it, "MoonClickerService call failed")
-            else Timber.e(it, "Could not connect to MoonClickerService (mode=$currentWorkMode)")
         }
+        if (firstAttempt.isSuccess) return@hold firstAttempt
+        val firstErr = firstAttempt.exceptionOrNull()
+        if (connected) Timber.w(firstErr, "MoonClickerService call failed, attempting channel recovery")
+        else Timber.w(firstErr, "Could not connect to MoonClickerService (mode=$currentWorkMode), attempting failover")
+        val recovery = runCatching { triggerChannelRecovery("service_call_failure", allowFailover = true) }.getOrNull()
+        if (recovery != null && (
+                recovery.action == ChannelRecoveryAction.RECONNECTED ||
+                recovery.action == ChannelRecoveryAction.DEGRADED_FAILOVER ||
+                recovery.action == ChannelRecoveryAction.FAILBACK_RESTORED
+            )
+        ) {
+            return@hold runCatching {
+                val svc = withTimeout(timeout) { serviceFlow.filterNotNull().first() }
+                block(svc)
+            }.onFailure { Timber.e(it, "Retry after channel recovery also failed (mode=$currentWorkMode)") }
+        }
+        firstAttempt
     }
 
     // -------------------------------------------------------------

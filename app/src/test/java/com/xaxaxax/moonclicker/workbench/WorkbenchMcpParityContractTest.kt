@@ -1,5 +1,13 @@
 package com.xaxaxax.moonclicker.workbench
 
+import com.xaxaxax.moonclicker.backend.ChannelFailoverController
+import com.xaxaxax.moonclicker.backend.ChannelHealthSnapshot
+import com.xaxaxax.moonclicker.backend.ChannelProbePort
+import com.xaxaxax.moonclicker.backend.ChannelRecoveryResult
+import com.xaxaxax.moonclicker.backend.WorkMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.ScheduleController
 import com.xaxaxax.moonclicker.script.Script
@@ -219,5 +227,86 @@ class WorkbenchMcpParityContractTest {
         val logsText = Json.parseToJsonElement(logsResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
         assertTrue(logsText.contains("variable updated: delay_ms=500"))
         assertTrue(logsText.contains("variable removed: debug_on"))
+    }
+
+    @Test
+    fun `mcp get_channel_health and recover_channel support failover failback and persisted logs`() = testApplication {
+        val scriptsRoot = temp.newFolder("scripts_channel")
+        val logStore = PersistentLogStore.forDirectory(temp.newFolder("channel_logs"))
+        var shizukuAlive = false
+        var rootAlive = true
+        var activeMode = WorkMode.SHIZUKU
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+        val failover = ChannelFailoverController(
+            scope = scope,
+            port = object : ChannelProbePort {
+                override fun currentPreferredMode(): WorkMode = WorkMode.SHIZUKU
+                override suspend fun isChannelHealthy(mode: WorkMode): Boolean = when (mode) {
+                    WorkMode.SHIZUKU -> shizukuAlive
+                    WorkMode.ROOT -> rootAlive
+                    WorkMode.ACCESSIBILITY -> true
+                }
+                override suspend fun reconnectChannel(mode: WorkMode): Boolean = isChannelHealthy(mode)
+                override suspend fun activateChannel(mode: WorkMode) {
+                    activeMode = mode
+                }
+            },
+            logStore = logStore,
+        )
+        val channelCtrl = object : ChannelHealthController {
+            override fun snapshot(): ChannelHealthSnapshot = failover.stateFlow.value
+            override suspend fun recover(allowFailover: Boolean): ChannelRecoveryResult =
+                failover.probeAndRecover(trigger = "mcp", allowFailover = allowFailover)
+        }
+
+        application {
+            workbenchModule(
+                scriptsRoot = scriptsRoot,
+                scriptRunner = NoopScriptRunner,
+                scriptStream = NoopScriptRunner,
+                logStore = logStore,
+                channelHealthController = channelCtrl,
+            )
+        }
+
+        // 1. tools/list 暴露通道健康与恢复工具
+        val toolsResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":30,"method":"tools/list","params":{}}""")
+        }
+        assertEquals(HttpStatusCode.OK, toolsResp.status)
+        val toolsBody = toolsResp.bodyAsText()
+        assertTrue(toolsBody.contains("get_channel_health"))
+        assertTrue(toolsBody.contains("recover_channel"))
+
+        // 2. Shizuku 不可用时触发自动降级至 ROOT
+        val failResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"recover_channel","arguments":{"allowFailover":true}}}""")
+        }
+        val failResult = Json.parseToJsonElement(failResp.bodyAsText()).jsonObject["result"]!!.jsonObject
+        assertTrue(failResult["isError"] == null)
+        val failText = failResult["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(failText.contains("action=DEGRADED_FAILOVER"))
+        assertTrue(failText.contains("active=ROOT"))
+        assertEquals(WorkMode.ROOT, activeMode)
+
+        // 3. get_channel_health 返回降级状态与持久化通道日志
+        val healthResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"get_channel_health","arguments":{}}}""")
+        }
+        val healthText = Json.parseToJsonElement(healthResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(healthText.contains("SHIZUKU"))
+        assertTrue(healthText.contains("ROOT"))
+        assertTrue(healthText.contains("degraded=true"))
+
+        // 4. Shizuku 恢复后触发无感回切
+        shizukuAlive = true
+        val backResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"recover_channel","arguments":{}}}""")
+        }
+        val backText = Json.parseToJsonElement(backResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(backText.contains("action=FAILBACK_RESTORED"))
+        assertTrue(backText.contains("active=SHIZUKU"))
+        assertEquals(WorkMode.SHIZUKU, activeMode)
     }
 }

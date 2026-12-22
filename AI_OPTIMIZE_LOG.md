@@ -519,3 +519,22 @@
 - **验证结果**：`scripts/verify_gates.sh`（静态占位检查 + `:app:testDebugUnitTest` + `:app:assembleDebug`）全部通过。
 - **下一轮接力计划**：清零下一个 `[P0]` 存量缺口 **AUD-A2 注入通道故障自动降级与无感恢复**（或 **AUD-D1 定时任务并发冲突策略补全**）。
 - **每日发版结果（2026-12-23）**：已构建签名 `arm64-v8a` Release APK `AutoLua_20261223.apk`（7.42 MB），分 4 卷上传至 Google Drive `xq` 目录（part01~part04），同步输出完整压缩包 `AutoLua_20261223_v1.1.38_arm64-release_apk.zip`。
+
+## 2026-12-23 04:28 (+09:00) — v1.1.39 (VERSION_CODE=41)
+- **本轮目标**：清零 `[P0]` 存量缺口 **AUD-A2 注入通道故障自动降级与无感恢复**（同步关闭 `AI_ROADMAP.md` **M2-0 [P0]**）。
+- **核心改动**：
+  1. 新增 `ChannelFailoverController`，实现 Shizuku / Root / 无障碍通道健康心跳探测（`startHeartbeat`/`stopHeartbeat` 生命周期对称）、原地重连优先、确定性故障降级链（`SHIZUKU -> ROOT -> ACCESSIBILITY`）、首选通道恢复后自动无感回切，并将所有切换/恢复事件落盘至 `PersistentLogStore`（`_system_channel`）。
+  2. 在 `ShizukuManager` 与 `CoreModule` 接入 `ChannelFailoverController` 与 `_activeModeOverride`（降级不污染用户首选设置），在 `BinderDeadListener`、`onServiceDisconnected` 及 `withService` 异常时自动触发探测恢复并执行一次无感重试，随租约计数自动启停心跳。
+  3. 在 `WorkbenchServer` 与 `WorkbenchMcpRoutes` 暴露 `ChannelHealthController` 及 `get_channel_health` / `recover_channel` MCP 工具，实现 UI/底层通道/MCP 三端健康状态查询、手动/自动恢复与持久化日志回溯。
+  4. 新增 `ChannelFailoverControllerTest`（5 组单测）并在 `WorkbenchMcpParityContractTest` 补充 MCP 降级/回切/日志落盘端到端契约测试。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/ChannelFailoverController.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/di/CoreModule.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/shizuku/ShizukuManager.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchServer.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpRoutes.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/backend/ChannelFailoverControllerTest.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpParityContractTest.kt`
+  - `AUDIT_BACKLOG.md`、`AI_ROADMAP.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
+- **验证结果**：静态占位检查通过；`:app:testDebugUnitTest`（285/285）全量通过；`:app:assembleDebug`（复用已编译原生库）打包通过。
+- **下一轮接力计划**：清零最后一个 `[P0]` 存量缺口 **AUD-D1 定时任务并发冲突策略补全**。
