@@ -143,6 +143,16 @@ class ScriptSession @Inject constructor(
     /** 所有腳本送出的 log，帶著腳本 id。 */
     val logLines: SharedFlow<ScriptLogLine> = _logLines.asSharedFlow()
 
+    /** 每支腳本最近一次執行的日誌環形緩衝（上限 500 行），供詳情頁即時檢視與匯出。 */
+    private val logHistory = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+
+    fun logsOf(scriptId: String): Flow<List<String>> =
+        logHistory.map { it[scriptId].orEmpty() }.distinctUntilChanged()
+
+    fun clearLogs(scriptId: String) {
+        logHistory.update { it - scriptId }
+    }
+
     /** 每支腳本最後一次執行的 log 轉送。換下一次執行時取消。 */
     private val logJobs = HashMap<String, Job>()
 
@@ -280,8 +290,22 @@ class ScriptSession @Inject constructor(
     private fun forwardLog(engine: ScriptEngine) {
         val scriptId = engine.run.scriptId
         logJobs.remove(scriptId)?.cancel()
+        logHistory.update { it + (scriptId to emptyList()) }
         logJobs[scriptId] = scope.launch {
-            engine.logLines.collect { _logLines.emit(ScriptLogLine(scriptId, it)) }
+            val fmt = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+            engine.logLines.collect { line ->
+                val stamped = "${fmt.format(java.util.Date())} | $line"
+                logHistory.update { map ->
+                    val prev = map[scriptId].orEmpty()
+                    val next = if (prev.size >= 500) {
+                        prev.drop(prev.size - 500 + 1) + stamped
+                    } else {
+                        prev + stamped
+                    }
+                    map + (scriptId to next)
+                }
+                _logLines.emit(ScriptLogLine(scriptId, line))
+            }
         }
     }
 

@@ -66,6 +66,9 @@ import com.xaxaxax.moonclicker.engine.state.EngineRunState
 import com.xaxaxax.moonclicker.script.LuaErrorFormatter
 import com.xaxaxax.moonclicker.script.CronExpression
 import com.xaxaxax.moonclicker.script.ScheduleMode
+import android.content.Intent
+import androidx.compose.foundation.verticalScroll
+import com.xaxaxax.moonclicker.script.ScriptLogExporter
 import com.xaxaxax.moonclicker.script.ScriptSchedule
 import com.xaxaxax.moonclicker.script.ScriptVariable
 import com.xaxaxax.moonclicker.script.ScriptVariableRule
@@ -222,6 +225,104 @@ fun ScriptDetailScreen(
                             text = statusText(uiState),
                             style = MaterialTheme.typography.bodyMedium,
                         )
+                    }
+                }
+            }
+
+            // 运行日志查看、过滤、导出与快速分享
+            item {
+                var logFilter by remember { mutableStateOf("") }
+                val filteredLogs = remember(uiState.logs, logFilter) {
+                    ScriptLogExporter.filterLines(uiState.logs, logFilter)
+                }
+                Section("运行日志 (${filteredLogs.size}/${uiState.logs.size})") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = logFilter,
+                            onValueChange = { logFilter = it },
+                            label = { Text("过滤日志关键词") },
+                            placeholder = { Text("输入关键词快速筛选...") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (filteredLogs.isEmpty()) {
+                            Text(
+                                text = if (uiState.logs.isEmpty()) "脚本运行后将在此实时显示日志输出" else "无匹配该关键词的日志行",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 220.dp)
+                                    .background(
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(8.dp),
+                                    )
+                                    .verticalScroll(rememberScrollState())
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                filteredLogs.forEach { line ->
+                                    val isErr = line.contains("[错误]") || line.contains("ERROR", ignoreCase = true)
+                                    Text(
+                                        text = line,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            OutlinedButton(
+                                enabled = filteredLogs.isNotEmpty(),
+                                onClick = {
+                                    val exportText = ScriptLogExporter.formatExportText(
+                                        scriptName = uiState.script?.name ?: "",
+                                        scriptId = uiState.script?.id ?: "",
+                                        lines = filteredLogs,
+                                    )
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("MoonClicker Script Log", exportText))
+                                    Toast.makeText(context, "已复制 ${filteredLogs.size} 行日志", Toast.LENGTH_SHORT).show()
+                                },
+                            ) { Text("复制") }
+                            OutlinedButton(
+                                enabled = filteredLogs.isNotEmpty(),
+                                onClick = { viewModel.exportLogs(filteredLogs) },
+                            ) { Text("导出本地") }
+                            OutlinedButton(
+                                enabled = filteredLogs.isNotEmpty(),
+                                onClick = {
+                                    val exportText = ScriptLogExporter.formatExportText(
+                                        scriptName = uiState.script?.name ?: "",
+                                        scriptId = uiState.script?.id ?: "",
+                                        lines = filteredLogs,
+                                    )
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, "MoonClicker 日志 - ${uiState.script?.name ?: ""}")
+                                        putExtra(Intent.EXTRA_TEXT, exportText)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(sendIntent, "分享脚本运行日志"))
+                                    }.onFailure {
+                                        Toast.makeText(context, "无法唤起系统分享", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            ) { Text("分享") }
+                            TextButton(
+                                enabled = uiState.logs.isNotEmpty(),
+                                onClick = { viewModel.clearLogs() },
+                            ) { Text("清空") }
+                        }
                     }
                 }
             }

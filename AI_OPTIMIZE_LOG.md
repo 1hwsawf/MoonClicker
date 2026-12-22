@@ -266,3 +266,19 @@
   - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
 - **验证与构建**：`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均 0 错误通过。
 - **下一轮接力计划**：推进 `M3-4 脚本详情页日志导出与快速分享` 或 `M3-3 一键权限体检与保活引导页`。
+
+### [2026-12-22 11:09] M3-4 脚本详情页日志导出与快速分享 · v1.1.23 (VERSION_CODE=25)
+- **所属里程碑**：M3 交互与调试生产力升级
+- **核心新增/重构内容**：
+  - 在 `ScriptSession` 新增按脚本隔离的 500 行带时间戳环形日志缓冲区（`logHistory` / `logsOf(scriptId)` / `clearLogs(scriptId)`），持久化保留最近一次运行输出。
+  - 新增 `ScriptLogExporter`，实现日志结构化导出、大小写不敏感关键词过滤与原子落盘至 `files/script_logs/`（自动按最新 30 份滚动清理），并补充 `ScriptLogExporterTest` 单元测试。
+  - 在 `ScriptDetailViewModel` 与 `ScriptDetailScreen` 新增运行日志控制台区域，支持实时浏览、关键词筛选、等宽显示、一键复制、导出本地文件、调用 Android 系统 `ACTION_SEND` 快速分享以及一键清空。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptLogExporter.kt`（新增）
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptLogExporterTest.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptSession.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scriptdetail/ScriptDetailViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scriptdetail/ScriptDetailScreen.kt`
+  - `version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+- **验证与构建**：`:app:testDebugUnitTest`（含 `ScriptLogExporterTest`）与 `:app:assembleDebug` 均 0 错误通过。
+- **下一轮接力计划**：推进 `M3-3 一键权限体检与保活引导页` 或 `M2-6 多点找色快捷封装与色差工具`。

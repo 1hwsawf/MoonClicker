@@ -17,6 +17,7 @@ import com.xaxaxax.moonclicker.script.ScheduleMode
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.ScriptArchive
 import com.xaxaxax.moonclicker.script.ScriptSchedule
+import com.xaxaxax.moonclicker.script.ScriptLogExporter
 import com.xaxaxax.moonclicker.script.ScriptScheduler
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.script.ScriptSessionState
@@ -49,6 +50,7 @@ data class ScriptDetailUiState(
     val sharedData: Map<String, Any> = emptyMap(),
     val session: ScriptSessionState = ScriptSessionState(),
     val virtualDisplays: List<DisplayInfo> = emptyList(),
+    val logs: List<String> = emptyList(),
 )
 
 @HiltViewModel
@@ -82,7 +84,8 @@ class ScriptDetailViewModel @Inject constructor(
         session.stateOf(scriptId),
         session.sharedData(scriptId),
         virtualDisplays,
-    ) { (script, source, schedule), sessionState, sharedData, displays ->
+        session.logsOf(scriptId),
+    ) { (script, source, schedule), sessionState, sharedData, displays, logs ->
         ScriptDetailUiState(
             script = script,
             source = source,
@@ -92,6 +95,7 @@ class ScriptDetailViewModel @Inject constructor(
             sharedData = sharedData,
             session = sessionState,
             virtualDisplays = displays,
+            logs = logs,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -225,6 +229,34 @@ class ScriptDetailViewModel @Inject constructor(
         }
         scheduler.remove(script.id)
         return store.delete(script)
+    }
+
+    fun clearLogs() {
+        session.clearLogs(scriptId)
+        _message.value = "已清空运行日志"
+    }
+
+    fun exportLogs(filteredLines: List<String>? = null) {
+        val state = uiState.value
+        val lines = filteredLines ?: state.logs
+        if (lines.isEmpty()) {
+            _message.value = "暂无可导出的运行日志"
+            return
+        }
+        viewModelScope.launch {
+            val file = withContext(Dispatchers.IO) {
+                ScriptLogExporter.forContext(context).exportToFile(
+                    scriptName = state.script?.name ?: scriptId,
+                    scriptId = scriptId,
+                    lines = lines,
+                )
+            }
+            _message.value = if (file != null) {
+                "已导出日志：${file.name}"
+            } else {
+                "导出日志失败"
+            }
+        }
     }
 
     fun consumeMessage() {
