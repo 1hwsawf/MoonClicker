@@ -565,8 +565,44 @@ class ScriptScheduler @Inject constructor(
         rescheduleNextAlarm()
     }
 
+    /** 导出全部定时任务 JSON 数组，供 `.mcbackup` 整机备份打包。 */
+    fun exportSchedulesJson(): String = prefs.getString(KEY_SCHEDULES_JSON, "[]") ?: "[]"
+
+    /**
+     * 导入定时任务 JSON 数组；按 [overwrite] 决定覆盖或合并跳过已有规则，
+     * 并重新归一化触发时间与系统 AlarmManager 唤醒。
+     */
+    fun importSchedulesJson(rawJson: String, overwrite: Boolean): Int {
+        val incoming = parseSchedulesJson(rawJson)
+        if (incoming.isEmpty()) return 0
+        val nowMs = System.currentTimeMillis()
+        val target = if (overwrite) LinkedHashMap() else LinkedHashMap(_schedules.value)
+        var applied = 0
+        for ((scriptId, schedule) in incoming) {
+            if (!overwrite && target.containsKey(scriptId)) continue
+            target[scriptId] = normalizeSchedule(
+                schedule.copy(
+                    queuedAtMs = 0L,
+                    pendingRetryCount = 0,
+                    nextRetryAtMs = 0L,
+                    autoStopAtMs = 0L,
+                ),
+                nowMs,
+            )
+            applied++
+        }
+        if (applied > 0) {
+            persist(target)
+        }
+        return applied
+    }
+
     private fun loadAll(): Map<String, ScriptSchedule> {
         val raw = prefs.getString(KEY_SCHEDULES_JSON, null) ?: return emptyMap()
+        return parseSchedulesJson(raw)
+    }
+
+    private fun parseSchedulesJson(raw: String): Map<String, ScriptSchedule> {
         val out = LinkedHashMap<String, ScriptSchedule>()
         runCatching {
             val arr = JSONArray(raw)

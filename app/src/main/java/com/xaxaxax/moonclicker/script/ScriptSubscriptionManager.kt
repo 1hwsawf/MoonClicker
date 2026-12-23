@@ -128,6 +128,11 @@ class ScriptSubscriptionManager internal constructor(
         return records
     }
 
+    /** 从磁盘重新加载订阅列表（用于整机备份恢复后立即刷新内存态）。 */
+    fun reload() {
+        load()
+    }
+
     private fun load() {
         val file = storageFile
         if (!file.isFile) {

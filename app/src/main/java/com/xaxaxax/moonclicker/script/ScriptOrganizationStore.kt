@@ -50,6 +50,13 @@ class ScriptOrganizationStore private constructor(
     private val _entries = MutableStateFlow(loadLocked())
     val entries: StateFlow<Map<String, ScriptOrganizationEntry>> = _entries.asStateFlow()
 
+    /** 从磁盘重新加载分组与置顶数据（用于整机备份恢复后立即刷新内存态）。 */
+    fun reload() {
+        synchronized(lock) {
+            _entries.value = loadLocked()
+        }
+    }
+
     fun getEntry(scriptId: String): ScriptOrganizationEntry =
         _entries.value[scriptId] ?: ScriptOrganizationEntry()
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.xaxaxax.moonclicker.BuildConfig
 import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.backend.AccessibilityHealthMonitor
 import com.xaxaxax.moonclicker.backend.AccessibilityHealthState
@@ -15,7 +16,14 @@ import com.xaxaxax.moonclicker.script.RemoteZipItem
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.ScriptArchive
 import com.xaxaxax.moonclicker.script.ScriptOrganizationEntry
+import com.xaxaxax.moonclicker.script.BackupImportMode
+import com.xaxaxax.moonclicker.script.BackupImportResult
+import com.xaxaxax.moonclicker.script.BackupInspectResult
+import com.xaxaxax.moonclicker.script.BackupManifest
+import com.xaxaxax.moonclicker.script.FullBackupArchive
+import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.ScriptOrganizationStore
+import com.xaxaxax.moonclicker.script.ScriptScheduler
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.script.ScriptSessionState
 import com.xaxaxax.moonclicker.script.ScriptStore
@@ -36,6 +44,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import java.io.File
+import java.util.UUID
 import javax.inject.Inject
 
 data class RemoteZipPickerState(
@@ -44,6 +54,12 @@ data class RemoteZipPickerState(
     val zips: List<RemoteZipItem>,
     val downloadingPath: String? = null,
     val downloadedPaths: Set<String> = emptySet(),
+)
+
+data class PendingBackupRestore(
+    val manifest: BackupManifest,
+    val conflictingScriptIds: List<String>,
+    val stagedFile: File,
 )
 
 data class ScriptsUiState(
@@ -70,6 +86,8 @@ data class ScriptsUiState(
     val isSyncingSubscriptions: Boolean = false,
     /** 点击仓库订阅更新时扫描到的 .zip 压缩包弹窗状态。 */
     val remoteZipPicker: RemoteZipPickerState? = null,
+    val isBackupBusy: Boolean = false,
+    val pendingBackupRestore: PendingBackupRestore? = null,
 )
 
 data class ExampleItem(val example: BundledExamples.Example, val installed: Boolean)
@@ -84,6 +102,8 @@ class ScriptsViewModel @Inject constructor(
     private val subscriptionManager: ScriptSubscriptionManager,
     private val appSettings: AppSettings,
     private val organizationStore: ScriptOrganizationStore,
+    private val scriptScheduler: ScriptScheduler,
+    private val persistentLogStore: PersistentLogStore,
 ) : ViewModel() {
 
     /** 导入结果之类的一次性讯息。 */
@@ -96,6 +116,8 @@ class ScriptsViewModel @Inject constructor(
     private val _examples = MutableStateFlow<List<BundledExamples.Example>?>(null)
     private val _isSyncingSubscriptions = MutableStateFlow(false)
     private val _remoteZipPicker = MutableStateFlow<RemoteZipPickerState?>(null)
+    private val _isBackupBusy = MutableStateFlow(false)
+    private val _pendingBackupRestore = MutableStateFlow<PendingBackupRestore?>(null)
 
     /** 刚加入或导入的脚本文件夹名，画面滚到它之后呼叫 [consumeAddedScript]。 */
     private val _addedScriptId = MutableStateFlow<String?>(null)
@@ -142,8 +164,22 @@ class ScriptsViewModel @Inject constructor(
         scripts to orgFilter
     }
 
-    private val dialogState = combine(_importConflict, _examples, subscriptionState) { pending, examples, subs ->
-        Triple(pending, examples, subs)
+    private data class DialogBundle(
+        val conflict: PendingConflict?,
+        val examples: List<BundledExamples.Example>?,
+        val subscriptions: Triple<List<ScriptSubscription>, Boolean, RemoteZipPickerState?>,
+        val isBackupBusy: Boolean,
+        val pendingBackupRestore: PendingBackupRestore?,
+    )
+
+    private val dialogState = combine(
+        _importConflict,
+        _examples,
+        subscriptionState,
+        _isBackupBusy,
+        _pendingBackupRestore,
+    ) { pending, examples, subs, backupBusy, backupRestore ->
+        DialogBundle(pending, examples, subs, backupBusy, backupRestore)
     }
 
     val uiState: StateFlow<ScriptsUiState> = combine(
@@ -152,7 +188,10 @@ class ScriptsViewModel @Inject constructor(
         shizukuManager.statusFlow,
         accessibilityHealthFlow,
         dialogState,
-    ) { (scripts, orgFilter), sessionState, shizuku, (mode, a11yHealth), (pending, examples, subTriple) ->
+    ) { (scripts, orgFilter), sessionState, shizuku, (mode, a11yHealth), dialogs ->
+        val pending = dialogs.conflict
+        val examples = dialogs.examples
+        val subTriple = dialogs.subscriptions
         val installedIds = scripts.mapNotNullTo(HashSet()) { it.uniqueId }
         val existingScriptIds = scripts.mapTo(HashSet()) { it.id }
         val availableTags = ScriptOrganizationStore.collectAvailableTags(orgFilter.entries, existingScriptIds)
@@ -183,6 +222,8 @@ class ScriptsViewModel @Inject constructor(
             subscriptions = subTriple.first,
             isSyncingSubscriptions = subTriple.second,
             remoteZipPicker = subTriple.third,
+            isBackupBusy = dialogs.isBackupBusy,
+            pendingBackupRestore = dialogs.pendingBackupRestore,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -424,6 +465,138 @@ class ScriptsViewModel @Inject constructor(
 
     fun consumeMessage() {
         _message.value = null
+    }
+
+    fun exportFullBackup(uri: Uri) {
+        if (_isBackupBusy.value) return
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val out = context.contentResolver.openOutputStream(uri)
+                        ?: return@withContext Result.failure(IllegalStateException("无法打开目标导出文件"))
+                    out.use { stream ->
+                        FullBackupArchive.export(
+                            scriptsRoot = store.root,
+                            globalKvDir = context.getExternalFilesDir(null)?.let { File(it, "kv") },
+                            organizationFile = File(context.filesDir, ScriptOrganizationStore.FILE_NAME),
+                            subscriptionsFile = File(context.filesDir, "script_subscriptions.json"),
+                            schedulesJson = scriptScheduler.exportSchedulesJson(),
+                            appVersionName = BuildConfig.VERSION_NAME,
+                            output = stream,
+                            logStore = persistentLogStore,
+                        )
+                    }
+                }
+                result.onSuccess { summary ->
+                    val m = summary.manifest
+                    _message.value = "整机备份导出成功：${m.scriptCount} 个脚本、${m.templateFileCount} 个模板、${m.globalKvCount} 组全局变量"
+                }.onFailure { err ->
+                    _message.value = "整机备份导出失败：${err.message ?: "未知错误"}"
+                }
+            } finally {
+                _isBackupBusy.value = false
+            }
+        }
+    }
+
+    fun prepareRestoreBackup(uri: Uri) {
+        if (_isBackupBusy.value) return
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            try {
+                val stagedFile = File(context.cacheDir, "mcbackup-preview-${UUID.randomUUID()}.mcbackup")
+                val inspectResult = withContext(Dispatchers.IO) {
+                    val copied = runCatching {
+                        val input = context.contentResolver.openInputStream(uri)
+                            ?: error("无法读取所选备份文件")
+                        input.use { src ->
+                            stagedFile.outputStream().use { dst -> src.copyTo(dst) }
+                        }
+                    }
+                    if (copied.isFailure) {
+                        stagedFile.delete()
+                        return@withContext BackupInspectResult.Failed(
+                            copied.exceptionOrNull()?.message ?: "读取备份文件失败",
+                        )
+                    }
+                    stagedFile.inputStream().use { FullBackupArchive.inspect(it, store.root) }
+                }
+                when (inspectResult) {
+                    is BackupInspectResult.Success -> {
+                        _pendingBackupRestore.value?.stagedFile?.delete()
+                        _pendingBackupRestore.value = PendingBackupRestore(
+                            manifest = inspectResult.manifest,
+                            conflictingScriptIds = inspectResult.conflictingScriptIds,
+                            stagedFile = stagedFile,
+                        )
+                    }
+                    is BackupInspectResult.Failed -> {
+                        stagedFile.delete()
+                        _message.value = inspectResult.reason
+                    }
+                }
+            } finally {
+                _isBackupBusy.value = false
+            }
+        }
+    }
+
+    fun confirmRestoreBackup(mode: BackupImportMode) {
+        val pending = _pendingBackupRestore.value ?: return
+        if (_isBackupBusy.value) return
+        _pendingBackupRestore.value = null
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    try {
+                        pending.stagedFile.inputStream().use { stream ->
+                            FullBackupArchive.import(
+                                input = stream,
+                                scriptsRoot = store.root,
+                                globalKvDir = context.getExternalFilesDir(null)?.let { File(it, "kv") },
+                                organizationFile = File(context.filesDir, ScriptOrganizationStore.FILE_NAME),
+                                subscriptionsFile = File(context.filesDir, "script_subscriptions.json"),
+                                onImportSchedules = { raw, overwrite ->
+                                    scriptScheduler.importSchedulesJson(raw, overwrite)
+                                },
+                                mode = mode,
+                                checkSyntax = true,
+                                logStore = persistentLogStore,
+                            )
+                        }
+                    } finally {
+                        pending.stagedFile.delete()
+                    }
+                }
+                when (result) {
+                    is BackupImportResult.Success -> {
+                        store.refresh()
+                        organizationStore.reload()
+                        subscriptionManager.reload()
+                        val s = result.summary
+                        _message.value = "恢复完成：新增 ${s.importedScripts.size}、覆盖 ${s.overwrittenScripts.size}、跳过 ${s.skippedScripts.size}，全局变量 ${s.restoredGlobalKvCount} 组，定时 ${s.restoredScheduleCount} 条"
+                    }
+                    is BackupImportResult.Failed -> {
+                        _message.value = result.reason
+                    }
+                }
+            } finally {
+                _isBackupBusy.value = false
+            }
+        }
+    }
+
+    fun dismissRestoreBackup() {
+        val pending = _pendingBackupRestore.value ?: return
+        _pendingBackupRestore.value = null
+        pending.stagedFile.delete()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        _pendingBackupRestore.value?.stagedFile?.delete()
     }
 
     private fun displayName(uri: Uri): String =

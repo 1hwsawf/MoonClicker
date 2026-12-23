@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -81,6 +82,8 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.engine.state.EngineRunState
 import com.xaxaxax.moonclicker.script.Script
+import com.xaxaxax.moonclicker.script.BackupImportMode
+import com.xaxaxax.moonclicker.script.FullBackupArchive
 import com.xaxaxax.moonclicker.script.ScriptOrganizationEntry
 import com.xaxaxax.moonclicker.script.ScriptSessionState
 import com.xaxaxax.moonclicker.script.RemoteZipItem
@@ -91,6 +94,9 @@ import com.xaxaxax.moonclicker.backend.AccessibilityHealthMonitor
 import com.xaxaxax.moonclicker.backend.AccessibilityHealthState
 import com.xaxaxax.moonclicker.ui.theme.MoonClickerTheme
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun ScriptsScreen(
@@ -114,6 +120,14 @@ fun ScriptsScreen(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let(viewModel::import) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri -> uri?.let(viewModel::exportFullBackup) }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> uri?.let(viewModel::prepareRestoreBackup) }
 
     var showShizukuSetup by rememberSaveable { mutableStateOf(false) }
 
@@ -148,6 +162,15 @@ fun ScriptsScreen(
         onClearFilters = viewModel::clearFilters,
         onTogglePin = viewModel::togglePin,
         onUpdateTags = viewModel::updateTags,
+        onExportFullBackup = {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+            exportBackupLauncher.launch("MoonClicker_${stamp}${FullBackupArchive.FILE_EXTENSION}")
+        },
+        onImportFullBackup = {
+            importBackupLauncher.launch(arrayOf("application/octet-stream", "application/zip", "*/*"))
+        },
+        onConfirmRestoreBackup = viewModel::confirmRestoreBackup,
+        onDismissRestoreBackup = viewModel::dismissRestoreBackup,
     )
 }
 
@@ -180,6 +203,10 @@ fun ScriptsScreenContent(
     onClearFilters: () -> Unit = {},
     onTogglePin: (Script) -> Unit = {},
     onUpdateTags: (Script, List<String>) -> Unit = { _, _ -> },
+    onExportFullBackup: () -> Unit = {},
+    onImportFullBackup: () -> Unit = {},
+    onConfirmRestoreBackup: (BackupImportMode) -> Unit = {},
+    onDismissRestoreBackup: () -> Unit = {},
 ) {
     uiState.importConflict?.let { conflict ->
         ImportConflictDialog(
@@ -199,6 +226,15 @@ fun ScriptsScreenContent(
             onDismiss = onDismissRemoteZipPicker,
         )
     }
+    uiState.pendingBackupRestore?.let { pending ->
+        RestoreBackupDialog(
+            pending = pending,
+            isBusy = uiState.isBackupBusy,
+            onMerge = { onConfirmRestoreBackup(BackupImportMode.MERGE_SKIP_EXISTING) },
+            onOverwrite = { onConfirmRestoreBackup(BackupImportMode.OVERWRITE_EXISTING) },
+            onDismiss = onDismissRestoreBackup,
+        )
+    }
 
     val listState = rememberLazyListState()
     LaunchedEffect(addedScriptId, uiState.scripts) {
@@ -209,6 +245,7 @@ fun ScriptsScreenContent(
         onAddedScriptShown()
     }
     var addMenuOpen by remember { mutableStateOf(false) }
+    var backupMenuOpen by remember { mutableStateOf(false) }
     var showImportUrlDialog by remember { mutableStateOf(false) }
     var showSubscriptionsDialog by remember { mutableStateOf(false) }
     var editingTagsForScript by remember { mutableStateOf<Script?>(null) }
@@ -256,6 +293,36 @@ fun ScriptsScreenContent(
             TopAppBar(
                 title = { Text(stringResource(R.string.scripts_title)) },
                 actions = {
+                    Box {
+                        IconButton(
+                            onClick = { backupMenuOpen = true },
+                            enabled = !uiState.isBackupBusy,
+                        ) {
+                            Icon(
+                                Icons.Default.SwapVert,
+                                contentDescription = "整机备份与迁移",
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = backupMenuOpen,
+                            onDismissRequest = { backupMenuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("导出整机备份 (.mcbackup)") },
+                                onClick = {
+                                    backupMenuOpen = false
+                                    onExportFullBackup()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("导入整机备份 (.mcbackup)") },
+                                onClick = {
+                                    backupMenuOpen = false
+                                    onImportFullBackup()
+                                },
+                            )
+                        }
+                    }
                     IconButton(onClick = { showSubscriptionsDialog = true }) {
                         Icon(
                             Icons.Default.CloudDownload,
@@ -1150,6 +1217,75 @@ private fun EditScriptTagsDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+        },
+    )
+}
+
+@Composable
+private fun RestoreBackupDialog(
+    pending: PendingBackupRestore,
+    isBusy: Boolean,
+    onMerge: () -> Unit,
+    onOverwrite: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val manifest = pending.manifest
+    AlertDialog(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        title = { Text("确认导入整机备份 (.mcbackup)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (manifest.appVersionName.isNotBlank()) {
+                    Text(
+                        text = "来源版本：v${manifest.appVersionName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = "包含 ${manifest.scriptCount} 个脚本、${manifest.templateFileCount} 个模板图片、${manifest.globalKvCount} 组全局持久化变量",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                val extras = buildList {
+                    if (manifest.hasOrganization) add("分组与置顶")
+                    if (manifest.hasSubscriptions) add("订阅源")
+                    if (manifest.hasSchedules) add("定时任务")
+                }
+                if (extras.isNotEmpty()) {
+                    Text(
+                        text = "附带配置：${extras.joinToString("、")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (pending.conflictingScriptIds.isNotEmpty()) {
+                    Text(
+                        text = "检测到 ${pending.conflictingScriptIds.size} 个与本机重名或同 ID 的脚本（${pending.conflictingScriptIds.take(3).joinToString("、")}${if (pending.conflictingScriptIds.size > 3) " 等" else ""}）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Text(
+                    text = "导入前将对全部脚本执行 Lua 5.4 静态语法预检，若存在语法错误将自动中止且不改动现有数据。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onOverwrite, enabled = !isBusy) {
+                    Text("覆盖导入", color = MaterialTheme.colorScheme.error)
+                }
+                Button(onClick = onMerge, enabled = !isBusy) {
+                    Text("合并导入")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isBusy) {
+                Text("取消")
+            }
         },
     )
 }

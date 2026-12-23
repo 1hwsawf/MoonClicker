@@ -826,3 +826,14 @@
 - **修改文件清单**：`ScriptOrganizationStore.kt`, `ScriptsViewModel.kt`, `ScriptsScreen.kt`, `ScriptOrganizationStoreTest.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
 - **验证结果**：`scripts/verify_gates.sh` 四道门禁（382/382 单测与契约测试 + 静态卫生检查 + Debug APK 全量编译）全部通过。
 - **下一轮接力计划**：推进 **M5-7 [P2] `.mcbackup` 整机脚本与配置一键迁移**（或 **M5-6 [P2] `ScriptSubscriptionManager` 增量更新与回滚**）。
+
+## 2026-12-24 06:51 (+09:00) — v1.1.66 (VERSION_CODE=68)
+- **本轮目标**：推进 `AI_ROADMAP.md` **M5-7 [P2] `.mcbackup` 整机脚本与配置一键迁移**（`AUDIT_BACKLOG.md` 已 100% 清零，全部 Kotlin 层 P1 项已完成）。
+- **核心改动**：
+  1. 新增 `FullBackupArchive`，实现 `.mcbackup` 整机迁移归档的打包导出（`export`）、只读清单与冲突预览（`inspect`）及恢复导入（`import`），完整覆盖脚本源码、`script.json`、`templates.json` 与模板图片、脚本私有 KV（`.moonclicker_kv.json`）、全局 KV（`kv/*.json`）、分组标签与置顶（`script_organization.json`）、订阅源（`script_subscriptions.json`）与定时任务（`schedules.json`），排除敏感凭据与运行日志；导入前强制经由 `SafePath` 阻断 ZipSlip 并通过 `LuaSyntaxChecker` 全量语法预检，支持 `MERGE_SKIP_EXISTING` 与 `OVERWRITE_EXISTING` 两种模式，全程审计日志落盘至 `PersistentLogStore`（`_system_backup`）。
+  2. 为 `ScriptOrganizationStore`、`ScriptSubscriptionManager` 补充 `reload()`，为 `ScriptScheduler` 补充 `exportSchedulesJson()` 与 `importSchedulesJson()`（导入后重算触发时间并同步 AlarmManager）。
+  3. 在 `ScriptsViewModel` 与 `ScriptsScreen` 接入 SAF 导出/导入 `.mcbackup`、顶部整机备份菜单及 `RestoreBackupDialog` 预览确认弹窗（展示脚本/模板/全局变量/附带配置与冲突数，支持合并或覆盖恢复）。
+  4. 新增 `FullBackupArchiveTest` 端到端契约测试，覆盖全量往返迁移、合并与覆盖冲突策略、坏 Lua 语法预检中止回滚、ZipSlip 与非法清单拦截。
+- **修改文件清单**：`FullBackupArchive.kt`, `ScriptOrganizationStore.kt`, `ScriptSubscriptionManager.kt`, `ScriptScheduler.kt`, `ScriptsViewModel.kt`, `ScriptsScreen.kt`, `FullBackupArchiveTest.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
+- **验证结果**：`scripts/verify_gates.sh` 四道门禁（386/386 单测与契约测试 + 静态卫生检查 + Debug APK 全量编译）全部通过。
+- **下一轮接力计划**：推进 **M4-10 [P2] 悬浮窗横竖屏独立位置记忆**（或 **M5-6 [P2] `ScriptSubscriptionManager` 增量更新与回滚**）。
