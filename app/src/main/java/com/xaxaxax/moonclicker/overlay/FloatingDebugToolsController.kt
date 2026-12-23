@@ -1,17 +1,26 @@
 package com.xaxaxax.moonclicker.overlay
 
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.script.ScriptAssetInfo
+import com.xaxaxax.moonclicker.script.ScriptAssetRepository
 import com.xaxaxax.moonclicker.script.ScriptLogExporter
+import com.xaxaxax.moonclicker.script.TemplateRoi
 import com.xaxaxax.moonclicker.vision.ColorSyntaxHelper
 import com.xaxaxax.moonclicker.vision.ParsedRgb
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** 悬浮窗展开面板模式：多屏画面预览 / 实时日志控制台 / 实时取色器。 */
+/** 悬浮窗展开面板模式：多屏画面预览 / 实时日志控制台 / 实时取色器 / 区域框选裁剪。 */
 enum class FloatingPanelMode(val label: String) {
     PREVIEW("画面"),
     LOGS("日志"),
     COLOR_PICKER("取色"),
+    REGION_CROP("框选"),
 }
 
 /** 悬浮窗日志面板快捷过滤级别。 */
@@ -26,6 +35,24 @@ data class FloatingColorSample(
     val x: Int,
     val y: Int,
     val rgb: ParsedRgb,
+)
+
+/** 位图空间裁剪矩形（像素坐标）。 */
+data class FloatingCropRect(
+    val x: Int,
+    val y: Int,
+    val w: Int,
+    val h: Int,
+)
+
+/** 悬浮窗区域框选结果：包含预览视图绘制框、位图裁剪框与逻辑分辨率 ROI。 */
+data class FloatingCropSelection(
+    val viewLeft: Float,
+    val viewTop: Float,
+    val viewRight: Float,
+    val viewBottom: Float,
+    val bitmapRect: FloatingCropRect,
+    val roi: TemplateRoi,
 )
 
 /**
@@ -205,6 +232,180 @@ class FloatingColorPickerController(
             val frameY = (normY * (targetH - 1)).roundToInt().coerceIn(0, targetH - 1)
 
             return (bmpX to bmpY) to (frameX to frameY)
+        }
+    }
+}
+
+/**
+ * 悬浮窗区域框选截图与模板裁剪控制器（M4-6）：
+ * - 精准处理 `FIT_CENTER` 预览留白黑边，将框选手势映射为位图裁剪区与逻辑坐标 [TemplateRoi]；
+ * - 统一通过 [ScriptAssetRepository.writeTemplate] 写入脚本目录 PNG 与 `templates.json`，
+ *   自动与 App 详情页、Lua `vision.find` 及 MCP `list_script_assets` 三端同步；
+ * - 一键生成可直接粘贴到 Lua 的 ROI 表与 `vision.find(...)` 代码片段。
+ */
+class FloatingRegionCropController(
+    private val minEdgePx: Int = 4,
+) {
+    var selection: FloatingCropSelection? = null
+        private set
+
+    var lastSavedTemplateName: String? = null
+        private set
+
+    fun updateDragSelection(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        viewWidth: Int,
+        viewHeight: Int,
+        bitmapWidth: Int,
+        bitmapHeight: Int,
+        logicalFrameWidth: Int = bitmapWidth,
+        logicalFrameHeight: Int = bitmapHeight,
+    ): FloatingCropSelection? {
+        if (viewWidth <= 0 || viewHeight <= 0 || bitmapWidth <= 0 || bitmapHeight <= 0) return null
+        val scale = min(viewWidth.toFloat() / bitmapWidth, viewHeight.toFloat() / bitmapHeight)
+        val drawnW = bitmapWidth * scale
+        val drawnH = bitmapHeight * scale
+        val offsetX = (viewWidth - drawnW) / 2f
+        val offsetY = (viewHeight - drawnH) / 2f
+
+        val clampedLeft = min(startX, endX).coerceIn(offsetX, offsetX + drawnW)
+        val clampedTop = min(startY, endY).coerceIn(offsetY, offsetY + drawnH)
+        val clampedRight = max(startX, endX).coerceIn(offsetX, offsetX + drawnW)
+        val clampedBottom = max(startY, endY).coerceIn(offsetY, offsetY + drawnH)
+
+        val p1 = FloatingColorPickerController.mapFitCenterTouchToPixel(
+            touchX = clampedLeft,
+            touchY = clampedTop,
+            viewWidth = viewWidth,
+            viewHeight = viewHeight,
+            bitmapWidth = bitmapWidth,
+            bitmapHeight = bitmapHeight,
+            logicalFrameWidth = logicalFrameWidth,
+            logicalFrameHeight = logicalFrameHeight,
+        ) ?: return null
+        val p2 = FloatingColorPickerController.mapFitCenterTouchToPixel(
+            touchX = clampedRight,
+            touchY = clampedBottom,
+            viewWidth = viewWidth,
+            viewHeight = viewHeight,
+            bitmapWidth = bitmapWidth,
+            bitmapHeight = bitmapHeight,
+            logicalFrameWidth = logicalFrameWidth,
+            logicalFrameHeight = logicalFrameHeight,
+        ) ?: return null
+
+        val bmpLeft = min(p1.first.first, p2.first.first)
+        val bmpTop = min(p1.first.second, p2.first.second)
+        val bmpRight = max(p1.first.first, p2.first.first)
+        val bmpBottom = max(p1.first.second, p2.first.second)
+        val bmpW = (bmpRight - bmpLeft + 1).coerceAtMost(bitmapWidth - bmpLeft)
+        val bmpH = (bmpBottom - bmpTop + 1).coerceAtMost(bitmapHeight - bmpTop)
+
+        val targetW = logicalFrameWidth.coerceAtLeast(1)
+        val targetH = logicalFrameHeight.coerceAtLeast(1)
+        val roiLeft = min(p1.second.first, p2.second.first)
+        val roiTop = min(p1.second.second, p2.second.second)
+        val roiRight = max(p1.second.first, p2.second.first)
+        val roiBottom = max(p1.second.second, p2.second.second)
+        val roiW = (roiRight - roiLeft + 1).coerceAtMost(targetW - roiLeft)
+        val roiH = (roiBottom - roiTop + 1).coerceAtMost(targetH - roiTop)
+
+        if (roiW < minEdgePx || roiH < minEdgePx || bmpW < 1 || bmpH < 1) {
+            return null
+        }
+
+        val next = FloatingCropSelection(
+            viewLeft = clampedLeft,
+            viewTop = clampedTop,
+            viewRight = clampedRight,
+            viewBottom = clampedBottom,
+            bitmapRect = FloatingCropRect(x = bmpLeft, y = bmpTop, w = bmpW, h = bmpH),
+            roi = TemplateRoi(x = roiLeft, y = roiTop, w = roiW, h = roiH),
+        )
+        selection = next
+        return next
+    }
+
+    fun clear() {
+        selection = null
+        lastSavedTemplateName = null
+    }
+
+    /** 生成标准 Lua ROI 表：`{ x = 120, y = 340, w = 88, h = 44 }`。 */
+    fun formatRoiLuaTable(): String? {
+        val r = selection?.roi ?: return null
+        return "{ x = ${r.x}, y = ${r.y}, w = ${r.w}, h = ${r.h} }"
+    }
+
+    /** 生成与 Native `lua_vision_find` 100% 对齐的 Lua 找图代码片段。 */
+    fun formatFindTemplateLuaSnippet(
+        templateName: String? = lastSavedTemplateName,
+        threshold: Float = 0.85f,
+    ): String? {
+        val roiTable = formatRoiLuaTable() ?: return null
+        val safeName = templateName?.takeIf { it.isNotBlank() } ?: "template.png"
+        val formattedThreshold = String.format(Locale.US, "%.2f", threshold.coerceIn(0.1f, 0.99f))
+        return "vision.find({ image = \"$safeName\", threshold = $formattedThreshold, roi = $roiTable })"
+    }
+
+    /** 通过 [ScriptAssetRepository.writeTemplate] 原子保存裁剪模板 PNG 与 `templates.json` ROI。 */
+    fun saveCroppedTemplate(
+        scriptsRoot: File,
+        scriptId: String,
+        templateName: String,
+        pngBytes: ByteArray,
+        overwrite: Boolean = false,
+    ): Result<ScriptAssetInfo> {
+        val current = selection
+            ?: return Result.failure(IllegalStateException("请先在画面上框选模板区域"))
+        val res = ScriptAssetRepository.writeTemplate(
+            scriptsRoot = scriptsRoot,
+            scriptId = scriptId,
+            name = templateName,
+            roi = current.roi,
+            pngBytes = pngBytes,
+            overwrite = overwrite,
+        )
+        res.onSuccess { info ->
+            lastSavedTemplateName = info.relativePath
+        }
+        return res
+    }
+
+    companion object {
+        /** 生成符合 SafePath 规范的时间戳模板文件名（如 `crop_20261223_223500.png`）。 */
+        fun nextTemplateFileName(nowMs: Long = System.currentTimeMillis()): String {
+            val fmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+            return "crop_${fmt.format(Date(nowMs))}.png"
+        }
+
+        /**
+         * 将逻辑分辨率下的 [TemplateRoi] 精确映射到任意目标位图尺寸（例如高清全尺寸截图或缩放预览帧），
+         * 确保 `Bitmap.createBitmap(src, x, y, w, h)` 绝不越界。
+         */
+        fun computeBitmapCropForLogicalRoi(
+            roi: TemplateRoi,
+            logicalFrameWidth: Int,
+            logicalFrameHeight: Int,
+            sourceBitmapWidth: Int,
+            sourceBitmapHeight: Int,
+        ): FloatingCropRect? {
+            if (logicalFrameWidth <= 0 || logicalFrameHeight <= 0 ||
+                sourceBitmapWidth <= 0 || sourceBitmapHeight <= 0 ||
+                roi.w <= 0 || roi.h <= 0
+            ) {
+                return null
+            }
+            val scaleX = sourceBitmapWidth.toFloat() / logicalFrameWidth.toFloat()
+            val scaleY = sourceBitmapHeight.toFloat() / logicalFrameHeight.toFloat()
+            val x = (roi.x * scaleX).roundToInt().coerceIn(0, sourceBitmapWidth - 1)
+            val y = (roi.y * scaleY).roundToInt().coerceIn(0, sourceBitmapHeight - 1)
+            val w = (roi.w * scaleX).roundToInt().coerceIn(1, sourceBitmapWidth - x)
+            val h = (roi.h * scaleY).roundToInt().coerceIn(1, sourceBitmapHeight - y)
+            return FloatingCropRect(x = x, y = y, w = w, h = h)
         }
     }
 }

@@ -776,3 +776,8 @@
 - **新增 `ResumableMirrorDownloader.kt`（纯 JVM 可测引擎）**：支持多镜像源自动故障转移、`Range` + `If-Range` HTTP 206 断点续传、跨镜像续传、`200 OK` 回退重下、`416` 边界恢复以及流式 SHA-256 完整性校验（不匹配时自动销毁损坏分片并切换下一镜像，绝不覆盖既有有效权重）。
 - **升级 `PikafishNnueManager.kt` & `AppSettings.kt`**：接入 `ResumableMirrorDownloader`，取消/断网保留 `.part` 与 `.part.meta.json` 供一键续传并提供对称 `clearPartialDownload()`；新增已安装元信息 `pikafish.nnue.meta.json`、可选期望 SHA-256 配置与主动 `verifyInstalledIntegrity()` 校验，关键事件落盘至 `PersistentLogStore`。
 - **升级 `PikafishSettingsSection.kt` & 契约单测**：设置页展示当前镜像线路/续传偏移、断点缓存清理、SHA-256 摘要与一键校验入口及弹窗期望 SHA-256 配置；新增 `PikafishResumableDownloadTest` 9 项真实本地 HTTP 服务端契约单测，四道质量门禁全量通过。
+
+## 2026-12-23 · v1.1.60（版本码 62）— M4-6 [P1] 上线：悬浮窗区域框选截图、模板裁剪保存与 ROI 一键复制
+- **扩展 `FloatingDebugToolsController.kt`**：新增 `FloatingPanelMode.REGION_CROP`（「框选」）模式与纯 JVM 可测的 `FloatingRegionCropController`，支持 `FIT_CENTER` 留白黑边钳位与反向拖动框选、逻辑分辨率到高清位图裁剪区换算（`computeBitmapCropForLogicalRoi`）、标准 Lua ROI 表及与 Native `lua_vision_find` 对齐的 `vision.find(...)` 代码片段生成，并统一经 `ScriptAssetRepository.writeTemplate` 落盘 PNG 与 `templates.json`（UI / Lua `script://` / MCP 三端同步）。
+- **升级 `FloatingControlService.kt`**：在预览区叠加 `CropSelectionOverlayView`（选区外暗化遮罩 + 青色边框与四角标线），框选模式下支持直接拖动画面划定选区，优先抓取高清原图裁剪保存模板并记录 `CROP_TEMPLATE` 持久化日志，提供「保存模板 / 复制ROI / 复制Lua / 清空」四键闭环。
+- **契约单测与门禁**：在 `FloatingDebugToolsControllerTest` 补齐反向拖动、黑边钳位、高清缩放映射、三端 `script://` 回读与对称删除校验，四道质量门禁全量通过。

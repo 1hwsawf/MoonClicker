@@ -1,7 +1,11 @@
 package com.xaxaxax.moonclicker.overlay
 
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.script.ScriptAssetRepository
+import com.xaxaxax.moonclicker.script.TemplateRoi
+import com.xaxaxax.moonclicker.script.TemplateStore
 import com.xaxaxax.moonclicker.vision.ColorSyntaxHelper
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -10,6 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class FloatingDebugToolsControllerTest {
 
@@ -132,5 +137,101 @@ class FloatingDebugToolsControllerTest {
         assertTrue(picker.samples.isEmpty())
         assertNull(picker.lastSample)
         assertNull(picker.buildLuaSnippet())
+    }
+
+    @Test
+    fun regionCrop_mapsReversedDragSavesTemplateAndSyncsTriSurface() {
+        val cropper = FloatingRegionCropController(minEdgePx = 4)
+        assertNull(cropper.formatRoiLuaTable())
+        assertNull(cropper.formatFindTemplateLuaSnippet())
+
+        // 未框选前保存应明确失败
+        val scriptsRoot = tempFolder.newFolder("scripts_root")
+        val scriptId = "chess_bot"
+        val scriptDir = File(scriptsRoot, scriptId).apply { mkdirs() }
+        val dummyPng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4)
+        assertTrue(cropper.saveCroppedTemplate(scriptsRoot, scriptId, "bad.png", dummyPng).isFailure)
+
+        // 退化极小拖动应被忽略
+        assertNull(
+            cropper.updateDragSelection(
+                startX = 100f,
+                startY = 150f,
+                endX = 100.1f,
+                endY = 150.1f,
+                viewWidth = 200,
+                viewHeight = 400,
+                bitmapWidth = 100,
+                bitmapHeight = 100,
+                logicalFrameWidth = 1000,
+                logicalFrameHeight = 1000,
+            ),
+        )
+
+        // 视图 200x400，画面 100x100 (FIT_CENTER 居中绘制在 x=[0,200], y=[100,300])
+        // 反向拖动（从右下拖到左上）并带顶部黑边越界：x=[150 -> 50], y=[250 -> 50(钳位至100)]
+        val sel = cropper.updateDragSelection(
+            startX = 150f,
+            startY = 250f,
+            endX = 50f,
+            endY = 50f,
+            viewWidth = 200,
+            viewHeight = 400,
+            bitmapWidth = 100,
+            bitmapHeight = 100,
+            logicalFrameWidth = 1000,
+            logicalFrameHeight = 1000,
+        )
+        assertNotNull(sel)
+        sel!!
+        assertEquals(50f, sel.viewLeft, 0.01f)
+        assertEquals(100f, sel.viewTop, 0.01f)
+        assertEquals(150f, sel.viewRight, 0.01f)
+        assertEquals(250f, sel.viewBottom, 0.01f)
+        assertEquals(250, sel.roi.x)
+        assertEquals(0, sel.roi.y)
+        assertTrue(sel.roi.w in 495..505)
+        assertTrue(sel.roi.h in 745..755)
+
+        // 高清图映射不越界
+        val scaledCrop = FloatingRegionCropController.computeBitmapCropForLogicalRoi(
+            roi = TemplateRoi(x = 250, y = 0, w = 500, h = 750),
+            logicalFrameWidth = 1000,
+            logicalFrameHeight = 1000,
+            sourceBitmapWidth = 2000,
+            sourceBitmapHeight = 2000,
+        )!!
+        assertEquals(FloatingCropRect(500, 0, 1000, 1500), scaledCrop)
+
+        // 保存模板 -> 同步落盘 PNG + templates.json -> 可通过 script:// URI 跨端读取
+        val fileName = FloatingRegionCropController.nextTemplateFileName(1_700_000_000_000L)
+        assertTrue(fileName.startsWith("crop_") && fileName.endsWith(".png"))
+        val saved = cropper.saveCroppedTemplate(scriptsRoot, scriptId, fileName, dummyPng).getOrThrow()
+        assertEquals(fileName, saved.relativePath)
+        assertEquals("script://$scriptId/$fileName", saved.uri)
+        assertEquals(sel.roi, saved.roi)
+        assertEquals(fileName, cropper.lastSavedTemplateName)
+
+        // 生成标准 Lua ROI 表与 vision.find 代码片段
+        val roiLua = cropper.formatRoiLuaTable()!!
+        assertEquals("{ x = ${sel.roi.x}, y = ${sel.roi.y}, w = ${sel.roi.w}, h = ${sel.roi.h} }", roiLua)
+        val findLua = cropper.formatFindTemplateLuaSnippet()!!
+        assertEquals(
+            "vision.find({ image = \"$fileName\", threshold = 0.85, roi = $roiLua })",
+            findLua,
+        )
+
+        // 验证三端一致：TemplateStore 与 ScriptAssetRepository.readAssetByUri 均可立即读回
+        val meta = TemplateStore.list(scriptDir)[fileName]
+        assertNotNull(meta)
+        assertEquals(sel.roi, meta!!.roi)
+        val readBack = ScriptAssetRepository.readAssetByUri(scriptsRoot, saved.uri).getOrThrow()
+        assertArrayEquals(dummyPng, readBack.bytes)
+
+        // 对称清空与删除
+        cropper.clear()
+        assertNull(cropper.selection)
+        assertNull(cropper.lastSavedTemplateName)
+        assertTrue(ScriptAssetRepository.deleteTemplate(scriptsRoot, scriptId, fileName).isSuccess)
     }
 }
