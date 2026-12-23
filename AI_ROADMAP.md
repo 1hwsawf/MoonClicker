@@ -68,7 +68,7 @@
 - [x] **M5-3 [P1] 脚本运行历史与统计看板**：记录每次运行时长、触发方式、退出原因、成功率与历史日志归档。
 - [x] **M5-4 [P1] `ScriptScheduler` 定时任务条件增强**（v1.1.56 已上线：支持 `requireCharging`/`requireWifi` 环境条件约束、`maxRetryCount`/`retryDelaySeconds` 失败自动重试与 AlarmManager 唤醒、以及 `notifyOnResult` 系统结果通知，并在详情页 UI 与 MCP `set_script_schedule`/`get_script_schedule` 三端对齐）：支持充电/Wi-Fi 条件约束、失败自动重试次数与执行结果通知。
 - [x] **M5-5 [P2] 脚本分组标签、置顶收藏与关键词搜索**（v1.1.65 已上线：新增 `ScriptOrganizationStore` 原子持久化 `script_organization.json`，支持置顶收藏对称切换、自定义分组标签增删归一化与按名称/描述/ID/标签关键词实时检索，`ScriptsScreen` 接入搜索筛选栏与标签编辑弹窗）：提升 `ScriptsScreen` 多脚本库检索与管理效率。
-- [ ] **M5-6 [P2] `ScriptSubscriptionManager` 增量更新与回滚**：支持版本差异比对、更新日志预览与一键回滚。
+- [x] **M5-6 [P2] `ScriptSubscriptionManager` 增量更新与回滚**（v1.1.68 已上线：新增 `ScriptVersionSnapshotStore` 实现目录 SHA-256 增量指纹比对与 `main.lua` 行级变更预览，未变更脚本自动跳过覆写，升级前自动归档最多 5 份回滚快照并保留运行期 `.moonclicker_kv.json`，`SubscriptionsDialog` 展示变更日志与一键回滚入口）：支持版本差异比对、更新日志预览与一键回滚。
 - [x] **M5-7 [P2] `.mcbackup` 整机脚本与配置一键迁移**（v1.1.66 已上线：新增 `FullBackupArchive` 打包导出/预览/恢复全部脚本、模板图片、脚本私有与全局 KV、分组标签、订阅源与定时任务，导入前强制执行 `SafePath` 防 ZipSlip 与 Lua 5.4 静态语法预检，支持合并跳过与原子覆盖两种模式并在 `ScriptsScreen` 提供一键备份/迁移入口）：打包导出/导入脚本、持久化变量与模板文件。
 
 ## M6 AI 推理、OCR 与象棋 UCI 能力

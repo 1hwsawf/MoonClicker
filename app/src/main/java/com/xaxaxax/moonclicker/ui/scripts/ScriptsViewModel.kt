@@ -27,6 +27,7 @@ import com.xaxaxax.moonclicker.script.ScriptScheduler
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.script.ScriptSessionState
 import com.xaxaxax.moonclicker.script.ScriptStore
+import com.xaxaxax.moonclicker.script.ScriptRollbackSnapshot
 import com.xaxaxax.moonclicker.script.ScriptSubscription
 import com.xaxaxax.moonclicker.script.ScriptSubscriptionManager
 import com.xaxaxax.moonclicker.script.ScriptTarget
@@ -88,6 +89,7 @@ data class ScriptsUiState(
     val remoteZipPicker: RemoteZipPickerState? = null,
     val isBackupBusy: Boolean = false,
     val pendingBackupRestore: PendingBackupRestore? = null,
+    val rollbackSnapshots: Map<String, List<ScriptRollbackSnapshot>> = emptyMap(),
 )
 
 data class ExampleItem(val example: BundledExamples.Example, val installed: Boolean)
@@ -123,11 +125,21 @@ class ScriptsViewModel @Inject constructor(
     private val _addedScriptId = MutableStateFlow<String?>(null)
     val addedScriptId: StateFlow<String?> = _addedScriptId.asStateFlow()
 
+    private data class SubscriptionBundle(
+        val subscriptions: List<ScriptSubscription>,
+        val isSyncing: Boolean,
+        val zipPicker: RemoteZipPickerState?,
+        val rollbackSnapshots: Map<String, List<ScriptRollbackSnapshot>>,
+    )
+
     private val subscriptionState = combine(
         subscriptionManager.subscriptions,
         _isSyncingSubscriptions,
         _remoteZipPicker,
-    ) { subs, syncing, zipPicker -> Triple(subs, syncing, zipPicker) }
+        subscriptionManager.rollbackSnapshots,
+    ) { subs, syncing, zipPicker, snapshots ->
+        SubscriptionBundle(subs, syncing, zipPicker, snapshots)
+    }
 
     private val _healthRefreshTick = MutableStateFlow(0)
 
@@ -167,7 +179,7 @@ class ScriptsViewModel @Inject constructor(
     private data class DialogBundle(
         val conflict: PendingConflict?,
         val examples: List<BundledExamples.Example>?,
-        val subscriptions: Triple<List<ScriptSubscription>, Boolean, RemoteZipPickerState?>,
+        val subscriptions: SubscriptionBundle,
         val isBackupBusy: Boolean,
         val pendingBackupRestore: PendingBackupRestore?,
     )
@@ -219,11 +231,12 @@ class ScriptsViewModel @Inject constructor(
             importConflict = pending?.conflict,
             importConflictIsExample = pending?.isExample == true,
             examples = examples?.map { ExampleItem(it, it.uniqueId != null && it.uniqueId in installedIds) },
-            subscriptions = subTriple.first,
-            isSyncingSubscriptions = subTriple.second,
-            remoteZipPicker = subTriple.third,
+            subscriptions = subTriple.subscriptions,
+            isSyncingSubscriptions = subTriple.isSyncing,
+            remoteZipPicker = subTriple.zipPicker,
             isBackupBusy = dialogs.isBackupBusy,
             pendingBackupRestore = dialogs.pendingBackupRestore,
+            rollbackSnapshots = subTriple.rollbackSnapshots,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -382,10 +395,11 @@ class ScriptsViewModel @Inject constructor(
                 }
                 val summary = subscriptionManager.syncSubscription(id)
                 val rollbackNote = if (summary.rolledBackIds.isNotEmpty()) "（已回滚 ${summary.rolledBackIds.size} 个失败更新）" else ""
-                _message.value = if (summary.count > 0) {
-                    "订阅更新完成，共 ${summary.count} 个脚本$rollbackNote"
-                } else {
-                    "订阅更新失败: ${summary.errors.firstOrNull() ?: "未知错误"}$rollbackNote"
+                val skipNote = if (summary.skippedCount > 0) "，无变化跳过 ${summary.skippedCount} 个" else ""
+                _message.value = when {
+                    summary.count > 0 -> "订阅增量更新完成：更新 ${summary.count} 个$skipNote$rollbackNote"
+                    summary.skippedCount > 0 && summary.errors.isEmpty() -> "已是最新版本（${summary.skippedCount} 个脚本无变化）"
+                    else -> "订阅更新失败: ${summary.errors.firstOrNull() ?: "未知错误"}$rollbackNote"
                 }
             } finally {
                 _isSyncingSubscriptions.value = false
@@ -404,10 +418,11 @@ class ScriptsViewModel @Inject constructor(
             _isSyncingSubscriptions.value = true
             try {
                 val summary = subscriptionManager.syncAllSubscriptions()
-                _message.value = if (summary.count > 0) {
-                    "已更新全部订阅，共 ${summary.count} 个脚本"
-                } else {
-                    summary.errors.firstOrNull() ?: "暂无可更新的订阅"
+                val skipNote = if (summary.skippedCount > 0) "，无变化跳过 ${summary.skippedCount} 个" else ""
+                _message.value = when {
+                    summary.count > 0 -> "全部订阅增量更新完成：更新 ${summary.count} 个$skipNote"
+                    summary.skippedCount > 0 && summary.errors.isEmpty() -> "全部订阅均为最新版本（${summary.skippedCount} 个无变化）"
+                    else -> summary.errors.firstOrNull() ?: "暂无可更新的订阅"
                 }
             } finally {
                 _isSyncingSubscriptions.value = false
@@ -457,6 +472,23 @@ class ScriptsViewModel @Inject constructor(
 
     fun removeSubscription(id: String) {
         subscriptionManager.removeSubscription(id)
+    }
+
+    fun rollbackScript(scriptId: String, snapshotId: String? = null) {
+        if (_isSyncingSubscriptions.value) return
+        viewModelScope.launch {
+            _isSyncingSubscriptions.value = true
+            try {
+                val res = subscriptionManager.rollbackScript(scriptId, snapshotId)
+                res.onSuccess { rb ->
+                    _message.value = "已回滚「${rb.scriptId}」至历史快照（恢复 ${rb.restoredFileCount} 个文件）"
+                }.onFailure { err ->
+                    _message.value = "回滚失败: ${err.message ?: "未知错误"}"
+                }
+            } finally {
+                _isSyncingSubscriptions.value = false
+            }
+        }
     }
 
     fun consumeAddedScript() {

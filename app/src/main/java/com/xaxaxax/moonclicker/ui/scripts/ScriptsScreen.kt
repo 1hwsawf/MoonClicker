@@ -87,6 +87,7 @@ import com.xaxaxax.moonclicker.script.FullBackupArchive
 import com.xaxaxax.moonclicker.script.ScriptOrganizationEntry
 import com.xaxaxax.moonclicker.script.ScriptSessionState
 import com.xaxaxax.moonclicker.script.RemoteZipItem
+import com.xaxaxax.moonclicker.script.ScriptRollbackSnapshot
 import com.xaxaxax.moonclicker.script.ScriptSubscription
 import com.xaxaxax.moonclicker.ui.component.ShizukuSetupDialog
 import com.xaxaxax.moonclicker.ui.component.ShizukuStatusBar
@@ -154,6 +155,7 @@ fun ScriptsScreen(
         onSyncSubscription = viewModel::syncSubscription,
         onSyncAllSubscriptions = viewModel::syncAllSubscriptions,
         onRemoveSubscription = viewModel::removeSubscription,
+        onRollbackScript = viewModel::rollbackScript,
         onDownloadRemoteZip = viewModel::downloadRemoteZip,
         onDismissRemoteZipPicker = viewModel::dismissRemoteZipPicker,
         onSearchQueryChange = viewModel::setSearchQuery,
@@ -195,6 +197,7 @@ fun ScriptsScreenContent(
     onSyncSubscription: (String) -> Unit = {},
     onSyncAllSubscriptions: () -> Unit = {},
     onRemoveSubscription: (String) -> Unit = {},
+    onRollbackScript: (scriptId: String, snapshotId: String?) -> Unit = { _, _ -> },
     onDownloadRemoteZip: (RemoteZipItem) -> Unit = {},
     onDismissRemoteZipPicker: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit = {},
@@ -276,10 +279,12 @@ fun ScriptsScreenContent(
     if (showSubscriptionsDialog) {
         SubscriptionsDialog(
             subscriptions = uiState.subscriptions,
+            rollbackSnapshots = uiState.rollbackSnapshots,
             isSyncing = uiState.isSyncingSubscriptions,
             onSyncOne = onSyncSubscription,
             onSyncAll = onSyncAllSubscriptions,
             onRemove = onRemoveSubscription,
+            onRollbackScript = onRollbackScript,
             onAddNew = {
                 showSubscriptionsDialog = false
                 showImportUrlDialog = true
@@ -808,10 +813,12 @@ private fun ImportUrlDialog(
 @Composable
 private fun SubscriptionsDialog(
     subscriptions: List<ScriptSubscription>,
+    rollbackSnapshots: Map<String, List<ScriptRollbackSnapshot>>,
     isSyncing: Boolean,
     onSyncOne: (String) -> Unit,
     onSyncAll: () -> Unit,
     onRemove: (String) -> Unit,
+    onRollbackScript: (scriptId: String, snapshotId: String?) -> Unit,
     onAddNew: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -861,8 +868,13 @@ private fun SubscriptionsDialog(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     val statusText = sub.lastError?.let { "错误: $it" }
-                                        ?: if (sub.lastUpdatedMs == 0L) "点击右侧更新按钮查看仓库脚本包"
-                                        else "已同步 ${sub.scriptCount} 个脚本"
+                                        ?: if (sub.lastUpdatedMs == 0L) {
+                                            "点击右侧更新按钮查看仓库脚本包"
+                                        } else if (sub.lastSkippedCount > 0) {
+                                            "已更新 ${sub.scriptCount} 个 · 无变化跳过 ${sub.lastSkippedCount} 个"
+                                        } else {
+                                            "已同步 ${sub.scriptCount} 个脚本"
+                                        }
                                     Text(
                                         text = statusText,
                                         style = MaterialTheme.typography.labelSmall,
@@ -872,12 +884,66 @@ private fun SubscriptionsDialog(
                                             MaterialTheme.colorScheme.primary
                                         },
                                     )
+                                    sub.lastChangelog?.takeIf { it.isNotBlank() }?.let { changelog ->
+                                        Text(
+                                            text = "变更：$changelog",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                                 IconButton(enabled = !isSyncing, onClick = { onSyncOne(sub.id) }) {
                                     Icon(Icons.Default.Refresh, contentDescription = "更新")
                                 }
                                 IconButton(enabled = !isSyncing, onClick = { onRemove(sub.id) }) {
                                     Icon(Icons.Default.Delete, contentDescription = "删除")
+                                }
+                            }
+                        }
+                    }
+                    if (rollbackSnapshots.isNotEmpty()) {
+                        item(key = "rollback_header") {
+                            Text(
+                                text = "历史快照（支持一键回滚）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                        items(rollbackSnapshots.entries.toList(), key = { "rb_${it.key}" }) { (scriptId, snaps) ->
+                            val latest = snaps.firstOrNull() ?: return@items
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "$scriptId（共 ${snaps.size} 份快照）",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        latest.changelog?.takeIf { it.isNotBlank() }?.let { note ->
+                                            Text(
+                                                text = note,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    TextButton(
+                                        enabled = !isSyncing,
+                                        onClick = { onRollbackScript(scriptId, latest.snapshotId) },
+                                    ) {
+                                        Text("一键回滚")
+                                    }
                                 }
                             }
                         }

@@ -38,6 +38,8 @@ data class ScriptSubscription(
     val scriptCount: Int = 0,
     val lastError: String? = null,
     val lastRollbackCount: Int = 0,
+    val lastSkippedCount: Int = 0,
+    val lastChangelog: String? = null,
 )
 
 data class RemoteZipItem(
@@ -51,8 +53,12 @@ data class UrlImportSummary(
     val importedIds: List<String>,
     val errors: List<String>,
     val rolledBackIds: List<String> = emptyList(),
+    val skippedUnchangedIds: List<String> = emptyList(),
+    val diffs: List<ScriptUpdateDiff> = emptyList(),
+    val snapshotIdsByScript: Map<String, String> = emptyMap(),
 ) {
     val count: Int get() = importedIds.size
+    val skippedCount: Int get() = skippedUnchangedIds.size
 }
 
 data class RemoteFetchResponse(
@@ -101,12 +107,48 @@ class ScriptSubscriptionManager internal constructor(
         encodeDefaults = true
     }
 
+    private val snapshotStore = ScriptVersionSnapshotStore(
+        File(storageFile.parentFile ?: scriptsRoot, "script_snapshots"),
+    )
+
     private val _subscriptions = MutableStateFlow<List<ScriptSubscription>>(emptyList())
     val subscriptions: StateFlow<List<ScriptSubscription>> = _subscriptions.asStateFlow()
+
+    private val _rollbackSnapshots = MutableStateFlow<Map<String, List<ScriptRollbackSnapshot>>>(emptyMap())
+    val rollbackSnapshots: StateFlow<Map<String, List<ScriptRollbackSnapshot>>> = _rollbackSnapshots.asStateFlow()
 
     init {
         recoverInterruptedUpdates()
         load()
+        refreshRollbackSnapshots()
+    }
+
+    fun listRollbackSnapshots(scriptId: String): List<ScriptRollbackSnapshot> =
+        snapshotStore.listSnapshots(scriptId)
+
+    fun listAllRollbackSnapshots(): Map<String, List<ScriptRollbackSnapshot>> =
+        snapshotStore.listAllSnapshots()
+
+    private fun refreshRollbackSnapshots() {
+        _rollbackSnapshots.value = snapshotStore.listAllSnapshots()
+    }
+
+    /** 一键原子回滚脚本至指定历史快照（默认最新快照），并保留脚本运行期 KV 数据。 */
+    suspend fun rollbackScript(
+        scriptId: String,
+        snapshotId: String? = null,
+    ): Result<ScriptRollbackResult> = withContext(Dispatchers.IO) {
+        val result = snapshotStore.rollbackToSnapshot(
+            scriptId = scriptId,
+            snapshotId = snapshotId,
+            scriptsRoot = scriptsRoot,
+            logStore = logStore,
+        )
+        if (result.isSuccess) {
+            onScriptsChanged()
+            refreshRollbackSnapshots()
+        }
+        result
     }
 
     /**
@@ -171,6 +213,8 @@ class ScriptSubscriptionManager internal constructor(
         count: Int,
         error: String? = null,
         rollbackCount: Int = 0,
+        skippedCount: Int = 0,
+        changelog: String? = null,
     ) {
         val current = _subscriptions.value
         if (current.none { it.id == id }) return
@@ -182,6 +226,8 @@ class ScriptSubscriptionManager internal constructor(
                         scriptCount = if (count > 0) count else sub.scriptCount,
                         lastError = error,
                         lastRollbackCount = rollbackCount,
+                        lastSkippedCount = skippedCount,
+                        lastChangelog = changelog?.takeIf { it.isNotBlank() } ?: sub.lastChangelog,
                     )
                 } else {
                     sub
@@ -256,30 +302,43 @@ class ScriptSubscriptionManager internal constructor(
             ?: return UrlImportSummary(emptyList(), listOf("订阅不存在"))
         logEvent("SYNC_START", "开始同步订阅 ${sub.name} (${sub.url})")
         val summary = importFromUrl(sub.url, overwrite = true)
+        val changelogPreview = summary.diffs
+            .filterNot { it.isUnchanged }
+            .take(3)
+            .joinToString("；") { "${it.scriptId}: ${it.formatSummary()}" }
+            .takeIf { it.isNotBlank() }
         markSubscriptionUpdated(
             id = id,
             count = summary.count,
             error = summary.errors.firstOrNull(),
             rollbackCount = summary.rolledBackIds.size,
+            skippedCount = summary.skippedCount,
+            changelog = changelogPreview,
         )
         logEvent(
             "SYNC_DONE",
-            "订阅 ${sub.name} 同步完成: imported=${summary.count} rolledBack=${summary.rolledBackIds.size} errors=${summary.errors.size}",
+            "订阅 ${sub.name} 同步完成: imported=${summary.count} skipped=${summary.skippedCount} rolledBack=${summary.rolledBackIds.size} errors=${summary.errors.size}",
         )
         return summary
     }
 
     suspend fun syncAllSubscriptions(): UrlImportSummary {
         val imported = mutableListOf<String>()
+        val skipped = mutableListOf<String>()
+        val diffs = mutableListOf<ScriptUpdateDiff>()
+        val snapshots = LinkedHashMap<String, String>()
         val errors = mutableListOf<String>()
         val rolledBack = mutableListOf<String>()
         for (sub in _subscriptions.value) {
             val res = syncSubscription(sub.id)
             imported += res.importedIds
+            skipped += res.skippedUnchangedIds
+            diffs += res.diffs
+            snapshots.putAll(res.snapshotIdsByScript)
             rolledBack += res.rolledBackIds
             errors += res.errors.map { "[${sub.name}] $it" }
         }
-        return UrlImportSummary(imported, errors, rolledBack.distinct())
+        return UrlImportSummary(imported, errors, rolledBack.distinct(), skipped, diffs, snapshots)
     }
 
     suspend fun importFromUrl(rawUrl: String, overwrite: Boolean = true): UrlImportSummary =
@@ -365,6 +424,9 @@ class ScriptSubscriptionManager internal constructor(
             .distinct()
 
         val importedIds = mutableListOf<String>()
+        val skippedIds = mutableListOf<String>()
+        val diffs = mutableListOf<ScriptUpdateDiff>()
+        val snapshots = LinkedHashMap<String, String>()
         val errors = mutableListOf<String>()
         val rolledBackIds = mutableListOf<String>()
 
@@ -383,7 +445,7 @@ class ScriptSubscriptionManager internal constructor(
             val dirName = ScriptArchive.sanitizeId(folderName)
             val existedBefore = File(scriptsRoot, dirName).isDirectory
             runCatching {
-                val id = installFolderFromGitHub(
+                val outcome = installFolderFromGitHub(
                     owner = owner,
                     repo = repo,
                     branch = branch,
@@ -393,7 +455,13 @@ class ScriptSubscriptionManager internal constructor(
                     sizeByPath = sizeByPath,
                     overwrite = overwrite,
                 )
-                importedIds += id
+                diffs += outcome.diff
+                if (outcome.diff.isUnchanged) {
+                    skippedIds += outcome.scriptId
+                } else {
+                    importedIds += outcome.scriptId
+                    outcome.snapshotId?.let { snapshots[outcome.scriptId] = it }
+                }
             }.onFailure { err ->
                 recordInstallFailure(
                     label = folderName,
@@ -422,14 +490,20 @@ class ScriptSubscriptionManager internal constructor(
             val existedBefore = File(scriptsRoot, dirName).isDirectory
             runCatching {
                 val bytes = httpGetBytes(rawUrl)
-                val id = installSingleLua(
+                val outcome = installSingleLua(
                     name = name,
                     sourceUrl = rawUrl,
                     luaBytes = bytes,
                     overwrite = overwrite,
                     expectedSizeBytes = sizeByPath[luaPath],
                 )
-                importedIds += id
+                diffs += outcome.diff
+                if (outcome.diff.isUnchanged) {
+                    skippedIds += outcome.scriptId
+                } else {
+                    importedIds += outcome.scriptId
+                    outcome.snapshotId?.let { snapshots[outcome.scriptId] = it }
+                }
             }.onFailure { err ->
                 recordInstallFailure(
                     label = name,
@@ -456,15 +530,24 @@ class ScriptSubscriptionManager internal constructor(
                 UrlImportSummary(emptyList(), listOf(msg))
             }
             importedIds += zipRes.importedIds
+            skippedIds += zipRes.skippedUnchangedIds
+            diffs += zipRes.diffs
+            snapshots.putAll(zipRes.snapshotIdsByScript)
             errors += zipRes.errors
             rolledBackIds += zipRes.rolledBackIds
         }
 
-        if (importedIds.isEmpty() && errors.isEmpty()) {
+        if (importedIds.isEmpty() && skippedIds.isEmpty() && errors.isEmpty()) {
             errors += "该 GitHub 路径下未找到任何 .lua 脚本或 .zip 压缩包"
         }
-        return UrlImportSummary(importedIds, errors, rolledBackIds.distinct())
+        return UrlImportSummary(importedIds, errors, rolledBackIds.distinct(), skippedIds, diffs, snapshots)
     }
+
+    private data class SingleInstallOutcome(
+        val scriptId: String,
+        val diff: ScriptUpdateDiff,
+        val snapshotId: String? = null,
+    )
 
     private fun installFolderFromGitHub(
         owner: String,
@@ -475,7 +558,7 @@ class ScriptSubscriptionManager internal constructor(
         files: List<String>,
         sizeByPath: Map<String, Long?>,
         overwrite: Boolean,
-    ): String {
+    ): SingleInstallOutcome {
         val dirName = ScriptArchive.sanitizeId(folderName)
         val stagingDir = File(scriptsRoot, "${AtomicScriptTransaction.STAGING_PREFIX}${UUID.randomUUID()}")
         stagingDir.mkdirs()
@@ -499,15 +582,12 @@ class ScriptSubscriptionManager internal constructor(
                 logEvent("SYNTAX_FAILED", "$dirName -> ${syntaxResult.formatSummary()}")
                 throw IllegalArgumentException("Lua 语法预检失败: ${syntaxResult.formatSummary()}")
             }
-            val committed = AtomicScriptTransaction.commitStagingDir(
-                root = scriptsRoot,
-                targetDirName = dirName,
+            return commitWithIncrementalDiff(
+                dirName = dirName,
                 stagingDir = stagingDir,
                 overwrite = overwrite,
-                beforeCommitHook = beforeCommitHook,
+                label = "文件夹脚本",
             )
-            logEvent("INSTALL_OK", "原子更新文件夹脚本 ${committed.dir.name} (overwrite=${committed.hadPreviousVersion})")
-            return committed.dir.name
         } catch (t: Throwable) {
             stagingDir.deleteRecursively()
             throw t
@@ -519,6 +599,8 @@ class ScriptSubscriptionManager internal constructor(
         overwrite: Boolean,
         expectedSizeBytes: Long? = null,
         expectedSha256: String? = null,
+        versionLabel: String? = null,
+        changelog: String? = null,
     ): UrlImportSummary {
         val bytes = httpGetBytes(url)
         val pathPart = url.substringBefore('?').substringBefore('#')
@@ -568,15 +650,31 @@ class ScriptSubscriptionManager internal constructor(
         val errors = mutableListOf<String>()
         val rolledBack = mutableListOf<String>()
         return runCatching {
-            val id = installSingleLua(
+            val outcome = installSingleLua(
                 name = scriptName,
                 sourceUrl = url,
                 luaBytes = bytes,
                 overwrite = overwrite,
                 expectedSizeBytes = expectedSizeBytes,
                 expectedSha256 = expectedSha256,
+                versionLabel = versionLabel,
+                changelog = changelog,
             )
-            UrlImportSummary(listOf(id), emptyList())
+            if (outcome.diff.isUnchanged) {
+                UrlImportSummary(
+                    importedIds = emptyList(),
+                    errors = emptyList(),
+                    skippedUnchangedIds = listOf(outcome.scriptId),
+                    diffs = listOf(outcome.diff),
+                )
+            } else {
+                UrlImportSummary(
+                    importedIds = listOf(outcome.scriptId),
+                    errors = emptyList(),
+                    diffs = listOf(outcome.diff),
+                    snapshotIdsByScript = outcome.snapshotId?.let { mapOf(outcome.scriptId to it) } ?: emptyMap(),
+                )
+            }
         }.getOrElse { err ->
             recordInstallFailure(
                 label = scriptName,
@@ -599,20 +697,28 @@ class ScriptSubscriptionManager internal constructor(
             else -> return UrlImportSummary(emptyList(), listOf("无效的订阅清单格式"))
         }
         val imported = mutableListOf<String>()
+        val skipped = mutableListOf<String>()
+        val diffs = mutableListOf<ScriptUpdateDiff>()
+        val snapshots = LinkedHashMap<String, String>()
         val errors = mutableListOf<String>()
         val rolledBack = mutableListOf<String>()
+        val topChangelog = (el as? JsonObject)?.get("changelog")?.jsonPrimitive?.contentOrNull
         for (item in arr) {
             val obj = item as? JsonObject ?: continue
             val itemUrl = obj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
             val itemSha256 = obj["sha256"]?.jsonPrimitive?.contentOrNull
             val itemSize = obj["size"]?.jsonPrimitive?.longOrNull
                 ?: obj["sizeBytes"]?.jsonPrimitive?.longOrNull
+            val itemVersion = obj["version"]?.jsonPrimitive?.contentOrNull
+            val itemChangelog = obj["changelog"]?.jsonPrimitive?.contentOrNull ?: topChangelog
             val sub = runCatching {
                 importSingleFileUrl(
                     url = itemUrl,
                     overwrite = overwrite,
                     expectedSizeBytes = itemSize,
                     expectedSha256 = itemSha256,
+                    versionLabel = itemVersion,
+                    changelog = itemChangelog,
                 )
             }.getOrElse { err ->
                 val msg = "$itemUrl: ${err.message ?: "下载失败"}"
@@ -625,10 +731,13 @@ class ScriptSubscriptionManager internal constructor(
                 UrlImportSummary(emptyList(), listOf(msg), rb)
             }
             imported += sub.importedIds
+            skipped += sub.skippedUnchangedIds
+            diffs += sub.diffs
+            snapshots.putAll(sub.snapshotIdsByScript)
             errors += sub.errors
             rolledBack += sub.rolledBackIds
         }
-        return UrlImportSummary(imported, errors, rolledBack.distinct())
+        return UrlImportSummary(imported, errors, rolledBack.distinct(), skipped, diffs, snapshots)
     }
 
     private fun installSingleLua(
@@ -638,7 +747,9 @@ class ScriptSubscriptionManager internal constructor(
         overwrite: Boolean,
         expectedSizeBytes: Long? = null,
         expectedSha256: String? = null,
-    ): String {
+        versionLabel: String? = null,
+        changelog: String? = null,
+    ): SingleInstallOutcome {
         DownloadPayloadVerifier.verifyPayload(
             bytes = luaBytes,
             expectedSizeBytes = expectedSizeBytes,
@@ -658,19 +769,79 @@ class ScriptSubscriptionManager internal constructor(
         try {
             File(stagingDir, Script.MAIN_FILE).writeBytes(luaBytes)
             ensureScriptMeta(stagingDir, name, sourceUrl)
-            val committed = AtomicScriptTransaction.commitStagingDir(
-                root = scriptsRoot,
-                targetDirName = dirName,
+            return commitWithIncrementalDiff(
+                dirName = dirName,
                 stagingDir = stagingDir,
                 overwrite = overwrite,
-                beforeCommitHook = beforeCommitHook,
+                label = "单文件脚本",
+                versionLabel = versionLabel,
+                changelog = changelog,
             )
-            logEvent("INSTALL_OK", "原子更新单文件脚本 ${committed.dir.name} (overwrite=${committed.hadPreviousVersion})")
-            return committed.dir.name
         } catch (t: Throwable) {
             stagingDir.deleteRecursively()
             throw t
         }
+    }
+
+    private fun commitWithIncrementalDiff(
+        dirName: String,
+        stagingDir: File,
+        overwrite: Boolean,
+        label: String,
+        versionLabel: String? = null,
+        changelog: String? = null,
+    ): SingleInstallOutcome {
+        val existingDir = File(scriptsRoot, dirName).takeIf { it.isDirectory }
+        val diff = ScriptVersionSnapshotStore.diffDirectories(
+            scriptId = dirName,
+            localDir = existingDir,
+            incomingDir = stagingDir,
+            versionLabel = versionLabel,
+            changelog = changelog,
+        )
+        if (diff.isUnchanged) {
+            stagingDir.deleteRecursively()
+            logEvent("SYNC_SKIP_UNCHANGED", "$label $dirName 内容无变化，已跳过增量覆盖")
+            return SingleInstallOutcome(scriptId = dirName, diff = diff)
+        }
+
+        // 保留既有脚本运行期持久化 KV，避免订阅更新覆盖用户数据
+        val existingKv = existingDir?.let { File(it, FullBackupArchive.SCRIPT_KV_FILE_NAME) }
+        if (existingKv != null && existingKv.isFile) {
+            existingKv.copyTo(File(stagingDir, FullBackupArchive.SCRIPT_KV_FILE_NAME), overwrite = true)
+        }
+
+        val snapshot = if (existingDir != null && overwrite) {
+            snapshotStore.captureSnapshot(
+                scriptId = dirName,
+                sourceDir = existingDir,
+                reason = "subscription_update",
+                versionLabel = versionLabel,
+                changelog = diff.formatSummary(),
+            )
+        } else {
+            null
+        }
+
+        val committed = AtomicScriptTransaction.commitStagingDir(
+            root = scriptsRoot,
+            targetDirName = dirName,
+            stagingDir = stagingDir,
+            overwrite = overwrite,
+            beforeCommitHook = beforeCommitHook,
+        )
+        if (snapshot != null) {
+            refreshRollbackSnapshots()
+        }
+        logEvent(
+            "INSTALL_OK",
+            "原子更新$label ${committed.dir.name} (overwrite=${committed.hadPreviousVersion}, diff=${diff.formatSummary()})",
+        )
+        return SingleInstallOutcome(
+            scriptId = committed.dir.name,
+            diff = diff,
+            snapshotId = snapshot?.snapshotId,
+        )
     }
 
     private fun recordInstallFailure(

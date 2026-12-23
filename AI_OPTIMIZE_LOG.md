@@ -848,3 +848,14 @@
 - **修改文件清单**：`FloatingPositionStore.kt`, `FloatingControlService.kt`, `SettingsViewModel.kt`, `SettingsScreen.kt`, `FloatingPositionStoreTest.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
 - **验证结果**：`scripts/verify_gates.sh` 四道门禁（390/390 单测与契约测试 + 静态卫生检查 + Debug APK 全量编译）全部通过。
 - **下一轮接力计划**：推进 **M5-6 [P2] `ScriptSubscriptionManager` 增量更新与回滚**（或 **M4-8 [P2] 悬浮控制样式皮肤系统**）。
+
+## 2026-12-24 07:30 (+09:00) — v1.1.68 (VERSION_CODE=70)
+- **本轮目标**：推进 `AI_ROADMAP.md` **M5-6 [P2] `ScriptSubscriptionManager` 增量更新与回滚**（`AUDIT_BACKLOG.md` 已 100% 清零，全部 Kotlin 层 P1 项已完成）。
+- **核心改动**：
+  1. 新增 `ScriptVersionSnapshotStore`：基于确定性 SHA-256 目录指纹（忽略 `.moonclicker_kv.json` 与 `.tmp`）实现增量差异检测（`diffDirectories`）与 `main.lua` 行级增删统计；覆盖升级前自动归档上一可用版本 ZIP 快照（每脚本保留最近 5 份并自动清理过期包），支持原子一键回滚（`rollbackToSnapshot`）且完整保留运行期 `.moonclicker_kv.json`。
+  2. 升级 `ScriptSubscriptionManager`：单文件、文件夹与清单订阅同步统一接入增量比对（无变化跳过覆写并落盘 `SYNC_SKIP_UNCHANGED`）、可选 `version`/`changelog` 解析、升级前自动打快照及 `rollbackScript()`/`rollbackSnapshots` 响应式流，所有操作与回滚事件均落盘 `PersistentLogStore`。
+  3. 升级 `ScriptsViewModel` 与 `ScriptsScreen` 的 `SubscriptionsDialog`：展示增量同步统计（更新数与跳过未变更数）、更新日志预览与历史快照一键回滚入口。
+  4. 新增 `ScriptSubscriptionIncrementalTest` 端到端契约测试，覆盖无变化跳过、升级差异与变更日志、快照留存上限、一键回滚保留 KV 与损坏快照防御。
+- **修改文件清单**：`ScriptVersionSnapshotStore.kt`, `ScriptSubscriptionManager.kt`, `ScriptsViewModel.kt`, `ScriptsScreen.kt`, `ScriptSubscriptionIncrementalTest.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
+- **验证结果**：`scripts/verify_gates.sh` 四道门禁（392/392 单测与契约测试 + 静态卫生检查 + Debug APK 全量编译）全部通过。
+- **下一轮接力计划**：推进 **M4-8 [P2] 悬浮控制样式皮肤系统**（或 **M4-9 [P2] 悬浮窗 FPS 与脚本耗时 HUD 浮标**）。
