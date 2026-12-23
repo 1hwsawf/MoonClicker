@@ -1,19 +1,20 @@
 package com.xaxaxax.moonclicker.core
 
 import android.content.Context
+import com.xaxaxax.moonclicker.script.PersistentLogStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -29,30 +30,79 @@ import java.util.zip.ZipInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** 已安装皮卡鱼 NNUE 权重的持久化元信息（与 `pikafish.nnue` 同目录）。 */
+@Serializable
+data class InstalledNnueMeta(
+    val sha256: String = "",
+    val sizeBytes: Long = 0L,
+    val sourceUrl: String = "",
+    val verifiedAtMs: Long = 0L,
+    val expectedMatched: Boolean = false,
+)
+
+/** 完整性校验结果报告。 */
+data class PikafishIntegrityReport(
+    val valid: Boolean,
+    val actualSha256: String,
+    val expectedSha256: String?,
+    val sizeBytes: Long,
+    val message: String,
+)
+
 /** 皮卡鱼 NNUE 权重文件的安装状态。 */
 sealed interface PikafishNnueState {
     data object NotInstalled : PikafishNnueState
-    data class Downloading(val bytes: Long, val total: Long) : PikafishNnueState
-    data class Installed(val filePath: String, val sizeBytes: Long) : PikafishNnueState
-    data class Failed(val reason: String) : PikafishNnueState
+    data class Downloading(
+        val bytes: Long,
+        val total: Long,
+        val mirrorIndex: Int = 1,
+        val mirrorCount: Int = 1,
+        val mirrorHost: String = "",
+        val resumedFromBytes: Long = 0L,
+    ) : PikafishNnueState
+
+    data class Installed(
+        val filePath: String,
+        val sizeBytes: Long,
+        val sha256: String = "",
+        val verified: Boolean = false,
+    ) : PikafishNnueState
+
+    data class Failed(
+        val reason: String,
+        val partialBytes: Long = 0L,
+    ) : PikafishNnueState
 }
 
 /**
  * 皮卡鱼（Pikafish）NNUE 权重文件下载与管理器：
- * - 支持国内 GitHub 加速镜像自动回退、第三方自定义直链（.nnue 或 .zip）、本地导入与导出备份。
+ * - 支持多镜像源自动故障转移（自定义源 -> 国内加速镜像 -> GitHub 官方直链 -> Releases API 回退）。
+ * - 支持 HTTP Range 断点续传（取消或断网保留 `.part` 与 `.meta.json`，下次自动续传，并提供对称清理）。
+ * - 支持 SHA-256 完整性校验与持久化摘要记录，校验不通过绝不覆盖既有有效权重。
  * - 保存至 `getExternalFilesDir(null)/pikafish/pikafish.nnue`（UciEngineManager 最高优先级自动查找路径）。
  */
 @Singleton
 class PikafishNnueManager @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val appSettings: AppSettings,
+    private val persistentLogStore: PersistentLogStore,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+    private val downloader = ResumableMirrorDownloader()
     private var downloadJob: Job? = null
 
     val targetFile: File
         get() = File(context.getExternalFilesDir(null) ?: context.filesDir, "pikafish/pikafish.nnue")
+
+    private val partFile: File
+        get() = File(targetFile.parentFile ?: context.filesDir, "pikafish.nnue.part")
+
+    private val installedMetaFile: File
+        get() = File(targetFile.parentFile ?: context.filesDir, "pikafish.nnue.meta.json")
 
     val hasNativeEngine: Boolean
         get() {
@@ -63,49 +113,96 @@ class PikafishNnueManager @Inject constructor(
     private val _state = MutableStateFlow<PikafishNnueState>(detectInstalledState())
     val state: StateFlow<PikafishNnueState> = _state.asStateFlow()
 
+    /** 返回当前可续传的 `.part` 缓存字节数（0 表示无断点缓存）。 */
+    fun partialDownloadBytes(): Long = ResumableMirrorDownloader.existingPartialBytes(partFile)
+
     fun refresh() {
         if (downloadJob?.isActive == true) return
         _state.value = detectInstalledState()
     }
 
-    fun download(overrideUrl: String? = null) {
+    fun download(overrideUrl: String? = null, expectedSha256Override: String? = null) {
         if (downloadJob?.isActive == true) return
         downloadJob = scope.launch {
-            _state.value = PikafishNnueState.Downloading(0L, 0L)
             val target = targetFile
-            val partFile = File(target.parentFile ?: context.filesDir, "pikafish.nnue.part")
+            val part = partFile
+            val existingPartial = ResumableMirrorDownloader.existingPartialBytes(part)
+            _state.value = PikafishNnueState.Downloading(
+                bytes = existingPartial,
+                total = 0L,
+                resumedFromBytes = existingPartial,
+            )
             try {
                 target.parentFile?.mkdirs()
                 val candidates = buildCandidateUrls(overrideUrl)
-                var lastErr: Throwable? = null
-                var downloaded = false
-                for (url in candidates) {
-                    currentCoroutineContext().ensureActive()
-                    partFile.delete()
-                    try {
-                        streamDownload(url, partFile)
-                        downloaded = true
-                        break
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t: Throwable) {
-                        lastErr = t
-                        Timber.w(t, "Pikafish NNUE mirror failed: %s", url)
-                    }
-                }
-                if (!downloaded) {
-                    throw (lastErr ?: IllegalStateException("所有下载地址均不可达"))
-                }
-                val installed = finalizeWeightFile(partFile, target)
+                val configuredSha = (expectedSha256Override ?: appSettings.pikafishExpectedSha256.value)
+                    .trim()
+                    .takeIf { it.isNotEmpty() }
+                // 若下载物可能是 .zip，则先不在 downloader 阶段用 .nnue 的 SHA 拒绝，待解压后对 .nnue 严格校验；
+                // 对直链 .nnue 则直接在 downloader 阶段完成多镜像 SHA256 故障转移校验。
+                val zipCandidateLikely = candidates.any { it.substringBefore('?').endsWith(".zip", ignoreCase = true) }
+                val downloaderSha = if (zipCandidateLikely) null else configuredSha
+
+                persistentLogStore.appendSystem(
+                    LOG_CHANNEL_ID,
+                    "NNUE_DOWNLOAD",
+                    "开始下载皮卡鱼权重（候选线路 ${candidates.size} 条，已有断点 ${existingPartial}B）",
+                )
+
+                val dlResult = downloader.download(
+                    candidateUrls = candidates,
+                    partFile = part,
+                    expectedSha256 = downloaderSha,
+                    onProgress = { p ->
+                        _state.value = PikafishNnueState.Downloading(
+                            bytes = p.bytes,
+                            total = p.total,
+                            mirrorIndex = p.mirrorIndex,
+                            mirrorCount = p.mirrorCount,
+                            mirrorHost = p.mirrorHost,
+                            resumedFromBytes = p.resumedFromBytes,
+                        )
+                    },
+                )
+
+                val installed = finalizeWeightFile(
+                    partFile = dlResult.partFile,
+                    target = target,
+                    sourceUrl = dlResult.sourceUrl,
+                    expectedSha256 = configuredSha,
+                    precomputedRawSha256 = dlResult.sha256,
+                )
                 _state.value = installed
+                persistentLogStore.appendSystem(
+                    LOG_CHANNEL_ID,
+                    "NNUE_DOWNLOAD",
+                    "下载并安装完成（${installed.sizeBytes}B，SHA256=${installed.sha256.take(12)}…，来源=${ResumableMirrorDownloader.extractHost(dlResult.sourceUrl)}，续传=${dlResult.resumedFromBytes}B）",
+                )
             } catch (e: CancellationException) {
-                partFile.delete()
+                // 保留 .part 与 .meta.json 以支持下次继续断点续传
+                val savedBytes = ResumableMirrorDownloader.existingPartialBytes(part)
+                persistentLogStore.appendSystem(
+                    LOG_CHANNEL_ID,
+                    "NNUE_DOWNLOAD",
+                    "下载已取消，保留断点缓存 ${savedBytes}B",
+                )
                 _state.value = detectInstalledState()
                 throw e
             } catch (t: Throwable) {
-                partFile.delete()
+                if (t is Sha256MismatchException) {
+                    ResumableMirrorDownloader.clearPartial(part)
+                }
+                val savedBytes = ResumableMirrorDownloader.existingPartialBytes(part)
                 Timber.e(t, "Pikafish NNUE download failed")
-                _state.value = PikafishNnueState.Failed(t.message ?: t.javaClass.simpleName)
+                persistentLogStore.appendSystem(
+                    LOG_CHANNEL_ID,
+                    "NNUE_FAIL",
+                    "下载失败：${t.message ?: t.javaClass.simpleName}（保留断点 ${savedBytes}B）",
+                )
+                _state.value = PikafishNnueState.Failed(
+                    reason = t.message ?: t.javaClass.simpleName,
+                    partialBytes = savedBytes,
+                )
             }
         }
     }
@@ -114,15 +211,27 @@ class PikafishNnueManager @Inject constructor(
     suspend fun importFromStream(input: InputStream): Result<PikafishNnueState.Installed> =
         withContext(Dispatchers.IO) {
             val target = targetFile
-            val partFile = File(target.parentFile ?: context.filesDir, "pikafish_import.part")
+            val importPart = File(target.parentFile ?: context.filesDir, "pikafish_import.part")
             try {
                 target.parentFile?.mkdirs()
-                FileOutputStream(partFile).use { out -> input.copyTo(out) }
-                val installed = finalizeWeightFile(partFile, target)
+                FileOutputStream(importPart).use { out -> input.copyTo(out) }
+                val configuredSha = appSettings.pikafishExpectedSha256.value.trim().takeIf { it.isNotEmpty() }
+                val installed = finalizeWeightFile(
+                    partFile = importPart,
+                    target = target,
+                    sourceUrl = "local://import",
+                    expectedSha256 = configuredSha,
+                    precomputedRawSha256 = null,
+                )
                 _state.value = installed
+                persistentLogStore.appendSystem(
+                    LOG_CHANNEL_ID,
+                    "NNUE_VERIFY",
+                    "本地导入成功（${installed.sizeBytes}B，SHA256=${installed.sha256.take(12)}…）",
+                )
                 Result.success(installed)
             } catch (t: Throwable) {
-                partFile.delete()
+                importPart.delete()
                 Timber.e(t, "Pikafish NNUE import failed")
                 Result.failure(t)
             }
@@ -139,16 +248,76 @@ class PikafishNnueManager @Inject constructor(
         }
     }
 
+    /** 主动校验已安装权重的 SHA-256 完整性，并回写持久化元数据。 */
+    suspend fun verifyInstalledIntegrity(expectedSha256: String? = null): Result<PikafishIntegrityReport> =
+        withContext(Dispatchers.IO) {
+            val file = targetFile
+            if (!file.isFile || file.length() < MIN_VALID_NNUE_BYTES) {
+                return@withContext Result.failure(IllegalStateException("尚未安装有效的 pikafish.nnue 权重"))
+            }
+            runCatching {
+                val actual = ResumableMirrorDownloader.computeSha256(file)
+                val meta = readInstalledMeta()
+                val rawExpected = expectedSha256?.takeIf { it.isNotBlank() }
+                    ?: appSettings.pikafishExpectedSha256.value.takeIf { it.isNotBlank() }
+                    ?: meta?.sha256?.takeIf { it.isNotBlank() }
+                val normalizedExpected = if (rawExpected != null) {
+                    ResumableMirrorDownloader.normalizeSha256(rawExpected)
+                        ?: throw IllegalArgumentException("期望 SHA-256 格式无效（需 64 位十六进制）")
+                } else {
+                    null
+                }
+                val valid = normalizedExpected == null || actual.equals(normalizedExpected, ignoreCase = true)
+                val updatedMeta = InstalledNnueMeta(
+                    sha256 = actual,
+                    sizeBytes = file.length(),
+                    sourceUrl = meta?.sourceUrl.orEmpty(),
+                    verifiedAtMs = System.currentTimeMillis(),
+                    expectedMatched = valid && normalizedExpected != null,
+                )
+                if (valid) {
+                    writeInstalledMeta(updatedMeta)
+                    _state.value = PikafishNnueState.Installed(
+                        filePath = file.absolutePath,
+                        sizeBytes = file.length(),
+                        sha256 = actual,
+                        verified = true,
+                    )
+                }
+                val msg = when {
+                    !valid -> "SHA-256 不匹配：实际 ${actual.take(12)}… ≠ 期望 ${normalizedExpected?.take(12)}…"
+                    normalizedExpected != null -> "SHA-256 校验通过（${actual.take(12)}…）"
+                    else -> "已计算并记录 SHA-256（${actual.take(12)}…）"
+                }
+                persistentLogStore.appendSystem(LOG_CHANNEL_ID, "NNUE_VERIFY", msg)
+                PikafishIntegrityReport(
+                    valid = valid,
+                    actualSha256 = actual,
+                    expectedSha256 = normalizedExpected,
+                    sizeBytes = file.length(),
+                    message = msg,
+                )
+            }
+        }
+
     fun cancelDownload() {
         downloadJob?.cancel()
         downloadJob = null
+    }
+
+    /** 对称清理未完成的断点续传缓存（`.part` 与 `.part.meta.json`）。 */
+    fun clearPartialDownload() {
+        if (downloadJob?.isActive == true) return
+        ResumableMirrorDownloader.clearPartial(partFile)
+        _state.value = detectInstalledState()
     }
 
     fun uninstall() {
         cancelDownload()
         scope.launch {
             runCatching { targetFile.delete() }
-            runCatching { File(targetFile.parentFile, "pikafish.nnue.part").delete() }
+            runCatching { installedMetaFile.delete() }
+            ResumableMirrorDownloader.clearPartial(partFile)
             _state.value = detectInstalledState()
         }
     }
@@ -156,9 +325,30 @@ class PikafishNnueManager @Inject constructor(
     private fun detectInstalledState(): PikafishNnueState {
         val file = targetFile
         return if (file.isFile && file.length() >= MIN_VALID_NNUE_BYTES) {
-            PikafishNnueState.Installed(file.absolutePath, file.length())
+            val meta = readInstalledMeta()?.takeIf { it.sizeBytes == file.length() }
+            PikafishNnueState.Installed(
+                filePath = file.absolutePath,
+                sizeBytes = file.length(),
+                sha256 = meta?.sha256.orEmpty(),
+                verified = meta?.sha256?.isNotBlank() == true,
+            )
         } else {
             PikafishNnueState.NotInstalled
+        }
+    }
+
+    private fun readInstalledMeta(): InstalledNnueMeta? {
+        val f = installedMetaFile
+        if (!f.isFile) return null
+        return runCatching {
+            json.decodeFromString<InstalledNnueMeta>(f.readText(Charsets.UTF_8))
+        }.getOrNull()
+    }
+
+    private fun writeInstalledMeta(meta: InstalledNnueMeta) {
+        runCatching {
+            installedMetaFile.parentFile?.mkdirs()
+            installedMetaFile.writeText(json.encodeToString(meta), Charsets.UTF_8)
         }
     }
 
@@ -190,26 +380,64 @@ class PikafishNnueManager @Inject constructor(
         return baseList.distinct()
     }
 
-    private fun finalizeWeightFile(partFile: File, target: File): PikafishNnueState.Installed {
-        val workingFile = if (hasZipMagic(partFile)) {
+    private fun finalizeWeightFile(
+        partFile: File,
+        target: File,
+        sourceUrl: String,
+        expectedSha256: String?,
+        precomputedRawSha256: String?,
+    ): PikafishNnueState.Installed {
+        val isZip = hasZipMagic(partFile)
+        val workingFile = if (isZip) {
             val extracted = File(target.parentFile ?: context.filesDir, "pikafish_extracted.part")
             extractNnueFromZip(partFile, extracted)
-            partFile.delete()
+            ResumableMirrorDownloader.clearPartial(partFile)
             extracted
         } else {
             partFile
         }
         val size = workingFile.length()
         if (size < MIN_VALID_NNUE_BYTES) {
-            workingFile.delete()
+            ResumableMirrorDownloader.clearPartial(workingFile)
             throw IllegalStateException("文件过小（$size 字节），不是有效的 pikafish.nnue 权重")
         }
+        val finalSha256 = if (!isZip && !precomputedRawSha256.isNullOrBlank()) {
+            precomputedRawSha256
+        } else {
+            ResumableMirrorDownloader.computeSha256(workingFile)
+        }
+        val normalizedExpected = if (expectedSha256.isNullOrBlank()) {
+            null
+        } else {
+            ResumableMirrorDownloader.normalizeSha256(expectedSha256)
+                ?: throw IllegalArgumentException("期望 SHA-256 格式无效（需 64 位十六进制）")
+        }
+        if (normalizedExpected != null && !finalSha256.equals(normalizedExpected, ignoreCase = true)) {
+            ResumableMirrorDownloader.clearPartial(workingFile)
+            throw Sha256MismatchException(normalizedExpected, finalSha256)
+        }
+
         if (target.exists()) target.delete()
         if (!workingFile.renameTo(target)) {
             workingFile.copyTo(target, overwrite = true)
             workingFile.delete()
         }
-        return PikafishNnueState.Installed(target.absolutePath, target.length())
+        ResumableMirrorDownloader.metaFileFor(partFile).delete()
+        writeInstalledMeta(
+            InstalledNnueMeta(
+                sha256 = finalSha256,
+                sizeBytes = target.length(),
+                sourceUrl = sourceUrl,
+                verifiedAtMs = System.currentTimeMillis(),
+                expectedMatched = normalizedExpected != null,
+            ),
+        )
+        return PikafishNnueState.Installed(
+            filePath = target.absolutePath,
+            sizeBytes = target.length(),
+            sha256 = finalSha256,
+            verified = true,
+        )
     }
 
     private fun extractNnueFromZip(zipFile: File, outFile: File) {
@@ -241,7 +469,14 @@ class PikafishNnueManager @Inject constructor(
     }
 
     private fun resolveFallbackApiUrl(): String? {
-        val apiConn = openConnection(RELEASES_API_URL, accept = "application/vnd.github.v3+json")
+        val apiConn = (URL(RELEASES_API_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", ResumableMirrorDownloader.DEFAULT_USER_AGENT)
+            setRequestProperty("Accept", "application/vnd.github.v3+json")
+        }
         return try {
             if (apiConn.responseCode !in 200..299) return null
             val body = apiConn.inputStream.bufferedReader().use { it.readText() }
@@ -263,57 +498,6 @@ class PikafishNnueManager @Inject constructor(
         }
     }
 
-    private suspend fun streamDownload(urlStr: String, destFile: File) {
-        val conn = openConnection(urlStr)
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("HTTP $code")
-            }
-            val total = conn.contentLengthLong.coerceAtLeast(0L)
-            var downloaded = 0L
-            var lastEmitBytes = 0L
-            var lastEmitTime = 0L
-            val buffer = ByteArray(64 * 1024)
-            conn.inputStream.use { input ->
-                FileOutputStream(destFile).use { output ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (downloaded - lastEmitBytes >= 128 * 1024 || now - lastEmitTime >= 150L) {
-                            lastEmitBytes = downloaded
-                            lastEmitTime = now
-                            _state.value = PikafishNnueState.Downloading(downloaded, total)
-                        }
-                    }
-                    output.flush()
-                }
-            }
-            _state.value = PikafishNnueState.Downloading(downloaded, total)
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun openConnection(
-        urlStr: String,
-        method: String = "GET",
-        accept: String = "*/*",
-    ): HttpURLConnection {
-        return (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = 15_000
-            readTimeout = 60_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "MoonClicker-XQ/1.1.51")
-            setRequestProperty("Accept", accept)
-        }
-    }
-
     companion object {
         // 必须与内置 libpikafish.so（official-pikafish/Pikafish master）架构版本一致
         const val DEFAULT_NNUE_RELEASE_URL =
@@ -321,5 +505,6 @@ class PikafishNnueManager @Inject constructor(
         const val RELEASES_API_URL =
             "https://api.github.com/repos/1hwsawf/luaegg/releases"
         private const val MIN_VALID_NNUE_BYTES = 1_000_000L
+        private const val LOG_CHANNEL_ID = "_pikafish_nnue"
     }
 }

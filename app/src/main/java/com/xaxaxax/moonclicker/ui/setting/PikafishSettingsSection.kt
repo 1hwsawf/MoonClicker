@@ -30,7 +30,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -41,6 +40,7 @@ import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.core.PikafishNnueManager
 import com.xaxaxax.moonclicker.core.PikafishNnueState
+import com.xaxaxax.moonclicker.core.ResumableMirrorDownloader
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.ui.component.Section
 import com.xaxaxax.moonclicker.ui.theme.MonoFontFamily
@@ -64,6 +64,9 @@ data class PikafishSettingsUiState(
     val isScriptRunning: Boolean = false,
     val targetFilePath: String = "",
     val customDownloadUrl: String = "",
+    val expectedSha256: String = "",
+    val partialBytes: Long = 0L,
+    val isVerifying: Boolean = false,
 )
 
 @HiltViewModel
@@ -77,17 +80,24 @@ class PikafishSettingsViewModel @Inject constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    private val _isVerifying = MutableStateFlow(false)
+
     val uiState: StateFlow<PikafishSettingsUiState> = combine(
         nnueManager.state,
         scriptSession.isAnyRunning,
         appSettings.pikafishCustomDownloadUrl,
-    ) { nnue, running, customUrl ->
+        appSettings.pikafishExpectedSha256,
+        _isVerifying,
+    ) { nnue, running, customUrl, expectedSha, verifying ->
         PikafishSettingsUiState(
             nnue = nnue,
             hasNativeEngine = nnueManager.hasNativeEngine,
             isScriptRunning = running,
             targetFilePath = nnueManager.targetFile.absolutePath,
             customDownloadUrl = customUrl,
+            expectedSha256 = expectedSha,
+            partialBytes = nnueManager.partialDownloadBytes(),
+            isVerifying = verifying,
         )
     }.stateIn(
         viewModelScope,
@@ -95,17 +105,48 @@ class PikafishSettingsViewModel @Inject constructor(
         PikafishSettingsUiState(
             hasNativeEngine = nnueManager.hasNativeEngine,
             targetFilePath = nnueManager.targetFile.absolutePath,
+            partialBytes = nnueManager.partialDownloadBytes(),
         ),
     )
 
     fun refresh() = nnueManager.refresh()
     fun download(overrideUrl: String? = null) = nnueManager.download(overrideUrl)
     fun cancelDownload() = nnueManager.cancelDownload()
+    fun clearPartialDownload() {
+        nnueManager.clearPartialDownload()
+        _message.value = "已清理断点续传缓存"
+    }
+
     fun uninstall() = nnueManager.uninstall()
 
-    fun setCustomDownloadUrl(url: String) {
+    fun setCustomDownloadConfig(url: String, sha256: String) {
+        val cleanSha = sha256.trim()
+        if (cleanSha.isNotEmpty() && ResumableMirrorDownloader.normalizeSha256(cleanSha) == null) {
+            _message.value = "SHA-256 格式无效：需为 64 位十六进制字符（留空可跳过）"
+            return
+        }
         appSettings.setPikafishCustomDownloadUrl(url)
-        _message.value = if (url.isBlank()) "已清空皮卡鱼第三方下载地址" else "已保存皮卡鱼第三方下载地址"
+        appSettings.setPikafishExpectedSha256(cleanSha)
+        _message.value = when {
+            url.isBlank() && cleanSha.isBlank() -> "已清空第三方地址与 SHA-256 配置"
+            else -> "已保存皮卡鱼下载源与校验配置"
+        }
+    }
+
+    fun verifyIntegrity() {
+        if (_isVerifying.value) return
+        viewModelScope.launch {
+            _isVerifying.value = true
+            try {
+                val res = nnueManager.verifyInstalledIntegrity()
+                _message.value = res.fold(
+                    onSuccess = { it.message },
+                    onFailure = { "校验失败：${it.message ?: "未知错误"}" },
+                )
+            } finally {
+                _isVerifying.value = false
+            }
+        }
     }
 
     fun importFromUri(uri: Uri) {
@@ -141,7 +182,7 @@ class PikafishSettingsViewModel @Inject constructor(
     }
 }
 
-/** 设置页的「皮卡鱼象棋引擎」区块：支持国内加速镜像、第三方直链下载、本地导入(.nnue/.zip)、导出备份、路径查看与删除。 */
+/** 设置页的「皮卡鱼象棋引擎」区块：支持多镜像断点续传、SHA-256 校验、第三方直链、本地导入/导出与删除。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PikafishSettingsSection(viewModel: PikafishSettingsViewModel = hiltViewModel()) {
@@ -205,10 +246,20 @@ fun PikafishSettingsSection(viewModel: PikafishSettingsViewModel = hiltViewModel
                 color = MaterialTheme.colorScheme.primary,
             )
         }
+        if (state.expectedSha256.isNotBlank()) {
+            Text(
+                text = "期望 SHA-256：${state.expectedSha256.take(16)}…",
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = MonoFontFamily,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         PikafishNnueStatus(
             state = state,
             onDownload = { viewModel.download() },
             onCancel = viewModel::cancelDownload,
+            onClearPartial = viewModel::clearPartialDownload,
+            onVerify = viewModel::verifyIntegrity,
             onImport = { importLauncher.launch(arrayOf("*/*")) },
             onExport = { exportLauncher.launch("pikafish.nnue") },
             onEditCustomUrl = { showCustomUrlDialog = true },
@@ -218,13 +269,14 @@ fun PikafishSettingsSection(viewModel: PikafishSettingsViewModel = hiltViewModel
 
     if (showCustomUrlDialog) {
         var urlDraft by remember(state.customDownloadUrl) { mutableStateOf(state.customDownloadUrl) }
+        var shaDraft by remember(state.expectedSha256) { mutableStateOf(state.expectedSha256) }
         AlertDialog(
             onDismissRequest = { showCustomUrlDialog = false },
-            title = { Text("皮卡鱼第三方下载地址") },
+            title = { Text("皮卡鱼下载源与 SHA-256 校验") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "可填写国内网盘直链、自建服务器或第三方镜像的 pikafish.nnue（或内含 .nnue 的 .zip）地址；留空则使用默认国内加速镜像。",
+                        text = "可填写国内网盘直链、自建服务器或第三方镜像的 pikafish.nnue（或内含 .nnue 的 .zip）地址；可选填 64 位 SHA-256 校验值以防镜像损坏。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -236,16 +288,29 @@ fun PikafishSettingsSection(viewModel: PikafishSettingsViewModel = hiltViewModel
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    OutlinedTextField(
+                        value = shaDraft,
+                        onValueChange = { shaDraft = it },
+                        label = { Text("期望 SHA-256（可选）") },
+                        placeholder = { Text("64 位十六进制校验值，留空跳过") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val trimmed = urlDraft.trim()
-                        viewModel.setCustomDownloadUrl(trimmed)
+                        val trimmedUrl = urlDraft.trim()
+                        val trimmedSha = shaDraft.trim()
+                        if (trimmedSha.isNotEmpty() && ResumableMirrorDownloader.normalizeSha256(trimmedSha) == null) {
+                            viewModel.setCustomDownloadConfig(trimmedUrl, trimmedSha)
+                            return@TextButton
+                        }
+                        viewModel.setCustomDownloadConfig(trimmedUrl, trimmedSha)
                         showCustomUrlDialog = false
-                        if (trimmed.startsWith("http", ignoreCase = true) && state.nnue !is PikafishNnueState.Installed) {
-                            viewModel.download(overrideUrl = trimmed)
+                        if (trimmedUrl.startsWith("http", ignoreCase = true) && state.nnue !is PikafishNnueState.Installed) {
+                            viewModel.download(overrideUrl = trimmedUrl)
                         }
                     },
                 ) { Text("保存") }
@@ -284,6 +349,8 @@ private fun PikafishNnueStatus(
     state: PikafishSettingsUiState,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
+    onClearPartial: () -> Unit,
+    onVerify: () -> Unit,
     onImport: () -> Unit,
     onExport: () -> Unit,
     onEditCustomUrl: () -> Unit,
@@ -293,35 +360,56 @@ private fun PikafishNnueStatus(
     Column(modifier = Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (val nnue = state.nnue) {
             PikafishNnueState.NotInstalled -> {
-                PikafishStatusText(
-                    "权重文件：未安装（约 48 MB）",
-                    MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                val hasPartial = state.partialBytes > 0L
+                val statusText = if (hasPartial) {
+                    "权重文件：未安装（存在断点缓存 ${Formatter.formatShortFileSize(context, state.partialBytes)}）"
+                } else {
+                    "权重文件：未安装（约 48 MB，支持多镜像与断点续传）"
+                }
+                PikafishStatusText(statusText, MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Button(onClick = onDownload) {
-                        Text("下载 pikafish.nnue")
+                        Text(if (hasPartial) "继续断点续传" else "下载 pikafish.nnue")
+                    }
+                    if (hasPartial) {
+                        OutlinedButton(onClick = onClearPartial) {
+                            Text("清理断点缓存")
+                        }
                     }
                     OutlinedButton(onClick = onImport) {
                         Text("本地导入")
                     }
                     OutlinedButton(onClick = onEditCustomUrl) {
-                        Text("第三方地址")
+                        Text("第三方地址/校验")
                     }
                 }
             }
 
             is PikafishNnueState.Downloading -> {
                 val downloaded = Formatter.formatShortFileSize(context, nnue.bytes)
-                val label = if (nnue.total > 0L) {
-                    "正在下载 pikafish.nnue（$downloaded / ${Formatter.formatShortFileSize(context, nnue.total)}）"
+                val sizePart = if (nnue.total > 0L) {
+                    "$downloaded / ${Formatter.formatShortFileSize(context, nnue.total)}"
                 } else {
-                    "正在下载 pikafish.nnue（$downloaded）"
+                    downloaded
                 }
-                PikafishStatusText(label, MaterialTheme.colorScheme.onSurfaceVariant)
+                val mirrorPart = if (nnue.mirrorHost.isNotBlank()) {
+                    " · 线路 ${nnue.mirrorIndex}/${nnue.mirrorCount} (${nnue.mirrorHost})"
+                } else {
+                    ""
+                }
+                val resumePart = if (nnue.resumedFromBytes > 0L) {
+                    " · 已续传 ${Formatter.formatShortFileSize(context, nnue.resumedFromBytes)}"
+                } else {
+                    ""
+                }
+                PikafishStatusText(
+                    "正在下载 pikafish.nnue（$sizePart$mirrorPart$resumePart）",
+                    MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (nnue.total > 0L) {
                     LinearProgressIndicator(
                         progress = { (nnue.bytes.toFloat() / nnue.total).coerceIn(0f, 1f) },
@@ -331,18 +419,26 @@ private fun PikafishNnueStatus(
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
                 OutlinedButton(onClick = onCancel) {
-                    Text(stringResource(R.string.common_cancel))
+                    Text("暂停并保留断点")
                 }
             }
 
             is PikafishNnueState.Installed -> {
                 val sizeLabel = Formatter.formatShortFileSize(context, nnue.sizeBytes)
-                PikafishStatusText("权重已安装（$sizeLabel）", SuccessColor)
+                val digestPart = if (nnue.sha256.isNotBlank()) {
+                    " · SHA256 ${nnue.sha256.take(12)}…"
+                } else {
+                    ""
+                }
+                PikafishStatusText("权重已安装（$sizeLabel$digestPart）", SuccessColor)
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    OutlinedButton(onClick = onVerify, enabled = !state.isVerifying) {
+                        Text(if (state.isVerifying) "校验中…" else "校验 SHA256")
+                    }
                     OutlinedButton(onClick = onExport) {
                         Text("导出权重")
                     }
@@ -350,7 +446,7 @@ private fun PikafishNnueStatus(
                         Text("替换导入")
                     }
                     OutlinedButton(onClick = onEditCustomUrl) {
-                        Text("第三方地址")
+                        Text("第三方地址/校验")
                     }
                     OutlinedButton(onClick = onUninstall, enabled = !state.isScriptRunning) {
                         Text("删除")
@@ -359,20 +455,30 @@ private fun PikafishNnueStatus(
             }
 
             is PikafishNnueState.Failed -> {
-                PikafishStatusText("下载失败：${nnue.reason}", MaterialTheme.colorScheme.error)
+                val partialHint = if (nnue.partialBytes > 0L) {
+                    "（已保留断点 ${Formatter.formatShortFileSize(context, nnue.partialBytes)}）"
+                } else {
+                    ""
+                }
+                PikafishStatusText("下载失败：${nnue.reason}$partialHint", MaterialTheme.colorScheme.error)
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Button(onClick = onDownload) {
-                        Text("重试下载")
+                        Text(if (nnue.partialBytes > 0L) "断点续传重试" else "重试下载")
+                    }
+                    if (nnue.partialBytes > 0L) {
+                        OutlinedButton(onClick = onClearPartial) {
+                            Text("清理断点缓存")
+                        }
                     }
                     OutlinedButton(onClick = onImport) {
                         Text("本地导入")
                     }
                     OutlinedButton(onClick = onEditCustomUrl) {
-                        Text("第三方地址")
+                        Text("第三方地址/校验")
                     }
                 }
             }
@@ -381,6 +487,6 @@ private fun PikafishNnueStatus(
 }
 
 @Composable
-private fun PikafishStatusText(text: String, color: Color) {
+private fun PikafishStatusText(text: String, color: androidx.compose.ui.graphics.Color) {
     Text(text = text, style = MaterialTheme.typography.bodyLarge, color = color)
 }

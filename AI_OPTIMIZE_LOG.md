@@ -771,3 +771,8 @@
   - `read_script_source`（只读）：通过 `SafePath.resolve` 安全读取脚本目录下 UTF-8 源码（默认 `main.lua`，512 KB 上限）。
   - `push_and_run_script`（写操作 + 审计落盘）：原子写入 `main.lua`（新脚本自动补齐含 UUID `uniqueId` 的 `script.json`），触发 `onScriptSourceChanged`、记录 `HOT_PUSH` 持久化日志，并支持运行中热重启（`restartIfRunning=true`）与即时启动（`run=true`）。
 - **审计、契约快照与门禁**：将 `push_and_run_script` 纳入 `McpAuditStore.AUDITED_WRITE_TOOLS`（自动截断 `code` 参数），在 `McpSchemaContractTest` 增加 `read_script_source`/`push_and_run_script` 读写对称校验并更新 `docs/mcp-schema-snapshot.json`，新增 `McpVisionAndHotPushTest` 覆盖找色/热推/路径穿越拦截；四道质量门禁全量通过。
+
+## 2026-12-23 · v1.1.59（版本码 61）— M6-4 [P1] 上线：皮卡鱼权重多镜像故障转移、HTTP Range 断点续传与 SHA-256 校验
+- **新增 `ResumableMirrorDownloader.kt`（纯 JVM 可测引擎）**：支持多镜像源自动故障转移、`Range` + `If-Range` HTTP 206 断点续传、跨镜像续传、`200 OK` 回退重下、`416` 边界恢复以及流式 SHA-256 完整性校验（不匹配时自动销毁损坏分片并切换下一镜像，绝不覆盖既有有效权重）。
+- **升级 `PikafishNnueManager.kt` & `AppSettings.kt`**：接入 `ResumableMirrorDownloader`，取消/断网保留 `.part` 与 `.part.meta.json` 供一键续传并提供对称 `clearPartialDownload()`；新增已安装元信息 `pikafish.nnue.meta.json`、可选期望 SHA-256 配置与主动 `verifyInstalledIntegrity()` 校验，关键事件落盘至 `PersistentLogStore`。
+- **升级 `PikafishSettingsSection.kt` & 契约单测**：设置页展示当前镜像线路/续传偏移、断点缓存清理、SHA-256 摘要与一键校验入口及弹窗期望 SHA-256 配置；新增 `PikafishResumableDownloadTest` 9 项真实本地 HTTP 服务端契约单测，四道质量门禁全量通过。

@@ -337,6 +337,17 @@ class AppSettings @Inject constructor(
         _pikafishCustomDownloadUrl.value = clean
     }
 
+    private val _pikafishExpectedSha256 =
+        MutableStateFlow(prefs.getString(KEY_PIKAFISH_EXPECTED_SHA256, "") ?: "")
+    /** 皮卡鱼 NNUE 权重的可选期望 SHA-256 校验值（留空表示不强制匹配，仅记录摘要）。 */
+    val pikafishExpectedSha256: StateFlow<String> = _pikafishExpectedSha256.asStateFlow()
+
+    fun setPikafishExpectedSha256(sha256: String) {
+        val clean = ResumableMirrorDownloader.normalizeSha256(sha256) ?: sha256.trim().lowercase()
+        prefs.edit { putString(KEY_PIKAFISH_EXPECTED_SHA256, clean) }
+        _pikafishExpectedSha256.value = clean
+    }
+
     companion object {
         private const val PREFS_NAME = "moonclicker_settings"
         private const val KEY_AUTO_FULLSCREEN = "auto_open_fullscreen"
@@ -365,6 +376,7 @@ class AppSettings @Inject constructor(
         private const val KEY_COMPONENT_MIRROR_MODE = "component_mirror_mode"
         private const val KEY_OCR_CUSTOM_DOWNLOAD_URL = "ocr_custom_download_url"
         private const val KEY_PIKAFISH_CUSTOM_DOWNLOAD_URL = "pikafish_custom_download_url"
+        private const val KEY_PIKAFISH_EXPECTED_SHA256 = "pikafish_expected_sha256"
 
         /**
          * [Activity.attachBaseContext] 跑在 Hilt 欄位注入完成之前，讀不到 [AppSettings] 實例，
