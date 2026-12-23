@@ -22,6 +22,8 @@ import com.xaxaxax.moonclicker.script.ScriptLogExporter
 import com.xaxaxax.moonclicker.script.ScriptScheduler
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.script.ScriptSessionState
+import com.xaxaxax.moonclicker.script.LuaSyntaxChecker
+import com.xaxaxax.moonclicker.script.LuaSyntaxResult
 import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.script.ScriptTarget
 import com.xaxaxax.moonclicker.script.ScriptVariable
@@ -177,8 +179,13 @@ class ScriptDetailViewModel @Inject constructor(
     fun saveSource(newSource: String) {
         val script = uiState.value.script ?: return
         viewModelScope.launch {
+            val syntax = LuaSyntaxChecker.checkSource(newSource, com.xaxaxax.moonclicker.script.Script.MAIN_FILE)
             val ok = withContext(Dispatchers.IO) { store.writeSource(script, newSource) }
-            _message.value = if (ok) "源码已保存" else "保存源码失败"
+            _message.value = when {
+                !ok -> "保存源码失败"
+                syntax is LuaSyntaxResult.Invalid -> "源码已保存，但存在语法错误：${syntax.firstError.format()}"
+                else -> "源码已保存（语法预检通过）"
+            }
         }
     }
 

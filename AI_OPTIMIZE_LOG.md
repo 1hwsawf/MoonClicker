@@ -804,3 +804,14 @@
 - **修改文件清单**：`QrCodeEncoder.kt`, `WorkbenchAuthStore.kt`, `WorkbenchDisplayRoutes.kt`, `WorkbenchWebPanelRoutes.kt`, `WorkbenchServer.kt`, `SettingsViewModel.kt`, `DeveloperOptionsScreen.kt`, `WorkbenchWebPanelContractTest.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
 - **验证结果**：`scripts/verify_gates.sh` 四道门禁（文档版本校验 + 静态卫生检查 + 全量单测/MCP 契约测试 + Debug APK 构建）全部通过。
 - **下一轮接力计划**：推进 **M5-2 [P1] 脚本导入前静态语法预检**（或 **M3-10 [P1] `fs.*` 沙盒文件读写模块**）。
+
+## 2026-12-24 02:38 (+09:00) — v1.1.64 (VERSION_CODE=66)
+- **本轮目标**：推进 `AI_ROADMAP.md` **M5-2 [P1] 脚本导入前静态语法预检**（`AUDIT_BACKLOG.md` 已 100% 清零）。
+- **核心改动**：
+  1. 新增纯 Kotlin 零依赖 Lua 5.4 词法与递归下降静态语法预检器 `LuaSyntaxChecker`（支持 `<const>`/`<close>` 属性、`goto`/`::label::`、位运算、多级长字符串/长注释、BOM/Shebang），精准定位 `file:line:col` 语法错误（缺失 `end`/`then`/`until`、未闭合字符串/注释、括号失配与残缺表达式）。
+  2. 接入 `ScriptArchive.import`（解压后安装前预检全部 `.lua` 文件，失败即清理暂存目录并拦截坏脚本）与 `ScriptSubscriptionManager`（文件夹与单文件订阅在载荷校验后执行语法预检，失败写 `PersistentLogStore` 且不触碰既有可用脚本）。
+  3. 接入 `WorkbenchMcpRoutes` 的 `push_and_run_script`（写入前拦截坏脚本并落盘 `[SYNTAX_PRECHECK]` 日志）与 `ScriptDetailViewModel.saveSource`（保存时即时反馈行号级语法诊断）。
+  4. 新增 `LuaSyntaxCheckerContractTest` 覆盖 Lua 5.4 全语法、仓库内置示例回归、行号精度、ZIP 导入拦截与 MCP 热推送拦截契约。
+- **修改文件清单**：`LuaSyntaxChecker.kt`, `ScriptArchive.kt`, `ScriptSubscriptionManager.kt`, `WorkbenchMcpRoutes.kt`, `ScriptDetailViewModel.kt`, `ScriptArchiveTest.kt`, `LuaSyntaxCheckerContractTest.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
+- **验证结果**：`scripts/verify_gates.sh` 四道门禁（379/379 单测与契约测试 + 静态卫生检查 + Debug APK 全量编译）全部通过。
+- **下一轮接力计划**：推进 **M5-5 [P2] 脚本分组标签、置顶收藏与关键词搜索**（或 **M5-7 [P2] `.mcbackup` 整机脚本与配置一键迁移**）。

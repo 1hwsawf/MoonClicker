@@ -72,7 +72,7 @@ class ScriptArchiveTest {
 
     @Test
     fun `confines absolute entry paths inside the script folder`() {
-        val result = import(zipOf("main.lua" to "log('hi')", "/etc/moonclicker-evil.lua" to "pwned"))
+        val result = import(zipOf("main.lua" to "log('hi')", "/etc/moonclicker-evil.lua" to "-- pwned"))
 
         // `File(parent, "/etc/x")` 接在 parent 底下而不是寫到根目錄，所以絕對路徑被中和
         // 而不是被拒絕——結果同樣安全，但匯入會成功，這正是這裡要釘住的行為。
@@ -83,12 +83,12 @@ class ScriptArchiveTest {
 
     @Test
     fun `importing twice keeps both instead of overwriting`() {
-        import(zipOf("main.lua" to "first"))
-        val second = import(zipOf("main.lua" to "second")) as ScriptArchive.ImportResult.Imported
+        import(zipOf("main.lua" to "-- first"))
+        val second = import(zipOf("main.lua" to "-- second")) as ScriptArchive.ImportResult.Imported
 
         assertEquals("pack-2", second.dir.name)
-        assertEquals("first", File(temp.root, "pack/main.lua").readText())
-        assertEquals("second", File(second.dir, "main.lua").readText())
+        assertEquals("-- first", File(temp.root, "pack/main.lua").readText())
+        assertEquals("-- second", File(second.dir, "main.lua").readText())
     }
 
     @Test
@@ -134,10 +134,10 @@ class ScriptArchiveTest {
 
     @Test
     fun `import reports a conflict instead of overwriting when uniqueId collides`() {
-        import(zipOf("main.lua" to "first", "script.json" to """{"uniqueId":"dup"}"""), "first.zip")
+        import(zipOf("main.lua" to "-- first", "script.json" to """{"uniqueId":"dup"}"""), "first.zip")
 
         val result = import(
-            zipOf("main.lua" to "second", "script.json" to """{"uniqueId":"dup"}"""),
+            zipOf("main.lua" to "-- second", "script.json" to """{"uniqueId":"dup"}"""),
             "second.zip",
         )
 
@@ -150,31 +150,31 @@ class ScriptArchiveTest {
 
     @Test
     fun `resolving a conflict with overwrite replaces the existing folder's content`() {
-        import(zipOf("main.lua" to "first", "old.png" to "stale", "script.json" to """{"uniqueId":"dup"}"""), "first.zip")
+        import(zipOf("main.lua" to "-- first", "old.png" to "stale", "script.json" to """{"uniqueId":"dup"}"""), "first.zip")
         val conflict = import(
-            zipOf("main.lua" to "second", "script.json" to """{"uniqueId":"dup"}"""),
+            zipOf("main.lua" to "-- second", "script.json" to """{"uniqueId":"dup"}"""),
             "second.zip",
         ) as ScriptArchive.ImportResult.Conflict
 
         val result = ScriptArchive.resolveConflict(conflict, overwrite = true) as ScriptArchive.ImportResult.Imported
 
         assertEquals("first", result.dir.name)
-        assertEquals("second", File(temp.root, "first/main.lua").readText())
+        assertEquals("-- second", File(temp.root, "first/main.lua").readText())
         assertFalse(File(temp.root, "first/old.png").exists())
         assertEquals(listOf("first"), temp.root.listFiles()!!.map { it.name })
     }
 
     @Test
     fun `resolving a conflict without overwrite leaves both folders untouched`() {
-        import(zipOf("main.lua" to "first", "script.json" to """{"uniqueId":"dup"}"""), "first.zip")
+        import(zipOf("main.lua" to "-- first", "script.json" to """{"uniqueId":"dup"}"""), "first.zip")
         val conflict = import(
-            zipOf("main.lua" to "second", "script.json" to """{"uniqueId":"dup"}"""),
+            zipOf("main.lua" to "-- second", "script.json" to """{"uniqueId":"dup"}"""),
             "second.zip",
         ) as ScriptArchive.ImportResult.Conflict
 
         ScriptArchive.resolveConflict(conflict, overwrite = false)
 
-        assertEquals("first", File(temp.root, "first/main.lua").readText())
+        assertEquals("-- first", File(temp.root, "first/main.lua").readText())
         assertEquals(listOf("first"), temp.root.listFiles()!!.map { it.name })
     }
 }

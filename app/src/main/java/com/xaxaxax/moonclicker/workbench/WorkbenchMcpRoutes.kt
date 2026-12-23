@@ -21,6 +21,8 @@ import com.xaxaxax.moonclicker.script.ScheduleMode
 import com.xaxaxax.moonclicker.script.PngCropper
 import com.xaxaxax.moonclicker.script.SafePath
 import com.xaxaxax.moonclicker.script.Script
+import com.xaxaxax.moonclicker.script.LuaSyntaxChecker
+import com.xaxaxax.moonclicker.script.LuaSyntaxResult
 import com.xaxaxax.moonclicker.script.ScriptAssetRepository
 import com.xaxaxax.moonclicker.script.TemplateRoi
 import com.xaxaxax.moonclicker.vision.DisplayCoordinateGeometry
@@ -421,6 +423,11 @@ private class McpTools(
             val code = args.requireString("code")
             if (code.toByteArray(Charsets.UTF_8).size > MAX_SCRIPT_SOURCE_BYTES) {
                 throw ToolError("Lua source exceeds limit (${MAX_SCRIPT_SOURCE_BYTES}B)")
+            }
+            val syntaxResult = LuaSyntaxChecker.checkSource(code, Script.MAIN_FILE)
+            if (syntaxResult is LuaSyntaxResult.Invalid) {
+                logStore?.appendSystem(scriptId, "SYNTAX_PRECHECK", "MCP 推送被拦截: ${syntaxResult.formatSummary()}")
+                throw ToolError("Lua syntax pre-check failed: ${syntaxResult.formatSummary()}")
             }
             val displayName = args.string("name")?.trim()?.ifBlank { scriptId } ?: scriptId
             val shouldRun = args.bool("run") ?: true

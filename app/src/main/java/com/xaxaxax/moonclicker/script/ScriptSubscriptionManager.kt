@@ -489,6 +489,11 @@ class ScriptSubscriptionManager internal constructor(
                 dest.writeBytes(bytes)
             }
             ensureScriptMeta(stagingDir, folderName, "gh:$owner/$repo/$folderPrefix")
+            val syntaxResult = LuaSyntaxChecker.checkDirectory(stagingDir)
+            if (syntaxResult is LuaSyntaxResult.Invalid) {
+                logEvent("SYNTAX_FAILED", "$dirName -> ${syntaxResult.formatSummary()}")
+                throw IllegalArgumentException("Lua 语法预检失败: ${syntaxResult.formatSummary()}")
+            }
             val committed = AtomicScriptTransaction.commitStagingDir(
                 root = scriptsRoot,
                 targetDirName = dirName,
@@ -636,6 +641,11 @@ class ScriptSubscriptionManager internal constructor(
             label = "$name.lua",
         )
         DownloadPayloadVerifier.verifyLuaPayload(luaBytes, "$name.lua")
+        val syntaxResult = LuaSyntaxChecker.checkSource(String(luaBytes, Charsets.UTF_8), "${name}.lua")
+        if (syntaxResult is LuaSyntaxResult.Invalid) {
+            logEvent("SYNTAX_FAILED", "${name}.lua -> ${syntaxResult.formatSummary()}")
+            throw IllegalArgumentException("Lua 语法预检失败: ${syntaxResult.formatSummary()}")
+        }
 
         val dirName = ScriptArchive.sanitizeId(name)
         val stagingDir = File(scriptsRoot, "${AtomicScriptTransaction.STAGING_PREFIX}${UUID.randomUUID()}")

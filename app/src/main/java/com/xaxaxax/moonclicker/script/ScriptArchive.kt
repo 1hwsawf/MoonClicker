@@ -49,7 +49,7 @@ object ScriptArchive {
      * 其他腳本撞號，回 [ImportResult.Conflict] 讓呼叫端問使用者，不擅自覆蓋或另外改號
      * （見 issue #103：使用者可能是刻意要對齊外部工具，系統偷改值只會讓兩邊對不上）。
      */
-    fun import(input: InputStream, root: File, suggestedName: String): ImportResult {
+    fun import(input: InputStream, root: File, suggestedName: String, checkSyntax: Boolean = true): ImportResult {
         val stagingDir = File(root, ".import-${UUID.randomUUID()}")
         stagingDir.deleteRecursively()
         if (!stagingDir.mkdirs()) return ImportResult.Failed("Failed to create staging directory")
@@ -60,6 +60,14 @@ object ScriptArchive {
                 return ImportResult.Failed(extracted.reason)
             }
             is ExtractResult.Success -> extracted.contentRoot
+        }
+
+        if (checkSyntax) {
+            val syntaxResult = LuaSyntaxChecker.checkDirectory(contentRoot)
+            if (syntaxResult is LuaSyntaxResult.Invalid) {
+                stagingDir.deleteRecursively()
+                return ImportResult.Failed("Lua 语法预检失败: ${syntaxResult.formatSummary()}")
+            }
         }
 
         val uniqueId = ensureUniqueId(contentRoot)
