@@ -1,5 +1,6 @@
 package com.xaxaxax.moonclicker.workbench
 
+import com.xaxaxax.moonclicker.script.SafePath
 import com.xaxaxax.moonclicker.script.ScriptStartOutcome
 import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.script.TemplateRoi
@@ -67,11 +68,24 @@ fun Route.visionRoutes(
             call.respondText("Invalid request body", status = HttpStatusCode.BadRequest)
             return@post
         }
+        if (request.roi.w <= 0 || request.roi.h <= 0) {
+            call.respondText("Invalid roi dimensions", status = HttpStatusCode.BadRequest)
+            return@post
+        }
+        val imageFile = if (request.image.startsWith("/") || request.image.startsWith("\\") || request.image.contains('\\')) {
+            null
+        } else {
+            SafePath.resolve(script.dir, request.image)
+        }
+        if (imageFile == null) {
+            call.respondText("Invalid image path", status = HttpStatusCode.BadRequest)
+            return@post
+        }
         if (scriptRunner.isRunning(VisionTestScript.FOLDER_NAME)) {
             call.respondStart(VisionTestScript.FOLDER_NAME, ScriptStartOutcome.AlreadyRunning)
             return@post
         }
-        val imagePath = File(script.dir, request.image).absolutePath
+        val imagePath = imageFile.absolutePath
         val syntheticScript = VisionTestScript.materialize(
             scriptsRoot = scriptsRoot,
             imagePath = imagePath,
@@ -89,7 +103,7 @@ fun Route.visionRoutes(
     put("/scripts/{id}/templates/{name}") {
         val id = call.parameters["id"]
         val name = call.parameters["name"]
-        if (id.isNullOrBlank() || name.isNullOrBlank() || name.contains('/') || name.contains("..")) {
+        if (id.isNullOrBlank() || name.isNullOrBlank() || name.contains('/') || name.contains('\\') || name.contains("..")) {
             call.respondText("Invalid script id or template name", status = HttpStatusCode.BadRequest)
             return@put
         }
@@ -98,10 +112,14 @@ fun Route.visionRoutes(
             call.respondText("Script not found", status = HttpStatusCode.NotFound)
             return@put
         }
+        if (SafePath.resolve(script.dir, name) == null) {
+            call.respondText("Invalid template name", status = HttpStatusCode.BadRequest)
+            return@put
+        }
         val query = call.request.queryParameters
         val roi = listOf("x", "y", "w", "h").map { query[it]?.toIntOrNull() }
             .let { (x, y, w, h) -> if (x != null && y != null && w != null && h != null) TemplateRoi(x, y, w, h) else null }
-        if (roi == null) {
+        if (roi == null || roi.w <= 0 || roi.h <= 0) {
             call.respondText(
                 "Missing or invalid roi (expects integer x, y, w, h query params)",
                 status = HttpStatusCode.BadRequest,
@@ -147,13 +165,17 @@ fun Route.visionRoutes(
     delete("/scripts/{id}/templates/{name}") {
         val id = call.parameters["id"]
         val name = call.parameters["name"]
-        if (id.isNullOrBlank() || name.isNullOrBlank() || name.contains('/') || name.contains("..")) {
+        if (id.isNullOrBlank() || name.isNullOrBlank() || name.contains('/') || name.contains('\\') || name.contains("..")) {
             call.respondText("Invalid script id or template name", status = HttpStatusCode.BadRequest)
             return@delete
         }
         val script = ScriptStore.scan(scriptsRoot).find { it.id == id }
         if (script == null) {
             call.respondText("Script not found", status = HttpStatusCode.NotFound)
+            return@delete
+        }
+        if (SafePath.resolve(script.dir, name) == null) {
+            call.respondText("Invalid template name", status = HttpStatusCode.BadRequest)
             return@delete
         }
         when (val result = TemplateStore.delete(script.dir, name)) {

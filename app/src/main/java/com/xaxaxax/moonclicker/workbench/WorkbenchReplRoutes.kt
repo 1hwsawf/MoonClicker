@@ -93,7 +93,12 @@ fun Route.replRoutes(repl: ReplRunner) {
             call.respondText("Invalid request body", status = HttpStatusCode.BadRequest)
             return@post
         }
-        call.respondOpened(repl.open(body.displayId, body.scriptId), repl)
+        val scriptId = body.scriptId
+        if (scriptId != null && (scriptId.isBlank() || scriptId.contains('/') || scriptId.contains('\\') || scriptId.contains(".."))) {
+            call.respondText("Invalid scriptId", status = HttpStatusCode.BadRequest)
+            return@post
+        }
+        call.respondOpened(repl.open(body.displayId, scriptId), repl)
     }
 
     get("/repl/{id}") {

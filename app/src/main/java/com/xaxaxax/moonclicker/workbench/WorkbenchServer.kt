@@ -43,6 +43,7 @@ import com.xaxaxax.moonclicker.shizuku.displayInfoList
 import com.xaxaxax.moonclicker.shizuku.toggleDisplayMirror
 import com.xaxaxax.moonclicker.ui.displaydetail.DisplayThumbnailCache
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCallPipeline
@@ -54,6 +55,7 @@ import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.request.path
 import io.ktor.server.request.receiveText
+import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.post
@@ -496,6 +498,75 @@ data class OcrTestRequest(
 @Serializable
 data class PairResponse(val token: String)
 
+@Serializable
+data class WorkbenchAuthStatus(
+    val authRequired: Boolean,
+    val paired: Boolean,
+    val pairingActive: Boolean,
+    val pairedClientCount: Int,
+    val hint: String,
+)
+
+@Serializable
+data class WorkbenchAuthError(
+    val code: String,
+    val message: String,
+    val paired: Boolean,
+    val pairingActive: Boolean,
+    val hint: String,
+)
+
+private fun buildAuthError(
+    authStore: WorkbenchAuthStore,
+    providedToken: String?,
+): WorkbenchAuthError {
+    val pairingActive = authStore.checkAndExpirePairingMode()
+    val paired = authStore.authorizedTokens.value.isNotEmpty()
+    val hasToken = !providedToken.isNullOrBlank()
+    return when {
+        !paired && !hasToken -> WorkbenchAuthError(
+            code = "NOT_PAIRED",
+            message = "Unauthorized: Workbench is not paired yet.",
+            paired = false,
+            pairingActive = pairingActive,
+            hint = if (pairingActive) {
+                "Call POST /pair with the 6-digit PIN shown in MoonClicker to obtain an access token."
+            } else {
+                "Enable pairing mode in MoonClicker Workbench settings, then call POST /pair with the 6-digit PIN."
+            },
+        )
+        !paired -> WorkbenchAuthError(
+            code = "NOT_PAIRED",
+            message = "Unauthorized: Token is no longer valid because Workbench is unpaired or all tokens were revoked.",
+            paired = false,
+            pairingActive = pairingActive,
+            hint = if (pairingActive) {
+                "Re-pair via POST /pair using the active 6-digit PIN."
+            } else {
+                "Re-enable pairing mode in MoonClicker Workbench settings and call POST /pair to issue a new token."
+            },
+        )
+        !hasToken -> WorkbenchAuthError(
+            code = "TOKEN_MISSING",
+            message = "Unauthorized: Missing Workbench access token.",
+            paired = true,
+            pairingActive = pairingActive,
+            hint = "Provide 'Authorization: Bearer <token>' header or '?token=<token>' query parameter.",
+        )
+        else -> WorkbenchAuthError(
+            code = "TOKEN_INVALID",
+            message = "Unauthorized: Workbench access token is invalid or revoked.",
+            paired = true,
+            pairingActive = pairingActive,
+            hint = if (pairingActive) {
+                "Re-pair via POST /pair using the active 6-digit PIN."
+            } else {
+                "Check your saved token or re-pair in MoonClicker Workbench settings."
+            },
+        )
+    }
+}
+
 /**
  * `GET /device`：[id] 是 [WorkbenchAuthStore.instanceId]，[name] 給人看。
  * [protocolVersion] 不給預設值，理由同 [WorkbenchScriptSummary]。
@@ -559,18 +630,32 @@ fun Application.workbenchModule(
     if (authStore != null) {
         intercept(ApplicationCallPipeline.Plugins) {
             val path = call.request.path()
-            if (path != "/pair" && path != "/health") {
-                val authHeader = call.request.headers["Authorization"]
-                val tokenFromHeader = if (authHeader != null && authHeader.startsWith("Bearer ")) {
-                    authHeader.removePrefix("Bearer ").trim()
-                } else {
-                    authHeader
+            if (path != "/pair" && path != "/health" && path != "/auth/status") {
+                val authHeader = call.request.headers["Authorization"]?.trim()
+                val tokenFromHeader = when {
+                    authHeader.isNullOrEmpty() -> null
+                    authHeader.startsWith("Bearer ", ignoreCase = true) ->
+                        authHeader.substring("Bearer ".length).trim().ifEmpty { null }
+                    else -> authHeader
                 }
-                val tokenFromQuery = call.request.queryParameters["token"]
+                val tokenFromQuery = call.request.queryParameters["token"]?.trim()?.ifEmpty { null }
                 val token = tokenFromHeader ?: tokenFromQuery
 
                 if (!authStore.isValidToken(token)) {
-                    call.respondText("Unauthorized", status = HttpStatusCode.Unauthorized)
+                    val error = buildAuthError(authStore, token)
+                    logStore?.append(
+                        "_system_workbench",
+                        "[AUTH] 401 ${error.code} path=$path paired=${error.paired} pairingActive=${error.pairingActive}",
+                    )
+                    call.response.header(
+                        HttpHeaders.WWWAuthenticate,
+                        "Bearer realm=\"MoonClicker Workbench\", error=\"${error.code.lowercase()}\"",
+                    )
+                    call.respondText(
+                        Json.encodeToString(error),
+                        ContentType.Application.Json,
+                        HttpStatusCode.Unauthorized,
+                    )
                     finish()
                 }
             }
@@ -580,6 +665,34 @@ fun Application.workbenchModule(
     routing {
         get("/health") {
             call.respondText("OK")
+        }
+
+        get("/auth/status") {
+            val status = if (authStore == null) {
+                WorkbenchAuthStatus(
+                    authRequired = false,
+                    paired = true,
+                    pairingActive = false,
+                    pairedClientCount = 0,
+                    hint = "Authentication is disabled.",
+                )
+            } else {
+                val pairingActive = authStore.checkAndExpirePairingMode()
+                val count = authStore.authorizedTokens.value.size
+                val paired = count > 0
+                WorkbenchAuthStatus(
+                    authRequired = true,
+                    paired = paired,
+                    pairingActive = pairingActive,
+                    pairedClientCount = count,
+                    hint = when {
+                        paired -> "Workbench is paired. Send 'Authorization: Bearer <token>' or '?token=<token>'."
+                        pairingActive -> "Pairing mode is active. Call POST /pair with the 6-digit PIN."
+                        else -> "Not paired yet. Enable pairing mode in MoonClicker Workbench settings."
+                    },
+                )
+            }
+            call.respondText(Json.encodeToString(status), ContentType.Application.Json)
         }
 
         get("/device") {
@@ -597,6 +710,7 @@ fun Application.workbenchModule(
 
             when (val result = authStore.pairWithPin(pin)) {
                 is PairResult.Success -> {
+                    logStore?.append("_system_workbench", "[AUTH] Pairing succeeded; pairedClients=${authStore.authorizedTokens.value.size}")
                     call.respondText(
                         Json.encodeToString(PairResponse(result.token)),
                         ContentType.Application.Json,
@@ -607,6 +721,7 @@ fun Application.workbenchModule(
                     call.respondText("Invalid PIN", status = HttpStatusCode.Unauthorized)
                 }
                 is PairResult.LockedOut -> {
+                    logStore?.append("_system_workbench", "[AUTH] Pairing locked out for ${result.retryAfterSeconds}s")
                     call.respondText(
                         "Too many failed attempts. Try again in ${result.retryAfterSeconds} seconds.",
                         status = HttpStatusCode.TooManyRequests

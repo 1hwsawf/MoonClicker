@@ -706,3 +706,8 @@
   - 治理文档与静态占位检查通过；`:app:testDebugUnitTest`（321/321 全量通过）与 `:app:assembleDebug` 全部通过。
 - **【遗留/下一步建议】**
   - **P1**：推进 `AUD-D2 [P1]` Workbench 未配对/Token 失效友好降级与路由回归覆盖（补全 `/scripts`、`/vision`、`/repl`、`/mcp` 在异常输入、路径穿越与空目录时的契约测试）。
+
+### 2026-12-23 — v1.1.48 (AUD-D2 [P1] Workbench 未配对/Token 失效友好降级与路由回归覆盖)
+- `WorkbenchServer.kt`：鉴权拦截器升级为结构化 JSON 错误（区分 `NOT_PAIRED`/`TOKEN_MISSING`/`TOKEN_INVALID` 并附带 `paired`/`pairingActive`/`hint` 与 `WWW-Authenticate` 头），新增免鉴权 `GET /auth/status` 探针，鉴权失败与配对事件自动落盘到 `PersistentLogStore`（`_system_workbench`）。
+- `WorkbenchVisionRoutes.kt` / `WorkbenchReplRoutes.kt`：修复 `/vision-test` 图像路径穿越漏洞（拦截绝对路径与 `..`/`\` 并收口到 `SafePath.resolve`）、校验正整数 ROI，加固 `/templates` 与 `/repl/open` 的 `scriptId`/模板名校验。
+- `WorkbenchRouteResilienceContractTest.kt`：新增未配对/缺 Token/吊销 Token 降级与 `/scripts`/`/vision`/`/repl`/`/mcp` 路径穿越、空目录、异常入参回归契约测试；324/324 单测通过。
