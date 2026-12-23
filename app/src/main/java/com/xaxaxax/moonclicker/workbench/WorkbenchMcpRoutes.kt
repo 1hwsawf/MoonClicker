@@ -11,6 +11,8 @@ import com.xaxaxax.moonclicker.permission.SystemHealthService
 import com.xaxaxax.moonclicker.script.ScriptStartOutcome
 import com.xaxaxax.moonclicker.script.CronExpression
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.script.RunExitReason
+import com.xaxaxax.moonclicker.script.ScriptRunHistoryFormatter
 import com.xaxaxax.moonclicker.script.ScheduleController
 import com.xaxaxax.moonclicker.script.ScheduleConflictPolicy
 import com.xaxaxax.moonclicker.script.ScheduleMode
@@ -81,10 +83,11 @@ fun Route.mcpRoutes(
     subscriptionController: SubscriptionController? = null,
     overlayStateController: OverlayStateController? = null,
     systemHealthController: SystemHealthController? = null,
+    runHistoryController: ScriptRunHistoryController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
     onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, onScriptSourceChanged, onTemplateChanged)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, runHistoryController, onScriptSourceChanged, onTemplateChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -186,6 +189,7 @@ private class McpTools(
     private val subscriptionController: SubscriptionController? = null,
     private val overlayStateController: OverlayStateController? = null,
     private val systemHealthController: SystemHealthController? = null,
+    private val runHistoryController: ScriptRunHistoryController? = null,
     private val onScriptSourceChanged: (String) -> Unit = {},
     private val onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
@@ -892,6 +896,51 @@ private class McpTools(
                     SystemHealthFormatter.formatText(snapshot, recentLogs)
                 }
                 text(body)
+            }
+        }
+
+        if (runHistoryController != null) {
+            tool(
+                "get_script_run_history",
+                "Inspect persisted execution history and aggregate statistics (total runs, success rate, average duration, trigger source, and exit reasons) for a script.",
+                {
+                    string("scriptId", "Script id from list_scripts.", required = true)
+                    int("limit", "Maximum recent run records to return (default 20, max 200).")
+                    string("exitReason", "Optional filter by exit reason: NORMAL, MANUAL_STOP, SCHEDULED_STOP, TIMEOUT, CRASH, START_FAILED, APP_INTERRUPTED, or RUNNING.")
+                    string("format", "Output format: 'text' (default) or 'json'.")
+                },
+            ) { args ->
+                val scriptId = args.requireString("scriptId")
+                val limit = (args.int("limit") ?: 20).coerceIn(1, 200)
+                val format = (args.string("format") ?: "text").trim().lowercase()
+                if (format != "text" && format != "json") {
+                    throw ToolError("Invalid format: $format (expected 'text' or 'json')")
+                }
+                val reasonFilter = args.string("exitReason")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                    RunExitReason.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                        ?: throw ToolError("Invalid exitReason: $raw")
+                }
+                val stats = runHistoryController.computeStats(scriptId)
+                val runs = runHistoryController.listRuns(scriptId, limit = limit, exitReason = reasonFilter)
+                val body = if (format == "json") {
+                    ScriptRunHistoryFormatter.toJson(stats, runs).toString()
+                } else {
+                    ScriptRunHistoryFormatter.formatText(stats, runs)
+                }
+                text(body)
+            }
+
+            tool(
+                "clear_script_run_history",
+                "Clear all persisted run history records for a script.",
+                {
+                    string("scriptId", "Script id from list_scripts.", required = true)
+                },
+            ) { args ->
+                val scriptId = args.requireString("scriptId")
+                val cleared = runHistoryController.clear(scriptId)
+                logStore?.appendSystem(scriptId, "HISTORY", "已通过 MCP 清空运行历史 (deleted=$cleared)")
+                text("Cleared run history for $scriptId (deleted=$cleared)")
             }
         }
     }

@@ -90,6 +90,7 @@ class ScriptSession @Inject constructor(
     private val ocrManager: OcrManager,
     private val logStore: PersistentLogStore,
     private val displayReclaimer: VirtualDisplayReclaimer,
+    private val runHistoryStore: ScriptRunHistoryStore,
 ) {
     private data class Run(val script: Script, val displayId: Int, val engine: ScriptEngine)
 
@@ -167,12 +168,22 @@ class ScriptSession @Inject constructor(
     /** 每支腳本最後一次執行的 log 轉送。換下一次執行時取消。 */
     private val logJobs = HashMap<String, Job>()
 
+    /** 每支腳本最後一次執行的終態監聽，用於自動落盤結束時間與退出原因。 */
+    private val historyJobs = HashMap<String, Job>()
+
+    /** 主動觸發停止時預先標記的退出原因（手動/定時/超時）。 */
+    private val pendingStopReasons = java.util.concurrent.ConcurrentHashMap<String, RunExitReason>()
+
     init {
         displayReclaimer.registerActiveDisplayProvider {
             runs.value.values.filter { it.engine.isRunning }.map { it.displayId }.toSet()
         }
-        // 启动自愈：自动回收上次异常退出/强杀遗留的脚本虚拟屏与镜像租约（不误伤用户手动创建的空闲屏）
+        // 启动自愈：自动收敛上次进程异常退出遗留的 RUNNING 运行历史记录，并回收孤儿虚拟屏/镜像租约
         scope.launch {
+            runCatching {
+                val recovered = runHistoryStore.recoverInterruptedRuns()
+                if (recovered > 0) Timber.i("Recovered %d interrupted script run history records", recovered)
+            }.onFailure { Timber.w(it, "Startup run history recovery failed") }
             runCatching { displayReclaimer.reclaimOrphans(trigger = "app_startup", includeAllIdleManaged = false) }
                 .onFailure { Timber.w(it, "Startup orphan display reclaim failed") }
         }
@@ -240,14 +251,22 @@ class ScriptSession @Inject constructor(
         return script.display?.let { ScriptTarget.NewVirtual(it) } ?: ScriptTarget.PhysicalDisplay
     }
 
-    fun start(script: Script, target: ScriptTarget = defaultTargetFor(script)) {
-        scope.launch { run(script, target) }
+    fun start(
+        script: Script,
+        target: ScriptTarget = defaultTargetFor(script),
+        triggerSource: RunTriggerSource = RunTriggerSource.MANUAL,
+    ) {
+        scope.launch { run(script, target, triggerSource) }
     }
 
     /** 啟動並等到引擎答覆。失敗原因也會記在 [states] 裡給畫面顯示。 */
-    suspend fun run(script: Script, target: ScriptTarget = defaultTargetFor(script)): ScriptStartOutcome =
+    suspend fun run(
+        script: Script,
+        target: ScriptTarget = defaultTargetFor(script),
+        triggerSource: RunTriggerSource = RunTriggerSource.MANUAL,
+    ): ScriptStartOutcome =
         startMutex.withLock {
-            val outcome = launchRun(script, target)
+            val outcome = launchRun(script, target, triggerSource)
             startFailures.update { failures ->
                 when (outcome) {
                     is ScriptStartOutcome.Started -> failures - script.id
@@ -260,9 +279,17 @@ class ScriptSession @Inject constructor(
             outcome
         }
 
-    private suspend fun launchRun(script: Script, target: ScriptTarget): ScriptStartOutcome {
+    private suspend fun launchRun(
+        script: Script,
+        target: ScriptTarget,
+        triggerSource: RunTriggerSource,
+    ): ScriptStartOutcome {
         if (isRunning(script.id)) return ScriptStartOutcome.AlreadyRunning
-        if (script.uniqueId == null) return ScriptStartOutcome.Failed("Script is missing a uniqueId in script.json")
+        if (script.uniqueId == null) {
+            val msg = "Script is missing a uniqueId in script.json"
+            runHistoryStore.recordStartFailure(script.id, script.name, -1, triggerSource, msg)
+            return ScriptStartOutcome.Failed(msg)
+        }
 
         val result = shizukuManager.withService { service ->
             val displayId = resolveDisplay(service, target)
@@ -296,7 +323,15 @@ class ScriptSession @Inject constructor(
             )
             when (started) {
                 is ScriptStartResult.Started -> {
-                    forwardLog(started.engine)
+                    pendingStopReasons.remove(script.id)
+                    val record = runHistoryStore.recordStart(
+                        scriptId = script.id,
+                        scriptName = script.name,
+                        displayId = displayId,
+                        triggerSource = triggerSource,
+                    )
+                    forwardLog(started.engine, triggerSource)
+                    observeRunCompletion(script.id, record.runId, started.engine)
                     lastLaunched = script to target
                     runs.update { it + (script.id to Run(script, displayId, started.engine)) }
                 }
@@ -304,19 +339,55 @@ class ScriptSession @Inject constructor(
                 is ScriptStartResult.DisplayBusy ->
                     return@withService ScriptStartOutcome.DisplayBusy(started.displayId, started.scriptId)
 
-                is ScriptStartResult.Failed -> return@withService ScriptStartOutcome.Failed(started.message)
+                is ScriptStartResult.Failed -> {
+                    runHistoryStore.recordStartFailure(script.id, script.name, displayId, triggerSource, started.message)
+                    return@withService ScriptStartOutcome.Failed(started.message)
+                }
             }
             if (target.hasVision && settings.autoOpenFullscreen.value) openFullscreen(displayId)
             ScriptStartOutcome.Started
         }
-        return result.getOrElse { ScriptStartOutcome.Failed("Shizuku service unavailable") }
+        return result.getOrElse {
+            val msg = "Shizuku service unavailable"
+            runHistoryStore.recordStartFailure(script.id, script.name, -1, triggerSource, msg)
+            ScriptStartOutcome.Failed(msg)
+        }
+    }
+
+    /** 監聽引擎進入終態（正常完成 / 報錯 / 停止）並自動落盤運行耗時與退出原因。 */
+    private fun observeRunCompletion(scriptId: String, runId: String, engine: ScriptEngine) {
+        historyJobs.remove(scriptId)?.cancel()
+        historyJobs[scriptId] = scope.launch {
+            val terminal = engine.state.map { it.runState }.first { st ->
+                st is EngineRunState.Finished || st is EngineRunState.Error || st is EngineRunState.Stopped
+            }
+            val (reason, errSummary) = when (terminal) {
+                is EngineRunState.Finished -> RunExitReason.NORMAL to null
+                is EngineRunState.Error -> RunExitReason.CRASH to terminal.message
+                is EngineRunState.Stopped -> (pendingStopReasons.remove(scriptId) ?: RunExitReason.MANUAL_STOP) to null
+                else -> RunExitReason.MANUAL_STOP to null
+            }
+            val finished = runHistoryStore.recordFinish(
+                scriptId = scriptId,
+                runId = runId,
+                exitReason = reason,
+                errorSummary = errSummary,
+            )
+            val durStr = finished?.let { ScriptRunHistoryFormatter.formatDuration(it.durationMs) } ?: "0s"
+            val suffix = errSummary?.let { " | $it" }.orEmpty()
+            logStore.appendSystem(scriptId, "SESSION", "脚本结束 (${reason.label}, 耗时 $durStr)$suffix")
+        }
     }
 
     /** 只在 [startMutex] 內呼叫。 */
-    private fun forwardLog(engine: ScriptEngine) {
+    private fun forwardLog(engine: ScriptEngine, triggerSource: RunTriggerSource = RunTriggerSource.MANUAL) {
         val scriptId = engine.run.scriptId
         logJobs.remove(scriptId)?.cancel()
-        val startLine = logStore.appendSystem(scriptId, "SESSION", "脚本启动 (display=${engine.run.displayId})")
+        val startLine = logStore.appendSystem(
+            scriptId,
+            "SESSION",
+            "脚本启动 (display=${engine.run.displayId}, source=${triggerSource.label})",
+        )
         logHistory.update { map ->
             val prev = map[scriptId] ?: logStore.readLines(scriptId, limit = 500).dropLast(1)
             val next = (prev + startLine).takeLast(500)
@@ -339,12 +410,14 @@ class ScriptSession @Inject constructor(
         }
     }
 
-    fun stop(scriptId: String) {
-        logStore.appendSystem(scriptId, "SESSION", "收到停止指令")
+    fun stop(scriptId: String, reason: RunExitReason = RunExitReason.MANUAL_STOP) {
+        pendingStopReasons[scriptId] = reason
+        logStore.appendSystem(scriptId, "SESSION", "收到停止指令 (${reason.label})")
         scope.launch { runs.value[scriptId]?.engine?.stop() }
     }
 
-    fun stopAll() {
+    fun stopAll(reason: RunExitReason = RunExitReason.MANUAL_STOP) {
+        runs.value.keys.forEach { pendingStopReasons[it] = reason }
         scope.launch { runs.value.values.forEach { it.engine.stop() } }
     }
 
@@ -370,7 +443,7 @@ class ScriptSession @Inject constructor(
 
     fun restartLastScript() {
         val (script, target) = lastLaunched ?: return
-        start(script, target)
+        start(script, target, triggerSource = RunTriggerSource.RESTART)
     }
 
     /**
@@ -381,9 +454,14 @@ class ScriptSession @Inject constructor(
      *
      * @param scriptId null 表示全部。
      */
-    suspend fun stopAndAwait(scriptId: String? = null, timeoutMs: Long = 3000) {
+    suspend fun stopAndAwait(
+        scriptId: String? = null,
+        timeoutMs: Long = 3000,
+        reason: RunExitReason = RunExitReason.MANUAL_STOP,
+    ) {
         val targets = runs.value.filterKeys { scriptId == null || it == scriptId }
         if (targets.keys.none(::isRunning)) return
+        targets.keys.forEach { pendingStopReasons[it] = reason }
         targets.values.forEach { it.engine.stop() }
         withTimeoutOrNull(timeoutMs) {
             states.first { map -> targets.keys.none { map[it]?.isRunning == true } }

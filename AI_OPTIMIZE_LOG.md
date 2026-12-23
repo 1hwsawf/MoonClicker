@@ -659,3 +659,28 @@
   - 治理文档与静态占位检查通过；`:app:testDebugUnitTest`（315/315 全量通过）与 `:app:assembleDebug` 全部通过。
 - **【遗留/下一步建议】**
   - **P1**：推进 `AUD-C2 [P1]` 脚本运行历史统计与退出原因持久化（记录开始/结束时间、耗时、触发来源与退出原因，UI 与 MCP 统一可查）。
+
+### 2026-12-23 10:56 (+09:00)
+- **【时间】** 2026-12-23 10:56 (+09:00)
+- **【优先级】** AUD-C2 [P1] 脚本运行历史统计与退出原因持久化（同步关闭 M5-3）
+- **【改动摘要】** 新增 `ScriptRunHistoryStore`（原子落盘 `<files>/script_run_history/<safeId>.json`，上限 200 条滚动保留，启动自愈收敛遗留 `RUNNING` 为 `APP_INTERRUPTED`）与 `ScriptRunHistoryFormatter`；在 `ScriptSession`、`ScriptScheduler`、`FloatingControlService`、`WorkbenchServer` 全链路接入触发来源（手动/定时/MCP/悬浮窗/重跑）与退出原因（正常/手动停/定时停/超时/崩溃/启动失败）自动记录；详情页 `ScriptDetailScreen` 新增运行统计与历史卡片（含清空按钮），MCP 新增对称工具 `get_script_run_history`（支持 `exitReason` 过滤与 `text`/`json` 格式）和 `clear_script_run_history`。版本号递增至 `1.1.46` (`VERSION_CODE=48`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptRunHistoryStore.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptSession.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptScheduler.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/FloatingControlService.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchServer.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpRoutes.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scriptdetail/ScriptDetailViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/scriptdetail/ScriptDetailScreen.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptRunHistoryStoreTest.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptSessionTest.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpParityContractTest.kt`
+  - `AUDIT_BACKLOG.md`
+  - `AI_ROADMAP.md`
+  - `version.properties`
+  - `AI_OPTIMIZE_LOG.md`
+- **【验证结果】**
+  - 治理文档与静态占位检查通过；`:app:testDebugUnitTest`（319/319 全量通过）与 `:app:assembleDebug` 全部通过。
+- **【遗留/下一步建议】**
+  - **P1**：推进 `AUD-C3 [P1]` 崩溃日志与 Lua 异常报告统一归档与 MCP 可读（打通 `CrashLogManager` 与 `LuaErrorDiagnostic`）。

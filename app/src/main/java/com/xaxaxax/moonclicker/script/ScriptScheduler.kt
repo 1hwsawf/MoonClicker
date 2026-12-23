@@ -281,11 +281,11 @@ class ScriptScheduler @Inject constructor(
                 scriptStore.refresh()
                 val script = scriptStore.find(scriptId)
                     ?: return ScriptStartOutcome.Failed("脚本不存在: $scriptId")
-                return scriptSession.run(script, scriptSession.defaultTargetFor(script))
+                return scriptSession.run(script, scriptSession.defaultTargetFor(script), triggerSource = RunTriggerSource.SCHEDULED)
             }
 
             override suspend fun stopAndAwait(scriptId: String) {
-                scriptSession.stopAndAwait(scriptId)
+                scriptSession.stopAndAwait(scriptId, reason = RunExitReason.SCHEDULED_STOP)
             }
         },
         logStore = logStore,
@@ -429,7 +429,12 @@ class ScriptScheduler @Inject constructor(
         }
         Timber.i("Stopping scheduled script %s (%s)", scriptId, reason)
         logStore.appendSystem(scriptId, "SCHEDULER", "$reason：已发送停止指令", nowMs)
-        scriptSession.stop(scriptId)
+        val exitReason = if (reason.contains("超时") || reason.contains("最长运行")) {
+            RunExitReason.TIMEOUT
+        } else {
+            RunExitReason.SCHEDULED_STOP
+        }
+        scriptSession.stop(scriptId, reason = exitReason)
     }
 
     private fun persist(map: Map<String, ScriptSchedule>) {

@@ -21,6 +21,11 @@ import kotlinx.coroutines.SupervisorJob
 import com.xaxaxax.moonclicker.overlay.OverlayMirrorCoordinator
 import com.xaxaxax.moonclicker.overlay.OverlayMirrorState
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.script.RunExitReason
+import com.xaxaxax.moonclicker.script.RunTriggerSource
+import com.xaxaxax.moonclicker.script.ScriptRunHistoryStore
+import com.xaxaxax.moonclicker.script.ScriptRunRecord
+import com.xaxaxax.moonclicker.script.ScriptRunStats
 import com.xaxaxax.moonclicker.shizuku.DisplayReclaimPort
 import com.xaxaxax.moonclicker.shizuku.DisplayReclaimResult
 import com.xaxaxax.moonclicker.shizuku.FileDisplayLeaseStore
@@ -670,5 +675,71 @@ class WorkbenchMcpParityContractTest {
             setBody("""{"jsonrpc":"2.0","id":83,"method":"tools/call","params":{"name":"get_health_status","arguments":{"format":"xml"}}}""")
         }
         assertEquals("true", Json.parseToJsonElement(errResp.bodyAsText()).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `mcp get_script_run_history and clear_script_run_history expose persisted stats and symmetric deletion`() = testApplication {
+        val scriptsRoot = temp.newFolder("scripts_hist_mcp")
+        val logStore = PersistentLogStore.forDirectory(temp.newFolder("hist_mcp_logs"))
+        val historyStore = ScriptRunHistoryStore.forDirectory(temp.newFolder("hist_mcp_store"))
+
+        val r1 = historyStore.recordStart("daily", "Daily", 0, RunTriggerSource.SCHEDULED, startedAtMs = 1_000L)
+        historyStore.recordFinish("daily", r1.runId, RunExitReason.NORMAL, endedAtMs = 21_000L)
+        val r2 = historyStore.recordStart("daily", "Daily", 0, RunTriggerSource.MCP, startedAtMs = 30_000L)
+        historyStore.recordFinish("daily", r2.runId, RunExitReason.TIMEOUT, endedAtMs = 90_000L)
+
+        val historyCtrl = object : ScriptRunHistoryController {
+            override fun listRuns(scriptId: String, limit: Int, exitReason: RunExitReason?): List<ScriptRunRecord> =
+                historyStore.listRuns(scriptId, limit, exitReason)
+            override fun computeStats(scriptId: String): ScriptRunStats =
+                historyStore.computeStats(scriptId)
+            override fun clear(scriptId: String): Boolean =
+                historyStore.clear(scriptId)
+        }
+
+        application {
+            workbenchModule(
+                scriptsRoot = scriptsRoot,
+                scriptRunner = NoopScriptRunner,
+                scriptStream = NoopScriptRunner,
+                logStore = logStore,
+                runHistoryController = historyCtrl,
+            )
+        }
+
+        // 1. 文本格式查询历史与统计
+        val textResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":90,"method":"tools/call","params":{"name":"get_script_run_history","arguments":{"scriptId":"daily"}}}""")
+        }
+        val textBody = Json.parseToJsonElement(textResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(textBody.contains("totalRuns=2"))
+        assertTrue(textBody.contains("successRate=50%"))
+        assertTrue(textBody.contains("TIMEOUT"))
+        assertTrue(textBody.contains("SCHEDULED"))
+
+        // 2. JSON 格式 + exitReason 过滤
+        val jsonResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":91,"method":"tools/call","params":{"name":"get_script_run_history","arguments":{"scriptId":"daily","exitReason":"TIMEOUT","format":"json"}}}""")
+        }
+        val jsonText = Json.parseToJsonElement(jsonResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        val parsed = Json.parseToJsonElement(jsonText).jsonObject
+        assertEquals("2", parsed["stats"]!!.jsonObject["totalRuns"]!!.jsonPrimitive.content)
+        assertEquals(1, parsed["runs"]!!.jsonArray.size)
+        assertEquals("TIMEOUT", parsed["runs"]!!.jsonArray[0].jsonObject["exitReason"]!!.jsonPrimitive.content)
+
+        // 3. 非法 exitReason 返回工具级错误
+        val badResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":92,"method":"tools/call","params":{"name":"get_script_run_history","arguments":{"scriptId":"daily","exitReason":"BOGUS"}}}""")
+        }
+        assertEquals("true", Json.parseToJsonElement(badResp.bodyAsText()).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.content)
+
+        // 4. 对称清空历史并验证落盘日志
+        val clearResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":93,"method":"tools/call","params":{"name":"clear_script_run_history","arguments":{"scriptId":"daily"}}}""")
+        }
+        val clearText = Json.parseToJsonElement(clearResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(clearText.contains("deleted=true"))
+        assertTrue(historyStore.listRuns("daily").isEmpty())
+        assertTrue(logStore.readLines("daily").any { it.contains("HISTORY") })
     }
 }

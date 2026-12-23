@@ -13,6 +13,11 @@ import com.xaxaxax.moonclicker.permission.SystemHealthSnapshot
 import com.xaxaxax.moonclicker.script.ReplManager
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.script.RunExitReason
+import com.xaxaxax.moonclicker.script.RunTriggerSource
+import com.xaxaxax.moonclicker.script.ScriptRunHistoryStore
+import com.xaxaxax.moonclicker.script.ScriptRunRecord
+import com.xaxaxax.moonclicker.script.ScriptRunStats
 import com.xaxaxax.moonclicker.script.ScheduleController
 import com.xaxaxax.moonclicker.script.ScriptLogLine
 import com.xaxaxax.moonclicker.script.ScriptScheduler
@@ -137,6 +142,13 @@ interface SystemHealthController {
     suspend fun inspect(refresh: Boolean = false): SystemHealthSnapshot
 }
 
+/** 脚本运行历史与统计查询/清理控制器（供 MCP `get_script_run_history` / `clear_script_run_history` 与测试复用）。 */
+interface ScriptRunHistoryController {
+    fun listRuns(scriptId: String, limit: Int = 50, exitReason: RunExitReason? = null): List<ScriptRunRecord>
+    fun computeStats(scriptId: String): ScriptRunStats
+    fun clear(scriptId: String): Boolean
+}
+
 interface ScriptStream {
     val logLines: Flow<ScriptLogLine>
     /** 每支執行過的腳本最後的 data，以腳本 id 為鍵；訂閱時要先送出目前的值。 */
@@ -199,6 +211,7 @@ class WorkbenchServer @Inject constructor(
     private val subscriptionManager: ScriptSubscriptionManager,
     private val overlayCoordinator: OverlayMirrorCoordinator,
     private val systemHealthService: SystemHealthService,
+    private val runHistoryStore: ScriptRunHistoryStore,
     val authStore: WorkbenchAuthStore,
 ) {
     private val replRunner = object : ReplRunner {
@@ -215,9 +228,10 @@ class WorkbenchServer @Inject constructor(
 
     private val scriptRunner = object : ScriptRunner {
         override fun isRunning(scriptId: String) = scriptSession.isRunning(scriptId)
-        override suspend fun start(script: Script) = scriptSession.run(script)
+        override suspend fun start(script: Script) =
+            scriptSession.run(script, triggerSource = RunTriggerSource.MCP)
         override suspend fun startOnDisplay(script: Script, displayId: Int) =
-            scriptSession.run(script, ScriptTarget.ExistingVirtual(displayId))
+            scriptSession.run(script, ScriptTarget.ExistingVirtual(displayId), triggerSource = RunTriggerSource.MCP)
         override suspend fun stop(scriptId: String?) = scriptSession.stopAndAwait(scriptId)
         override fun pause(scriptId: String?) = scriptSession.pause(scriptId)
         override fun resume(scriptId: String?) = scriptSession.resume(scriptId)
@@ -338,6 +352,14 @@ class WorkbenchServer @Inject constructor(
                                 overlayCoordinator.forceClearBlackOverlay(reason)
                         },
                         systemHealthController = systemHealthService,
+                        runHistoryController = object : ScriptRunHistoryController {
+                            override fun listRuns(scriptId: String, limit: Int, exitReason: RunExitReason?): List<ScriptRunRecord> =
+                                runHistoryStore.listRuns(scriptId, limit, exitReason)
+                            override fun computeStats(scriptId: String): ScriptRunStats =
+                                runHistoryStore.computeStats(scriptId)
+                            override fun clear(scriptId: String): Boolean =
+                                runHistoryStore.clear(scriptId)
+                        },
                         onScriptSourceChanged = { scriptStore.notifySourceChanged() },
                     )
                 },
@@ -500,6 +522,7 @@ fun Application.workbenchModule(
     subscriptionController: SubscriptionController? = null,
     overlayStateController: OverlayStateController? = null,
     systemHealthController: SystemHealthController? = null,
+    runHistoryController: ScriptRunHistoryController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
     install(WebSockets)
@@ -658,6 +681,7 @@ fun Application.workbenchModule(
             subscriptionController,
             overlayStateController,
             systemHealthController,
+            runHistoryController,
             onScriptSourceChanged = { id ->
                 fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))
                 onScriptSourceChanged(id)

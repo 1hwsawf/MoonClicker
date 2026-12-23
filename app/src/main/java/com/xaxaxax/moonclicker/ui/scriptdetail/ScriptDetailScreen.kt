@@ -69,7 +69,9 @@ import com.xaxaxax.moonclicker.script.CronExpression
 import com.xaxaxax.moonclicker.script.ScheduleMode
 import android.content.Intent
 import androidx.compose.foundation.verticalScroll
+import com.xaxaxax.moonclicker.script.RunExitReason
 import com.xaxaxax.moonclicker.script.ScriptLogExporter
+import com.xaxaxax.moonclicker.script.ScriptRunHistoryFormatter
 import com.xaxaxax.moonclicker.script.ScheduleConflictPolicy
 import com.xaxaxax.moonclicker.script.ScriptSchedule
 import com.xaxaxax.moonclicker.script.ScriptVariable
@@ -237,6 +239,60 @@ fun ScriptDetailScreen(
                             text = statusText(uiState),
                             style = MaterialTheme.typography.bodyMedium,
                         )
+                    }
+                }
+            }
+
+            // 运行历史统计与退出原因
+            item {
+                val stats = uiState.runStats
+                Section("运行统计与历史 (${stats?.totalRuns ?: 0})") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (stats == null || stats.totalRuns == 0) {
+                            Text(
+                                text = "暂无运行历史记录，脚本执行后将自动统计耗时、来源与退出原因",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            Text(
+                                text = "总计 ${stats.totalRuns} 次 · 成功率 ${stats.successRatePercent}% · 平均耗时 ${ScriptRunHistoryFormatter.formatDuration(stats.averageDurationMs)} · 异常 ${stats.crashCount} 次",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 180.dp)
+                                    .background(
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(8.dp),
+                                    )
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                uiState.runHistory.take(10).forEach { rec ->
+                                    val isErr = rec.exitReason == RunExitReason.CRASH || rec.exitReason == RunExitReason.START_FAILED
+                                    val summary = buildString {
+                                        append(ScriptRunHistoryFormatter.formatTime(rec.startedAtMs))
+                                        append(" · ").append(rec.triggerSource.label)
+                                        append(" · ").append(rec.exitReason.label)
+                                        append(" · ").append(ScriptRunHistoryFormatter.formatDuration(rec.durationMs))
+                                        if (!rec.errorSummary.isNullOrBlank()) {
+                                            append(" · ").append(rec.errorSummary)
+                                        }
+                                    }
+                                    Text(
+                                        text = summary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                            OutlinedButton(onClick = viewModel::clearRunHistory) {
+                                Text("清空历史")
+                            }
+                        }
                     }
                 }
             }

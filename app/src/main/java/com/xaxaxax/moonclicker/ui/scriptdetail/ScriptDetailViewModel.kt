@@ -26,6 +26,9 @@ import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.script.ScriptTarget
 import com.xaxaxax.moonclicker.script.ScriptVariable
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.script.ScriptRunHistoryStore
+import com.xaxaxax.moonclicker.script.ScriptRunRecord
+import com.xaxaxax.moonclicker.script.ScriptRunStats
 import com.xaxaxax.moonclicker.script.ScriptVariableRepository
 import com.xaxaxax.moonclicker.script.ScriptVariableRule
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
@@ -54,6 +57,8 @@ data class ScriptDetailUiState(
     val session: ScriptSessionState = ScriptSessionState(),
     val virtualDisplays: List<DisplayInfo> = emptyList(),
     val logs: List<String> = emptyList(),
+    val runHistory: List<ScriptRunRecord> = emptyList(),
+    val runStats: ScriptRunStats? = null,
 )
 
 @HiltViewModel
@@ -64,6 +69,7 @@ class ScriptDetailViewModel @Inject constructor(
     private val session: ScriptSession,
     private val scheduler: ScriptScheduler,
     private val logStore: PersistentLogStore,
+    private val runHistoryStore: ScriptRunHistoryStore,
     private val shizukuManager: ShizukuManager,
 ) : ViewModel() {
 
@@ -83,13 +89,23 @@ class ScriptDetailViewModel @Inject constructor(
         Triple(script, source, schedule)
     }
 
+    private val historyPairFlow = combine(
+        runHistoryStore.historyFlow(scriptId, limit = 20),
+        runHistoryStore.statsFlow(scriptId),
+    ) { history, stats -> history to stats }
+
+    private val runtimePairFlow = combine(
+        session.logsOf(scriptId),
+        historyPairFlow,
+    ) { logs, (history, stats) -> Triple(logs, history, stats) }
+
     val uiState: StateFlow<ScriptDetailUiState> = combine(
         scriptContentFlow,
         session.stateOf(scriptId),
         session.sharedData(scriptId),
         virtualDisplays,
-        session.logsOf(scriptId),
-    ) { (script, source, schedule), sessionState, sharedData, displays, logs ->
+        runtimePairFlow,
+    ) { (script, source, schedule), sessionState, sharedData, displays, (logs, history, stats) ->
         ScriptDetailUiState(
             script = script,
             source = source,
@@ -100,6 +116,8 @@ class ScriptDetailViewModel @Inject constructor(
             session = sessionState,
             virtualDisplays = displays,
             logs = logs,
+            runHistory = history,
+            runStats = stats,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -137,6 +155,11 @@ class ScriptDetailViewModel @Inject constructor(
     }
 
     fun stop() = session.stop(scriptId)
+
+    fun clearRunHistory() {
+        runHistoryStore.clear(scriptId)
+        _message.value = "已清空运行历史记录"
+    }
 
     /** 保存修改后的 Lua 源码。 */
     fun saveSource(newSource: String) {

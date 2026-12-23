@@ -802,7 +802,7 @@ class FloatingControlService : Service() {
             Toast.makeText(this, "暂无可运行的脚本", Toast.LENGTH_SHORT).show()
             return
         }
-        scriptSession.start(target, scriptSession.defaultTargetFor(target))
+        scriptSession.start(target, scriptSession.defaultTargetFor(target), triggerSource = com.xaxaxax.moonclicker.script.RunTriggerSource.FLOATING)
         Toast.makeText(this, "已启动：${target.name}", Toast.LENGTH_SHORT).show()
     }
 
