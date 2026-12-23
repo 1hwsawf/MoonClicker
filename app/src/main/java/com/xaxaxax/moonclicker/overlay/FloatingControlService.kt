@@ -7,9 +7,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Typeface
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -35,6 +38,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -44,6 +48,7 @@ import com.xaxaxax.moonclicker.backend.AccessibilityHealthMonitor
 import com.xaxaxax.moonclicker.backend.MoonClickerAccessibilityService
 import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.core.AppSettings
+import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
@@ -81,6 +86,10 @@ class FloatingControlService : Service() {
     @Inject lateinit var screenshotStore: FloatingScreenshotStore
     @Inject lateinit var appSettings: AppSettings
     @Inject lateinit var overlayCoordinator: OverlayMirrorCoordinator
+    @Inject lateinit var logStore: PersistentLogStore
+
+    private lateinit var logController: FloatingLogConsoleController
+    private val colorPickerController = FloatingColorPickerController(maxSamples = 8)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -93,11 +102,22 @@ class FloatingControlService : Service() {
     private var collapsedCapsule: LinearLayout? = null
     private var collapsedStatusDot: View? = null
 
-    // 展开态：多屏预览 + 四键极简卡片
+    // 展开态：多屏预览 / 实时日志 / 实时取色 + 四键极简卡片
     private var expandedCard: LinearLayout? = null
+    private var modeTabsRow: LinearLayout? = null
+    private var screenTabsScroll: HorizontalScrollView? = null
     private var screenTabsRow: LinearLayout? = null
+    private var previewContainer: FrameLayout? = null
     private var previewImageView: ImageView? = null
     private var previewPlaceholder: TextView? = null
+    private var colorPickerBar: LinearLayout? = null
+    private var colorSwatchDot: View? = null
+    private var colorStatusText: TextView? = null
+    private var logPanel: LinearLayout? = null
+    private var logFilterBtn: TextView? = null
+    private var logPauseBtn: TextView? = null
+    private var logScrollView: ScrollView? = null
+    private var logTextView: TextView? = null
     private var playBtn: MinimalActionButton? = null
     private var pauseBtn: MinimalActionButton? = null
     private var stopBtn: MinimalActionButton? = null
@@ -105,11 +125,15 @@ class FloatingControlService : Service() {
     private var a11yRecoveryBanner: TextView? = null
 
     private var expanded = false
+    private var panelMode: FloatingPanelMode = FloatingPanelMode.PREVIEW
     private var availableDisplayIds: List<Int> = emptyList()
     private var selectedDisplayId: Int = 0
     private var currentPreviewBitmap: Bitmap? = null
+    private var currentPreviewLogicalW: Int = 0
+    private var currentPreviewLogicalH: Int = 0
 
     private var previewJob: Job? = null
+    private var logStreamJob: Job? = null
     private var autoShotJob: Job? = null
     private var dimRunnable: Runnable? = null
     private var selectedScriptId: String? = null
@@ -142,6 +166,7 @@ class FloatingControlService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        logController = FloatingLogConsoleController(logStore)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         ensureChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
@@ -169,6 +194,7 @@ class FloatingControlService : Service() {
     override fun onDestroy() {
         cancelIdleDim()
         stopPreviewLoop()
+        stopLogStreamLoop()
         autoShotJob?.cancel()
         runCatching { unregisterReceiver(volumeReceiver) }
         removeOverlay()
@@ -210,11 +236,15 @@ class FloatingControlService : Service() {
                 val scripts = arr[2] as List<com.xaxaxax.moonclicker.script.Script>
                 val a11yDisconnected = arr[3] as Boolean
 
+                val prevScriptId = selectedScriptId
                 val runningScript = scriptSession.states.value.values.firstOrNull { it.isRunning }?.script
                 if (runningScript != null) {
                     selectedScriptId = runningScript.id
                 } else if (selectedScriptId == null || scripts.none { it.id == selectedScriptId }) {
                     selectedScriptId = scripts.firstOrNull()?.id
+                }
+                if (prevScriptId != selectedScriptId && expanded && panelMode == FloatingPanelMode.LOGS) {
+                    refreshLogConsole()
                 }
 
                 val dotColor = when {
@@ -378,7 +408,7 @@ class FloatingControlService : Service() {
                 setStroke(dp(1), 0x4CE2E8F0)
             }
             elevation = dp(10).toFloat()
-            layoutParams = FrameLayout.LayoutParams(dp(196), FrameLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = FrameLayout.LayoutParams(dp(EXPANDED_CARD_WIDTH_DP), FrameLayout.LayoutParams.WRAP_CONTENT)
         }
 
         // 顶部：多虚拟屏切换标签（屏1 | 屏2 | 屏3）
@@ -497,6 +527,19 @@ class FloatingControlService : Service() {
         controlBar.addView(btnStop, btnLp)
         controlBar.addView(btnHide, btnLp)
 
+        // 模式切换栏（画面 / 日志 / 取色）
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(6)
+            }
+        }
+        modeTabsRow = modeRow
+        card.addView(modeRow)
         card.addView(tabsScroll)
         val recoveryBanner = TextView(this).apply {
             text = "⚠ 无障碍已断连 · 点此恢复"
@@ -527,8 +570,160 @@ class FloatingControlService : Service() {
         }
         a11yRecoveryBanner = recoveryBanner
 
+        // 取色器状态与操作栏（仅在取色模式显示）
+        val swatchDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply {
+                marginEnd = dp(6)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xFF334155.toInt())
+                setStroke(dp(1), 0x88FFFFFF.toInt())
+            }
+        }
+        val colorStatus = TextView(this).apply {
+            text = "点画面取色 · 0点"
+            setTextColor(0xFFE2E8F0.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.MONOSPACE
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val colorInfoRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(4) }
+            addView(swatchDot)
+            addView(colorStatus)
+        }
+        val colorActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(buildMiniPill("复制Lua", 0xFF0EA5E9.toInt()) {
+                wakeCapsule()
+                val snippet = colorPickerController.buildLuaSnippet()
+                if (snippet == null) {
+                    Toast.makeText(this@FloatingControlService, "请先点击画面取色", Toast.LENGTH_SHORT).show()
+                } else {
+                    copyToClipboard("MoonClicker Color Lua", snippet)
+                    Toast.makeText(this@FloatingControlService, "已复制 color.find 代码（${colorPickerController.samples.size}点）", Toast.LENGTH_SHORT).show()
+                }
+            })
+            addView(buildMiniPill("撤销", 0x33FFFFFF) {
+                wakeCapsule()
+                colorPickerController.undoLast()
+                updateColorPickerUi()
+            })
+            addView(buildMiniPill("清空", 0x33FFFFFF) {
+                wakeCapsule()
+                colorPickerController.clear()
+                updateColorPickerUi()
+            })
+        }
+        val colorBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                setColor(0xFF0F172A.toInt())
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), 0x26FFFFFF)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(8) }
+            addView(colorInfoRow)
+            addView(colorActionRow)
+        }
+
+        // 实时日志控制台面板（仅在日志模式显示）
+        val filterBtn = buildMiniPill(logController.filter.label, 0x33FFFFFF) {
+            wakeCapsule()
+            val allFilters = FloatingLogFilter.entries
+            val next = allFilters[(logController.filter.ordinal + 1) % allFilters.size]
+            logController.setFilter(next)
+            logFilterBtn?.text = next.label
+            refreshLogConsole()
+        }
+        val pauseLogBtn = buildMiniPill("暂停", 0x33FFFFFF) {
+            wakeCapsule()
+            val paused = logController.toggleScrollPaused()
+            logPauseBtn?.text = if (paused) "继续" else "暂停"
+            refreshLogConsole()
+        }
+        val copyLogBtn = buildMiniPill("复制", 0x33FFFFFF) {
+            wakeCapsule()
+            val id = selectedScriptId
+            if (id.isNullOrBlank()) {
+                Toast.makeText(this@FloatingControlService, "暂无选中脚本", Toast.LENGTH_SHORT).show()
+            } else {
+                val scriptName = scriptStore.scripts.value.firstOrNull { it.id == id }?.name ?: id
+                val text = logController.formatCopyText(scriptName, id)
+                copyToClipboard("MoonClicker Script Logs", text)
+                Toast.makeText(this@FloatingControlService, "已复制脚本日志", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val clearLogBtn = buildMiniPill("清空", 0x44EF4444) {
+            wakeCapsule()
+            val id = selectedScriptId
+            if (!id.isNullOrBlank()) {
+                scriptSession.clearLogs(id)
+            }
+            logController.clear(id)
+            refreshLogConsole()
+            Toast.makeText(this@FloatingControlService, "已清空持久日志", Toast.LENGTH_SHORT).show()
+        }
+        val logActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(6) }
+            addView(filterBtn)
+            addView(pauseLogBtn)
+            addView(copyLogBtn)
+            addView(clearLogBtn)
+        }
+        val logTv = TextView(this).apply {
+            text = "暂无运行日志"
+            setTextColor(0xFFE2E8F0.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            typeface = Typeface.MONOSPACE
+            setLineSpacing(dp(2).toFloat(), 1.0f)
+        }
+        val logScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(182),
+            )
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                setColor(0xFF0B0F17.toInt())
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), 0x26FFFFFF)
+            }
+            addView(logTv)
+        }
+        val logBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(8) }
+            addView(logActionRow)
+            addView(logScroll)
+        }
+
         card.addView(recoveryBanner)
         card.addView(previewBox)
+        card.addView(colorBar)
+        card.addView(logBox)
         card.addView(controlBar)
 
         container.addView(capsule)
@@ -537,13 +732,24 @@ class FloatingControlService : Service() {
         collapsedCapsule = capsule
         collapsedStatusDot = statusDot
         expandedCard = card
+        screenTabsScroll = tabsScroll
         screenTabsRow = tabsRow
+        previewContainer = previewBox
         previewImageView = previewImg
         previewPlaceholder = placeholder
+        colorPickerBar = colorBar
+        colorSwatchDot = swatchDot
+        colorStatusText = colorStatus
+        logPanel = logBox
+        logFilterBtn = filterBtn
+        logPauseBtn = pauseLogBtn
+        logScrollView = logScroll
+        logTextView = logTv
         playBtn = btnPlay
         pauseBtn = btnPause
         stopBtn = btnStop
         hideBtn = btnHide
+        rebuildModeTabs()
 
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -566,7 +772,11 @@ class FloatingControlService : Service() {
         }
 
         attachDragAndTapHandler(capsule, container, params, toggleOnTap = true)
-        attachDragAndTapHandler(previewBox, container, params, toggleOnTap = false)
+        attachDragAndTapHandler(previewBox, container, params, toggleOnTap = false, onTap = { tapX, tapY ->
+            if (panelMode == FloatingPanelMode.COLOR_PICKER) {
+                sampleColorAtPreviewPoint(tapX, tapY)
+            }
+        })
 
         runCatching {
             windowManager.addView(container, params)
@@ -585,6 +795,7 @@ class FloatingControlService : Service() {
         container: View,
         params: WindowManager.LayoutParams,
         toggleOnTap: Boolean,
+        onTap: ((Float, Float) -> Unit)? = null,
     ) {
         var initialX = 0
         var initialY = 0
@@ -617,8 +828,12 @@ class FloatingControlService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved && toggleOnTap) {
-                        setExpandedState(true)
+                    if (!moved) {
+                        if (toggleOnTap) {
+                            setExpandedState(true)
+                        } else {
+                            onTap?.invoke(event.x, event.y)
+                        }
                     } else if (!expanded) {
                         snapToEdge(container, params)
                     }
@@ -643,15 +858,16 @@ class FloatingControlService : Service() {
             if (expand) {
                 // 展开时确保不超出右侧屏幕边缘
                 val screenW = resources.displayMetrics.widthPixels
-                val cardW = dp(196)
+                val cardW = dp(EXPANDED_CARD_WIDTH_DP)
                 if (params.x + cardW > screenW - dp(8)) {
                     params.x = (screenW - cardW - dp(8)).coerceAtLeast(dp(8))
                 }
                 runCatching { windowManager.updateViewLayout(container, params) }
                 wakeCapsule()
-                startPreviewLoop()
+                applyPanelModeState()
             } else {
                 stopPreviewLoop()
+                stopLogStreamLoop()
                 container.post { snapToEdge(container, params) }
                 scheduleIdleDim()
             }
@@ -693,6 +909,8 @@ class FloatingControlService : Service() {
                 if (frame != null) {
                     val old = currentPreviewBitmap
                     currentPreviewBitmap = frame.bitmap
+                    currentPreviewLogicalW = frame.width
+                    currentPreviewLogicalH = frame.height
                     previewImageView?.setImageBitmap(frame.bitmap)
                     previewPlaceholder?.visibility = View.GONE
                     old?.recycle()
@@ -711,6 +929,152 @@ class FloatingControlService : Service() {
         previewImageView?.setImageBitmap(null)
         currentPreviewBitmap?.recycle()
         currentPreviewBitmap = null
+        currentPreviewLogicalW = 0
+        currentPreviewLogicalH = 0
+    }
+
+    private fun startLogStreamLoop() {
+        stopLogStreamLoop()
+        refreshLogConsole()
+        logStreamJob = scope.launch {
+            logStore.logUpdates.collect { updatedId ->
+                if (!expanded || panelMode != FloatingPanelMode.LOGS) return@collect
+                if (selectedScriptId == null || updatedId == selectedScriptId) {
+                    refreshLogConsole()
+                }
+            }
+        }
+    }
+
+    private fun stopLogStreamLoop() {
+        logStreamJob?.cancel()
+        logStreamJob = null
+    }
+
+    private fun refreshLogConsole() {
+        val tv = logTextView ?: return
+        val lines = logController.loadVisibleLines(selectedScriptId)
+        tv.text = if (lines.isEmpty()) {
+            val suffix = if (logController.filter == FloatingLogFilter.ALL) "" else "（${logController.filter.label}）"
+            "暂无运行日志$suffix"
+        } else {
+            lines.joinToString("\n")
+        }
+        if (!logController.scrollPaused) {
+            logScrollView?.post { logScrollView?.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
+
+    private fun rebuildModeTabs() {
+        val row = modeTabsRow ?: return
+        row.removeAllViews()
+        FloatingPanelMode.entries.forEach { mode ->
+            val selected = mode == panelMode
+            val tab = TextView(this).apply {
+                text = mode.label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextColor(if (selected) 0xFF0F172A.toInt() else 0xFFCBD5E1.toInt())
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                background = GradientDrawable().apply {
+                    setColor(if (selected) 0xFF38BDF8.toInt() else 0x26FFFFFF)
+                    cornerRadius = dp(10).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (mode != FloatingPanelMode.entries.last()) marginEnd = dp(4)
+                }
+                setOnClickListener {
+                    wakeCapsule()
+                    if (panelMode != mode) {
+                        panelMode = mode
+                        rebuildModeTabs()
+                        applyPanelModeState()
+                    }
+                }
+            }
+            row.addView(tab)
+        }
+    }
+
+    private fun applyPanelModeState() {
+        val showPreview = panelMode == FloatingPanelMode.PREVIEW || panelMode == FloatingPanelMode.COLOR_PICKER
+        screenTabsScroll?.visibility = if (showPreview) View.VISIBLE else View.GONE
+        previewContainer?.visibility = if (showPreview) View.VISIBLE else View.GONE
+        colorPickerBar?.visibility = if (panelMode == FloatingPanelMode.COLOR_PICKER) View.VISIBLE else View.GONE
+        logPanel?.visibility = if (panelMode == FloatingPanelMode.LOGS) View.VISIBLE else View.GONE
+
+        if (!expanded) return
+        if (showPreview) {
+            stopLogStreamLoop()
+            if (previewJob == null) startPreviewLoop()
+            if (panelMode == FloatingPanelMode.COLOR_PICKER) updateColorPickerUi()
+        } else {
+            stopPreviewLoop()
+            startLogStreamLoop()
+        }
+    }
+
+    private fun sampleColorAtPreviewPoint(touchX: Float, touchY: Float) {
+        val bmp = currentPreviewBitmap
+        val imgView = previewImageView
+        if (bmp == null || bmp.isRecycled || imgView == null) {
+            Toast.makeText(this, "等待画面加载后再取色", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val mapped = FloatingColorPickerController.mapFitCenterTouchToPixel(
+            touchX = touchX,
+            touchY = touchY,
+            viewWidth = imgView.width,
+            viewHeight = imgView.height,
+            bitmapWidth = bmp.width,
+            bitmapHeight = bmp.height,
+            logicalFrameWidth = currentPreviewLogicalW.takeIf { it > 0 } ?: bmp.width,
+            logicalFrameHeight = currentPreviewLogicalH.takeIf { it > 0 } ?: bmp.height,
+        ) ?: return
+        val (bmpCoord, frameCoord) = mapped
+        val pixel = bmp.getPixel(bmpCoord.first, bmpCoord.second)
+        val sample = colorPickerController.addSample(frameCoord.first, frameCoord.second, pixel)
+        updateColorPickerUi()
+        Toast.makeText(
+            this,
+            "已采点 (${sample.x},${sample.y}) ${sample.rgb.hex}",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    private fun updateColorPickerUi() {
+        val last = colorPickerController.lastSample
+        val count = colorPickerController.samples.size
+        if (last == null) {
+            (colorSwatchDot?.background as? GradientDrawable)?.setColor(0xFF334155.toInt())
+            colorStatusText?.text = "点画面取色 · 0点"
+        } else {
+            val rgbColor = Color.rgb(last.rgb.r, last.rgb.g, last.rgb.b)
+            (colorSwatchDot?.background as? GradientDrawable)?.setColor(rgbColor)
+            colorStatusText?.text = "(${last.x},${last.y}) ${last.rgb.hex} · ${count}点"
+        }
+    }
+
+    private fun buildMiniPill(label: String, bgColor: Int, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextColor(0xFFF8FAFC.toInt())
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            background = GradientDrawable().apply {
+                setColor(bgColor)
+                cornerRadius = dp(8).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(4)
+            }
+            setOnClickListener { onClick() }
+        }
+
+    private fun copyToClipboard(label: String, text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
     }
 
     private fun rebuildScreenTabs(hasVirtualDisplays: Boolean) {
@@ -937,6 +1301,7 @@ class FloatingControlService : Service() {
         private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
         private const val EXTRA_VOLUME_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
         private const val EXTRA_PREV_VOLUME_STREAM_VALUE = "android.media.EXTRA_PREV_VOLUME_STREAM_VALUE"
+        private const val EXPANDED_CARD_WIDTH_DP = 236
         private const val PREVIEW_REFRESH_MS = 750L
         private const val STATIC_POLL_INTERVAL_MS = 1000L
 

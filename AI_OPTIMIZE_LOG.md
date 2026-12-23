@@ -730,3 +730,8 @@
 - **OCR 套件全操作补齐**：支持查看与复制保存目录、配置第三方 ZIP 下载地址、本地 ZIP 侧载导入、导出已安装套件为 ZIP 备份以及二次确认卸载。
 - **皮卡鱼象棋引擎权重全操作补齐**：支持查看与复制权重文件路径、配置第三方 `.nnue`/`.zip` 直链下载、本地导入（支持 `.nnue` 或自动解压 `.zip`）、导出备份与二次确认删除。
 - **自定义插件与扩展组件模块**：新增 `CustomComponentManager` 与设置页区块，支持 ZIP 压缩包导入（防 Zip-Slip 路径穿越并自动读取 manifest）、URL 在线下载导入（可选国内加速）、单文件导入、查看/复制保存目录、导出 ZIP 备份与彻底删除。
+
+## 2026-12-23 · v1.1.52（版本码 54）— AUD-B5 [P1] 清零：悬浮窗实时日志控制台与实时取色器对齐（同步闭环 M4-3/M4-4）
+- **新增 `FloatingDebugToolsController.kt`**：提供 `FloatingLogConsoleController`（复用 `PersistentLogStore` + `ScriptLogExporter`，支持全部/仅错误/调度过滤、暂停滚动冻结快照、导出复制与对称清空）与 `FloatingColorPickerController`（精准处理 `FIT_CENTER` 留白黑边并映射到真实逻辑帧坐标，复用 `ColorSyntaxHelper.formatMultiColorLuaSnippet` 生成标准 `color.find(...)` 多点找色代码）。
+- **改造 `FloatingControlService.kt`**：展开卡片新增「画面 / 日志 / 取色」三模式切换栏，日志模式实时订阅 `PersistentLogStore.logUpdates` 并自动暂停画面拉流省电；取色模式点击实时预览帧即可采点、撤销、清空并一键复制 Lua 代码；收起或销毁时严格取消预览与日志协程。
+- **契约单测与门禁**：新增 `FloatingDebugToolsControllerTest`，覆盖日志过滤/冻结/对称清空与取色坐标映射/Lua 双向解析；静态占位检查、`:app:testDebugUnitTest` 与 `:app:assembleDebug` 全部通过。`AUDIT_BACKLOG.md` 所有 P0/P1 项至此全部清零。

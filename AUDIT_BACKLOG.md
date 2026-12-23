@@ -17,7 +17,7 @@
 - [x] **AUD-B2 [P0] 定时任务控制对 MCP 开放对齐**：在 `WorkbenchMcpRoutes` 新增 `get_script_schedule`、`set_script_schedule`、`remove_script_schedule`，与 App UI 共享同一套 `ScriptScheduler` 启停/时长能力。
 - [x] **AUD-B3 [P0] MCP 脚本配置变量读写对齐**：`ScriptVariableRule` 目前仅在 App 详情页可编辑，需在 MCP 中开放 `get_script_variables` / `set_script_variable` 以便外部 Agent 直接调参。
 - [x] **AUD-B4 [P1] MCP 模板裁剪与写入能力对齐**：MCP 仅能读脚本图片，尚未暴露与 `TemplateStore.write` / `delete` 对齐的模板创建与删除工具。
-- [ ] **AUD-B5 [P1] 悬浮窗实时日志控制台与取色工具对齐**：在悬浮球菜单中落地实时日志面板（复用 `PersistentLogStore`）与实时取色器（复用 `ColorSyntaxHelper`），与 App 端能力一致（同步覆盖 M4-3/M4-4）。
+- [x] **AUD-B5 [P1] 悬浮窗实时日志控制台与取色工具对齐**（v1.1.52 已闭环：新增 `FloatingDebugToolsController`，在 `FloatingControlService` 展开卡片接入「画面 / 日志 / 取色」三模式切换，复用 `PersistentLogStore` 与 `ColorSyntaxHelper` 并通过单测验收）：在悬浮球菜单中落地实时日志面板（复用 `PersistentLogStore`）与实时取色器（复用 `ColorSyntaxHelper`），与 App 端能力一致（同步覆盖 M4-3/M4-4）。
 - [x] **AUD-B6 [P1] MCP 注入通道与权限健康状态查询**：在 MCP 暴露 `get_health_status`（返回当前工作模式、无障碍/Shizuku/Root/电量温控状态），避免远程调用盲目失败。
 
 ## C. 可观测性与持久化底座缺口（黑盒运行 / 重启丢数据）
