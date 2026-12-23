@@ -5,6 +5,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -101,7 +103,7 @@ import java.util.Locale
 /**
  * 脚本详情与编辑页：支持运行/停止、定时运行配置、可视化变量规则与参数修改、以及内嵌 Lua 源码编辑。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ScriptDetailScreen(
     onNavigateBack: () -> Unit,
@@ -153,6 +155,21 @@ fun ScriptDetailScreen(
     }
     var schedTriggerPower by remember(uiState.schedule) {
         mutableStateOf(uiState.schedule?.triggerOnPowerConnected ?: false)
+    }
+    var schedRequireCharging by remember(uiState.schedule) {
+        mutableStateOf(uiState.schedule?.requireCharging ?: false)
+    }
+    var schedRequireWifi by remember(uiState.schedule) {
+        mutableStateOf(uiState.schedule?.requireWifi ?: false)
+    }
+    var schedMaxRetryCount by remember(uiState.schedule) {
+        mutableStateOf(uiState.schedule?.maxRetryCount ?: 0)
+    }
+    var schedRetryDelaySeconds by remember(uiState.schedule) {
+        mutableStateOf(uiState.schedule?.retryDelaySeconds ?: ScriptSchedule.DEFAULT_RETRY_DELAY_SECONDS)
+    }
+    var schedNotifyOnResult by remember(uiState.schedule) {
+        mutableStateOf(uiState.schedule?.notifyOnResult ?: false)
     }
 
     LaunchedEffect(message) {
@@ -601,6 +618,70 @@ fun ScriptDetailScreen(
                             Text("开始充电时自动启动", style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = schedTriggerPower, onCheckedChange = { schedTriggerPower = it })
                         }
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text(
+                            text = "执行条件、失败重试与结果通知",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("仅在充电时允许定时触发", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = schedRequireCharging, onCheckedChange = { schedRequireCharging = it })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("仅在连接 Wi-Fi 时允许定时触发", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = schedRequireWifi, onCheckedChange = { schedRequireWifi = it })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("定时执行结果系统通知", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = schedNotifyOnResult, onCheckedChange = { schedNotifyOnResult = it })
+                        }
+                        Text(
+                            text = "启动失败自动重试次数",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(0, 1, 2, 3, 5).forEach { count ->
+                                FilterChip(
+                                    selected = schedMaxRetryCount == count,
+                                    onClick = { schedMaxRetryCount = count },
+                                    label = { Text(if (count == 0) "不重试" else "${count}次") },
+                                )
+                            }
+                        }
+                        if (schedMaxRetryCount > 0) {
+                            Text(
+                                text = "自动重试间隔",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf(30 to "30秒", 60 to "1分钟", 180 to "3分钟", 300 to "5分钟").forEach { (sec, label) ->
+                                    FilterChip(
+                                        selected = schedRetryDelaySeconds == sec,
+                                        onClick = { schedRetryDelaySeconds = sec },
+                                        label = { Text(label) },
+                                    )
+                                }
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 enabled = (!schedEnabled || cronPreview.isSuccess) && (!schedStopEnabled || stopCronPreview.isSuccess),
@@ -616,6 +697,11 @@ fun ScriptDetailScreen(
                                         triggerOnWifiConnected = schedTriggerWifi,
                                         triggerOnBluetoothConnected = schedTriggerBluetooth,
                                         triggerOnPowerConnected = schedTriggerPower,
+                                        requireCharging = schedRequireCharging,
+                                        requireWifi = schedRequireWifi,
+                                        maxRetryCount = schedMaxRetryCount,
+                                        retryDelaySeconds = schedRetryDelaySeconds,
+                                        notifyOnResult = schedNotifyOnResult,
                                     )
                                 }
                             ) {

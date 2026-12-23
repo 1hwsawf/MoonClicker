@@ -243,6 +243,11 @@ class ScriptDetailViewModel @Inject constructor(
         triggerOnWifiConnected: Boolean = false,
         triggerOnBluetoothConnected: Boolean = false,
         triggerOnPowerConnected: Boolean = false,
+        requireCharging: Boolean = false,
+        requireWifi: Boolean = false,
+        maxRetryCount: Int = 0,
+        retryDelaySeconds: Int = ScriptSchedule.DEFAULT_RETRY_DELAY_SECONDS,
+        notifyOnResult: Boolean = false,
     ) {
         val trimmedStart = cronExpression.trim().ifBlank { ScriptSchedule.DEFAULT_CRON }
         if (enabled) {
@@ -277,6 +282,14 @@ class ScriptDetailViewModel @Inject constructor(
                 triggerOnWifiConnected = triggerOnWifiConnected,
                 triggerOnBluetoothConnected = triggerOnBluetoothConnected,
                 triggerOnPowerConnected = triggerOnPowerConnected,
+                requireCharging = requireCharging,
+                requireWifi = requireWifi,
+                maxRetryCount = maxRetryCount.coerceIn(0, ScriptSchedule.MAX_RETRY_COUNT),
+                retryDelaySeconds = retryDelaySeconds.coerceIn(
+                    ScriptSchedule.MIN_RETRY_DELAY_SECONDS,
+                    ScriptSchedule.MAX_RETRY_DELAY_SECONDS,
+                ),
+                notifyOnResult = notifyOnResult,
             )
         )
         _message.value = when {

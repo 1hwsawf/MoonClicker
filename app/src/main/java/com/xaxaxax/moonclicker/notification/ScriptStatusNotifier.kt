@@ -135,6 +135,21 @@ class ScriptStatusNotifier @Inject constructor(
         notify(PROTECTION_ALERT_NOTIFICATION_ID, notification)
     }
 
+    /** 定时任务执行结果通知（启动成功、失败/重试耗尽、条件未满足跳过或定时/超时停止）。 */
+    fun showScheduleResult(scriptId: String, title: String, detail: String, isSuccess: Boolean) {
+        val icon = if (isSuccess) android.R.drawable.ic_dialog_info else android.R.drawable.ic_dialog_alert
+        val notification = NotificationCompat.Builder(context, MESSAGE_CHANNEL_ID)
+            .setSmallIcon(icon)
+            .setContentTitle(title)
+            .setContentText(detail)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+            .setAutoCancel(true)
+            .setContentIntent(openScriptsIntent())
+            .build()
+        val id = SCHEDULE_RESULT_NOTIFICATION_ID_BASE + (scriptId.hashCode() and 0x3FF)
+        notify(id, notification)
+    }
+
     /** 腳本透過 Lua 的 `device.notify` 發的訊息——與執行狀態分開，不會蓋掉常駐通知。 */
     fun showScriptMessage(title: String, text: String) {
         val notification = NotificationCompat.Builder(context, MESSAGE_CHANNEL_ID)
@@ -218,5 +233,6 @@ class ScriptStatusNotifier @Inject constructor(
         const val STATUS_NOTIFICATION_ID_BASE = 1001
         const val PROTECTION_ALERT_NOTIFICATION_ID = 1999
         const val MESSAGE_NOTIFICATION_ID_BASE = 2000
+        const val SCHEDULE_RESULT_NOTIFICATION_ID_BASE = 3000
     }
 }

@@ -4,6 +4,11 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
+import com.xaxaxax.moonclicker.notification.ScriptStatusNotifier
 import androidx.core.content.edit
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -72,6 +77,20 @@ data class ScriptSchedule(
     val triggerOnBluetoothConnected: Boolean = false,
     /** 系统事件自启动：接入电源开始充电时自动启动脚本。 */
     val triggerOnPowerConnected: Boolean = false,
+    /** 条件约束：仅在充电状态下允许定时触发。 */
+    val requireCharging: Boolean = false,
+    /** 条件约束：仅在连接 Wi-Fi 状态下允许定时触发。 */
+    val requireWifi: Boolean = false,
+    /** 定时启动失败后最大自动重试次数（0 表示不重试，上限 5 次）。 */
+    val maxRetryCount: Int = 0,
+    /** 失败自动重试间隔（秒，默认 60 秒，范围 10..1800）。 */
+    val retryDelaySeconds: Int = DEFAULT_RETRY_DELAY_SECONDS,
+    /** 是否通过系统通知汇报定时任务执行结果（启动成功/失败/重试耗尽/条件跳过/定时停止）。 */
+    val notifyOnResult: Boolean = false,
+    /** 当前已安排的失败重试计数（1..maxRetryCount），0 表示无待重试。 */
+    val pendingRetryCount: Int = 0,
+    /** 下一次失败自动重试的毫秒时间戳，0 表示无待重试。 */
+    val nextRetryAtMs: Long = 0L,
 ) {
     val hasEventTriggers: Boolean
         get() = triggerOnWifiConnected || triggerOnBluetoothConnected || triggerOnPowerConnected
@@ -101,6 +120,7 @@ data class ScriptSchedule(
             if (enabled && nextTriggerAtMs > 0L) add(nextTriggerAtMs)
             if (stopEnabled && nextStopAtMs > 0L) add(nextStopAtMs)
             if (autoStopAtMs > 0L) add(autoStopAtMs)
+            if (nextRetryAtMs > 0L) add(nextRetryAtMs)
         }
         return candidates.minOrNull()
     }
@@ -109,6 +129,10 @@ data class ScriptSchedule(
         const val DEFAULT_CRON = "0 8 * * *"
         const val MAX_DURATION_LIMIT_MINUTES = 24 * 60
         const val DEFAULT_QUEUE_TIMEOUT_MINUTES = 30
+        const val MAX_RETRY_COUNT = 5
+        const val DEFAULT_RETRY_DELAY_SECONDS = 60
+        const val MIN_RETRY_DELAY_SECONDS = 10
+        const val MAX_RETRY_DELAY_SECONDS = 1800
     }
 }
 
@@ -123,6 +147,7 @@ interface ScheduleController {
 /** 单次调度心跳评估结果（纯函数输出，便于单元测试完整覆盖启停对称与超时自停）。 */
 data class ScheduleTickDecision(
     val shouldStart: Boolean = false,
+    val shouldRetry: Boolean = false,
     val shouldStop: Boolean = false,
     val stopReason: String? = null,
     val updatedSchedule: ScriptSchedule,
@@ -286,6 +311,7 @@ class ScriptScheduler @Inject constructor(
     private val scriptStore: ScriptStore,
     private val scriptSession: ScriptSession,
     private val logStore: PersistentLogStore,
+    private val statusNotifier: ScriptStatusNotifier,
 ) : ScheduleController {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -309,6 +335,10 @@ class ScriptScheduler @Inject constructor(
             }
         },
         logStore = logStore,
+        environmentProvider = ScheduleEnvironmentProvider { readEnvironmentSnapshot(context) },
+        resultNotifier = ScheduleResultNotifier { scriptId, title, detail, isSuccess ->
+            statusNotifier.showScheduleResult(scriptId, title, detail, isSuccess)
+        },
     )
 
     init {
@@ -341,7 +371,9 @@ class ScriptScheduler @Inject constructor(
             "更新定时规则: start=${normalized.enabled}(${normalized.effectiveCron()}), " +
                 "stop=${normalized.stopEnabled}(${normalized.stopCronExpression.ifBlank { "-" }}), " +
                 "maxDurationMin=${normalized.maxDurationMinutes}, " +
-                "conflict=${normalized.conflictPolicy.name}, queueTimeoutMin=${normalized.queueTimeoutMinutes}",
+                "conflict=${normalized.conflictPolicy.name}, queueTimeoutMin=${normalized.queueTimeoutMinutes}, " +
+                "cond(charging=${normalized.requireCharging},wifi=${normalized.requireWifi}), " +
+                "retry=${normalized.maxRetryCount}@${normalized.retryDelaySeconds}s, notify=${normalized.notifyOnResult}",
             now,
         )
     }
@@ -369,6 +401,8 @@ class ScriptScheduler @Inject constructor(
                 nextStopAtMs = if (s.stopEnabled) computeNextStopAtMs(s.stopCronExpression, nowMs) else 0L,
                 autoStopAtMs = 0L,
                 queuedAtMs = 0L,
+                pendingRetryCount = 0,
+                nextRetryAtMs = 0L,
             )
         }
         persist(updated)
@@ -386,9 +420,11 @@ class ScriptScheduler @Inject constructor(
                 stopScheduledScript(scriptId, decision.stopReason ?: "定时停止", nowMs)
             }
             if (decision.shouldStart) {
-                dispatchScheduledStartAsync(decision.updatedSchedule, nowMs, fromQueue = false)
+                dispatchScheduledStartAsync(decision.updatedSchedule, nowMs, fromQueue = false, fromFailureRetry = false)
+            } else if (decision.shouldRetry) {
+                dispatchScheduledStartAsync(decision.updatedSchedule, nowMs, fromQueue = false, fromFailureRetry = true)
             } else if (decision.updatedSchedule.queuedAtMs > 0L) {
-                dispatchScheduledStartAsync(decision.updatedSchedule, nowMs, fromQueue = true)
+                dispatchScheduledStartAsync(decision.updatedSchedule, nowMs, fromQueue = true, fromFailureRetry = false)
             }
             if (decision.changed) {
                 updated[scriptId] = decision.updatedSchedule
@@ -416,17 +452,22 @@ class ScriptScheduler @Inject constructor(
         }
     }
 
-    private fun dispatchScheduledStartAsync(schedule: ScriptSchedule, nowMs: Long, fromQueue: Boolean) {
+    private fun dispatchScheduledStartAsync(
+        schedule: ScriptSchedule,
+        nowMs: Long,
+        fromQueue: Boolean,
+        fromFailureRetry: Boolean = false,
+    ) {
         val scriptId = schedule.scriptId
         synchronized(inFlightLock) {
             if (!inFlightDispatches.add(scriptId)) return
         }
         scope.launch {
             try {
-                val result = if (fromQueue) {
-                    conflictCoordinator.processQueuedRetry(schedule, nowMs)
-                } else {
-                    conflictCoordinator.dispatchScheduledStart(schedule, nowMs)
+                val result = when {
+                    fromFailureRetry -> conflictCoordinator.processFailureRetry(schedule, nowMs)
+                    fromQueue -> conflictCoordinator.processQueuedRetry(schedule, nowMs)
+                    else -> conflictCoordinator.dispatchScheduledStart(schedule, nowMs)
                 }
                 Timber.i("Schedule dispatch [%s] status=%s detail=%s", scriptId, result.status, result.detail)
                 val latestMap = _schedules.value
@@ -437,12 +478,15 @@ class ScriptScheduler @Inject constructor(
                     ScheduleDispatchStatus.QUEUED,
                     ScheduleDispatchStatus.SKIPPED_ALREADY_RUNNING,
                     ScheduleDispatchStatus.SKIPPED_DISPLAY_BUSY,
+                    ScheduleDispatchStatus.SKIPPED_CONDITION_UNMET,
                     ScheduleDispatchStatus.QUEUE_EXPIRED,
                     ScheduleDispatchStatus.FAILED -> 0L
                 }
                 val patched = latest.copy(
                     queuedAtMs = result.queuedAtMs,
                     autoStopAtMs = nextAutoStop,
+                    pendingRetryCount = result.pendingRetryCount,
+                    nextRetryAtMs = result.nextRetryAtMs,
                 )
                 if (patched != latest) {
                     val mutable = latestMap.toMutableMap()
@@ -471,6 +515,14 @@ class ScriptScheduler @Inject constructor(
             RunExitReason.SCHEDULED_STOP
         }
         scriptSession.stop(scriptId, reason = exitReason)
+        if (_schedules.value[scriptId]?.notifyOnResult == true) {
+            statusNotifier.showScheduleResult(
+                scriptId = scriptId,
+                title = "定时任务已停止：$scriptId",
+                detail = reason,
+                isSuccess = true,
+            )
+        }
     }
 
     private fun persist(map: Map<String, ScriptSchedule>) {
@@ -499,6 +551,13 @@ class ScriptScheduler @Inject constructor(
                     put("triggerOnWifiConnected", s.triggerOnWifiConnected)
                     put("triggerOnBluetoothConnected", s.triggerOnBluetoothConnected)
                     put("triggerOnPowerConnected", s.triggerOnPowerConnected)
+                    put("requireCharging", s.requireCharging)
+                    put("requireWifi", s.requireWifi)
+                    put("maxRetryCount", s.maxRetryCount)
+                    put("retryDelaySeconds", s.retryDelaySeconds)
+                    put("notifyOnResult", s.notifyOnResult)
+                    put("pendingRetryCount", s.pendingRetryCount)
+                    put("nextRetryAtMs", s.nextRetryAtMs)
                 }
             )
         }
@@ -554,6 +613,14 @@ class ScriptScheduler @Inject constructor(
                     triggerOnWifiConnected = o.optBoolean("triggerOnWifiConnected", false),
                     triggerOnBluetoothConnected = o.optBoolean("triggerOnBluetoothConnected", false),
                     triggerOnPowerConnected = o.optBoolean("triggerOnPowerConnected", false),
+                    requireCharging = o.optBoolean("requireCharging", false),
+                    requireWifi = o.optBoolean("requireWifi", false),
+                    maxRetryCount = o.optInt("maxRetryCount", 0).coerceIn(0, ScriptSchedule.MAX_RETRY_COUNT),
+                    retryDelaySeconds = o.optInt("retryDelaySeconds", ScriptSchedule.DEFAULT_RETRY_DELAY_SECONDS)
+                        .coerceIn(ScriptSchedule.MIN_RETRY_DELAY_SECONDS, ScriptSchedule.MAX_RETRY_DELAY_SECONDS),
+                    notifyOnResult = o.optBoolean("notifyOnResult", false),
+                    pendingRetryCount = o.optInt("pendingRetryCount", 0).coerceIn(0, ScriptSchedule.MAX_RETRY_COUNT),
+                    nextRetryAtMs = o.optLong("nextRetryAtMs", 0L).coerceAtLeast(0L),
                 )
                 out[scriptId] = base
             }
@@ -598,11 +665,17 @@ class ScriptScheduler @Inject constructor(
             val validStop = raw.stopEnabled && stopCron.isNotBlank() && CronExpression.parse(stopCron).isSuccess
             val maxDuration = raw.maxDurationMinutes.coerceIn(0, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES)
             val queueTimeout = raw.queueTimeoutMinutes.coerceIn(1, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES)
+            val maxRetries = raw.maxRetryCount.coerceIn(0, ScriptSchedule.MAX_RETRY_COUNT)
+            val retryDelay = raw.retryDelaySeconds.coerceIn(
+                ScriptSchedule.MIN_RETRY_DELAY_SECONDS,
+                ScriptSchedule.MAX_RETRY_DELAY_SECONDS,
+            )
             val keptQueuedAt = if (raw.enabled && raw.conflictPolicy == ScheduleConflictPolicy.QUEUE) {
                 raw.queuedAtMs.coerceAtLeast(0L)
             } else {
                 0L
             }
+            val keepRetry = (raw.enabled || raw.hasEventTriggers) && maxRetries > 0
             return raw.copy(
                 cronExpression = raw.effectiveCron(),
                 hour = raw.hour.coerceIn(0, 23),
@@ -617,6 +690,10 @@ class ScriptScheduler @Inject constructor(
                 conflictPolicy = raw.conflictPolicy,
                 queuedAtMs = keptQueuedAt,
                 queueTimeoutMinutes = queueTimeout,
+                maxRetryCount = maxRetries,
+                retryDelaySeconds = retryDelay,
+                pendingRetryCount = if (keepRetry) raw.pendingRetryCount.coerceIn(0, maxRetries) else 0,
+                nextRetryAtMs = if (keepRetry) raw.nextRetryAtMs.coerceAtLeast(0L) else 0L,
             )
         }
 
@@ -628,6 +705,7 @@ class ScriptScheduler @Inject constructor(
         fun evaluateTick(schedule: ScriptSchedule, nowMs: Long): ScheduleTickDecision {
             var next = schedule
             var shouldStart = false
+            var shouldRetry = false
             var shouldStop = false
             var stopReason: String? = null
             var changed = false
@@ -679,8 +757,15 @@ class ScriptScheduler @Inject constructor(
                 changed = true
             }
 
+            if (!shouldStart && next.nextRetryAtMs in 1L..nowMs) {
+                shouldRetry = true
+                next = next.copy(nextRetryAtMs = 0L)
+                changed = true
+            }
+
             return ScheduleTickDecision(
                 shouldStart = shouldStart,
+                shouldRetry = shouldRetry,
                 shouldStop = shouldStop,
                 stopReason = stopReason,
                 updatedSchedule = next,
@@ -692,6 +777,30 @@ class ScriptScheduler @Inject constructor(
             val trimmed = stopCronExpression.trim()
             if (trimmed.isEmpty()) return 0L
             return CronExpression.parse(trimmed).getOrNull()?.nextTriggerAfter(nowMs) ?: 0L
+        }
+
+        /** 读取当前设备充电与 Wi-Fi 连接状态，用于定时任务条件约束校验。 */
+        fun readEnvironmentSnapshot(context: Context): ScheduleEnvironmentSnapshot {
+            val isCharging = runCatching {
+                val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+                val plugged = batteryIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+                status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == BatteryManager.BATTERY_STATUS_FULL ||
+                    plugged != 0
+            }.getOrDefault(false)
+
+            val isWifiConnected = runCatching {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val network = cm?.activeNetwork
+                val caps = if (network != null) cm.getNetworkCapabilities(network) else null
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            }.getOrDefault(false)
+
+            return ScheduleEnvironmentSnapshot(
+                isCharging = isCharging,
+                isWifiConnected = isWifiConnected,
+            )
         }
 
         /** 纯函数计算下一次启动触发时间戳（毫秒），便于单元测试验证。 */

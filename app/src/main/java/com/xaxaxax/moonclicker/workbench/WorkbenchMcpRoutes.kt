@@ -631,6 +631,11 @@ private class McpTools(
                     bool("triggerOnWifiConnected", "Auto-start script when WiFi connects (default false).")
                     bool("triggerOnBluetoothConnected", "Auto-start script when a Bluetooth device connects (default false).")
                     bool("triggerOnPowerConnected", "Auto-start script when charging/power connects (default false).")
+                    bool("requireCharging", "Only allow scheduled trigger while device is charging (default false).")
+                    bool("requireWifi", "Only allow scheduled trigger while Wi-Fi is connected (default false).")
+                    int("maxRetryCount", "Max automatic retries after a failed scheduled start (0..5, default 0).")
+                    int("retryDelaySeconds", "Delay in seconds between failure retries (10..1800, default 60).")
+                    bool("notifyOnResult", "Post system notification on scheduled start/failure/stop result (default false).")
                 },
             ) { args ->
                 val scriptId = args.requireString("scriptId")
@@ -658,6 +663,13 @@ private class McpTools(
                 val triggerWifi = args.bool("triggerOnWifiConnected") ?: false
                 val triggerBt = args.bool("triggerOnBluetoothConnected") ?: false
                 val triggerPower = args.bool("triggerOnPowerConnected") ?: false
+                val requireCharging = args.bool("requireCharging") ?: false
+                val requireWifi = args.bool("requireWifi") ?: false
+                val maxRetryCount = (args.int("maxRetryCount") ?: 0)
+                    .coerceIn(0, ScriptSchedule.MAX_RETRY_COUNT)
+                val retryDelaySeconds = (args.int("retryDelaySeconds") ?: ScriptSchedule.DEFAULT_RETRY_DELAY_SECONDS)
+                    .coerceIn(ScriptSchedule.MIN_RETRY_DELAY_SECONDS, ScriptSchedule.MAX_RETRY_DELAY_SECONDS)
+                val notifyOnResult = args.bool("notifyOnResult") ?: false
                 scheduleController.upsert(
                     ScriptSchedule(
                         scriptId = scriptId,
@@ -673,6 +685,11 @@ private class McpTools(
                         triggerOnWifiConnected = triggerWifi,
                         triggerOnBluetoothConnected = triggerBt,
                         triggerOnPowerConnected = triggerPower,
+                        requireCharging = requireCharging,
+                        requireWifi = requireWifi,
+                        maxRetryCount = maxRetryCount,
+                        retryDelaySeconds = retryDelaySeconds,
+                        notifyOnResult = notifyOnResult,
                     )
                 )
                 val saved = scheduleController.getSchedule(scriptId)
@@ -1335,7 +1352,7 @@ private class McpTools(
     private fun JsonObject.duration(default: Long) = (int("durationMs")?.toLong() ?: default).coerceIn(1, MirrorGesture.MAX_DURATION_MS)
 
     private fun formatScheduleSummary(s: ScriptSchedule): String =
-        "${s.scriptId}: start=${s.enabled}(${s.effectiveCron()}) stop=${s.stopEnabled}(${s.stopCronExpression.ifBlank { "-" }}) maxDurationMin=${s.maxDurationMinutes} repeat=${s.repeat} conflict=${s.conflictPolicy.name} queueTimeoutMin=${s.queueTimeoutMinutes} queued=${s.queuedAtMs > 0L} events(wifi=${s.triggerOnWifiConnected},bt=${s.triggerOnBluetoothConnected},power=${s.triggerOnPowerConnected})"
+        "${s.scriptId}: start=${s.enabled}(${s.effectiveCron()}) stop=${s.stopEnabled}(${s.stopCronExpression.ifBlank { "-" }}) maxDurationMin=${s.maxDurationMinutes} repeat=${s.repeat} conflict=${s.conflictPolicy.name} queueTimeoutMin=${s.queueTimeoutMinutes} queued=${s.queuedAtMs > 0L} events(wifi=${s.triggerOnWifiConnected},bt=${s.triggerOnBluetoothConnected},power=${s.triggerOnPowerConnected}) cond(charging=${s.requireCharging},wifi=${s.requireWifi}) retry(max=${s.maxRetryCount},delaySec=${s.retryDelaySeconds},pending=${s.pendingRetryCount}) notify=${s.notifyOnResult}"
 
     private fun formatChannelHealth(snap: ChannelHealthSnapshot, recentLogs: List<String>): String = buildString {
     append("preferred=${snap.preferredMode.name} active=${snap.activeMode.name} degraded=${snap.isDegraded} ")

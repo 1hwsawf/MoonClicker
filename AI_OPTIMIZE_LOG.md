@@ -753,3 +753,8 @@
 - **MCP Schema 契约快照与对称性校验（`McpSchemaContractTest.kt` + `docs/mcp-schema-snapshot.json`）**：覆盖全量 42 个已注册 MCP 工具的 JSON Schema 结构完整性、10 组生命周期启停/读写对称对、`McpAuditStore.AUDITED_WRITE_TOOLS` 100% 精确对齐及快照漂移阻断（支持 `UPDATE_MCP_SNAPSHOT=true` 显式更新）。
 - **修正审计白名单漂移（`McpAuditAndErrors.kt`）**：将 4 处历史漂移工具名对齐为真实注册名（`recover_channel` / `reclaim_orphan_displays` / `sync_subscription` / `clear_black_overlay`）并补录 `clear_script_run_history`。
 - **升级四道门禁脚本（`scripts/verify_gates.sh`）**：拆分为 Gate 1（治理文档/版本号/快照完整性）、Gate 2（静态卫生检查阻断 `TODO()`/`NotImplementedError`/空 `catch`）、Gate 3（MCP Schema 契约 + 342 项全量单测）、Gate 4（`:app:assembleDebug` + 本地 NDK 自动探测）；同步消除 `RootMoonClickerServiceTest` 子进程销毁竞态。`AUDIT_BACKLOG.md` 全部 P0/P1/P2 项至此 100% 清零。
+
+## 2026-12-23 · v1.1.56（版本码 58）— M5-4 [P1] 上线：定时任务充电/Wi-Fi 条件约束、失败自动重试与执行结果通知
+- **调度模型与协调器增强（`ScriptScheduler.kt` / `ScheduleConflictCoordinator.kt`）**：`ScriptSchedule` 向下兼容新增 `requireCharging`、`requireWifi`、`maxRetryCount`（0~5）、`retryDelaySeconds`（10~1800s）、`notifyOnResult` 及持久化重试状态（`pendingRetryCount`/`nextRetryAtMs`），接入 `earliestPendingAlarmMs()` 与 `evaluateTick()` 实现精准唤醒重试及重启清理。
+- **结果通知与环境检测（`ScriptStatusNotifier.kt` / `ScriptScheduler.kt`）**：新增 `showScheduleResult` 汇报定时启动成功、条件不满足跳过、重试耗尽失败与定时/超时停止，通过 `ACTION_BATTERY_CHANGED` 与 `NetworkCapabilities.TRANSPORT_WIFI` 安全读取设备环境。
+- **三端对齐与契约单测**：同步更新 `ScriptDetailViewModel`/`ScriptDetailScreen`（`FlowRow` + `FilterChip` 自适应排版）与 `WorkbenchMcpRoutes`（`set_script_schedule`/`get_script_schedule` 及 `docs/mcp-schema-snapshot.json`），新增 `ScheduleConditionsAndRetryTest`；全部 4 道门禁通过。
