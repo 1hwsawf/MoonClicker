@@ -7,6 +7,9 @@ import com.xaxaxax.moonclicker.backend.ChannelRecoveryResult
 import com.xaxaxax.moonclicker.backend.AccessibilityHealthState
 import com.xaxaxax.moonclicker.backend.ChannelProbeState
 import com.xaxaxax.moonclicker.backend.WorkMode
+import com.xaxaxax.moonclicker.core.CrashLogEntry
+import com.xaxaxax.moonclicker.core.CrashLogManager
+import com.xaxaxax.moonclicker.core.CrashReportKind
 import com.xaxaxax.moonclicker.notification.ProtectionReason
 import com.xaxaxax.moonclicker.permission.DevicePowerThermalStatus
 import com.xaxaxax.moonclicker.permission.HealthSnapshot
@@ -741,5 +744,86 @@ class WorkbenchMcpParityContractTest {
         assertTrue(clearText.contains("deleted=true"))
         assertTrue(historyStore.listRuns("daily").isEmpty())
         assertTrue(logStore.readLines("daily").any { it.contains("HISTORY") })
+    }
+
+    @Test
+    fun `mcp list_crash_reports get_crash_report and clear_crash_reports unify JVM crashes and Lua diagnostics`() = testApplication {
+        val scriptsRoot = temp.newFolder("scripts_crash_mcp")
+        val scriptDir = File(scriptsRoot, "chess").apply { mkdirs() }
+        File(scriptDir, "main.lua").writeText("local x = nil\nlog(x.foo)\n")
+        val crashMgr = CrashLogManager(temp.newFolder("crash_mcp_dir"), maxFiles = 10)
+        crashMgr.writeCrash(
+            threadName = "main",
+            throwable = IllegalStateException("fatal boom"),
+            appVersionName = "1.1.47",
+            appVersionCode = 49,
+            deviceSummary = "TestDev",
+            nowMs = 1_700_000_001_000L,
+        )
+        val luaReport = crashMgr.writeLuaError(
+            scriptId = "chess",
+            scriptName = "Chess",
+            rawError = "main.lua:2: attempt to index local 'x' (a nil value)",
+            scriptDir = scriptDir,
+            displayId = 0,
+            appVersionName = "1.1.47",
+            appVersionCode = 49,
+            deviceSummary = "TestDev",
+            nowMs = 1_700_000_002_000L,
+        )!!
+
+        val crashCtrl = object : CrashReportController {
+            override fun listReports(kind: CrashReportKind?, scriptId: String?, limit: Int): List<CrashLogEntry> =
+                crashMgr.listCrashLogs(kind = kind, scriptId = scriptId, limit = limit)
+            override fun readReport(fileName: String): String? = crashMgr.readCrashLog(fileName)
+            override fun deleteReport(fileName: String): Boolean = crashMgr.deleteCrashLog(fileName)
+            override fun clearAll(): Int = crashMgr.clearAll()
+        }
+
+        application {
+            workbenchModule(
+                scriptsRoot = scriptsRoot,
+                scriptRunner = NoopScriptRunner,
+                scriptStream = NoopScriptRunner,
+                crashReportController = crashCtrl,
+            )
+        }
+
+        // 1. JSON 列表过滤 LUA_ERROR
+        val listResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"list_crash_reports","arguments":{"kind":"LUA_ERROR","scriptId":"chess","format":"json"}}}""")
+        }
+        val listText = Json.parseToJsonElement(listResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        val listJson = Json.parseToJsonElement(listText).jsonObject
+        assertEquals("1", listJson["count"]!!.jsonPrimitive.content)
+        assertEquals(luaReport.name, listJson["reports"]!!.jsonArray[0].jsonObject["fileName"]!!.jsonPrimitive.content)
+
+        // 2. 不传 fileName 自动读取最新报告，包含 Lua 源码上下文
+        val latestResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"get_crash_report","arguments":{}}}""")
+        }
+        val latestText = Json.parseToJsonElement(latestResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(latestText.contains("fileName=${luaReport.name}"))
+        assertTrue(latestText.contains("[定位] main.lua:2"))
+        assertTrue(latestText.contains("log(x.foo)"))
+
+        // 3. 路径穿越应返回 isError=true
+        val travResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"get_crash_report","arguments":{"fileName":"../secret.log"}}}""")
+        }
+        assertEquals("true", Json.parseToJsonElement(travResp.bodyAsText()).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.content)
+
+        // 4. 对称删除单份报告后清空剩余报告
+        val delOne = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":103,"method":"tools/call","params":{"name":"clear_crash_reports","arguments":{"fileName":"${luaReport.name}"}}}""")
+        }
+        assertTrue(Json.parseToJsonElement(delOne.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content.contains("Deleted crash report"))
+        assertEquals(1, crashMgr.listCrashLogs().size)
+
+        val delAll = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":104,"method":"tools/call","params":{"name":"clear_crash_reports","arguments":{}}}""")
+        }
+        assertTrue(Json.parseToJsonElement(delAll.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content.contains("Cleared 1"))
+        assertTrue(crashMgr.listCrashLogs().isEmpty())
     }
 }

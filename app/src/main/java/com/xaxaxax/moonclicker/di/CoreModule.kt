@@ -2,6 +2,7 @@ package com.xaxaxax.moonclicker.di
 
 import android.content.Context
 import com.xaxaxax.moonclicker.core.AppSettings
+import com.xaxaxax.moonclicker.core.CrashLogManager
 import com.xaxaxax.moonclicker.ocr.OcrPack
 import com.xaxaxax.moonclicker.ocr.OcrPackInstaller
 import com.xaxaxax.moonclicker.permission.PermissionManager
@@ -48,6 +49,11 @@ object CoreModule {
     @Provides
     @Singleton
     fun providePermissionManager(@ApplicationContext context: Context) = PermissionManager(context)
+
+    @Provides
+    @Singleton
+    fun provideCrashLogManager(@ApplicationContext context: Context): CrashLogManager =
+        CrashLogManager.forContext(context)
 
     /** 套件必須在 filesDir：`libonnxruntime.so` 放外部儲存會被 linker namespace 拒絕（ADR-0018）。 */
     @Provides

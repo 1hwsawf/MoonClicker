@@ -2,7 +2,9 @@ package com.xaxaxax.moonclicker.script
 
 import android.content.Context
 import android.content.Intent
+import com.xaxaxax.moonclicker.BuildConfig
 import com.xaxaxax.moonclicker.IMoonClickerService
+import com.xaxaxax.moonclicker.core.CrashLogManager
 import com.xaxaxax.moonclicker.engine.ScriptEngine
 import com.xaxaxax.moonclicker.engine.ScriptRun
 import com.xaxaxax.moonclicker.engine.ScriptStartResult
@@ -91,6 +93,7 @@ class ScriptSession @Inject constructor(
     private val logStore: PersistentLogStore,
     private val displayReclaimer: VirtualDisplayReclaimer,
     private val runHistoryStore: ScriptRunHistoryStore,
+    private val crashLogManager: CrashLogManager,
 ) {
     private data class Run(val script: Script, val displayId: Int, val engine: ScriptEngine)
 
@@ -331,7 +334,7 @@ class ScriptSession @Inject constructor(
                         triggerSource = triggerSource,
                     )
                     forwardLog(started.engine, triggerSource)
-                    observeRunCompletion(script.id, record.runId, started.engine)
+                    observeRunCompletion(script, displayId, record.runId, started.engine)
                     lastLaunched = script to target
                     runs.update { it + (script.id to Run(script, displayId, started.engine)) }
                 }
@@ -354,8 +357,9 @@ class ScriptSession @Inject constructor(
         }
     }
 
-    /** 監聽引擎進入終態（正常完成 / 報錯 / 停止）並自動落盤運行耗時與退出原因。 */
-    private fun observeRunCompletion(scriptId: String, runId: String, engine: ScriptEngine) {
+    /** 監聽引擎進入終態（正常完成 / 報錯 / 停止）並自動落盤運行耗時、退出原因與 Lua 異常診斷報告。 */
+    private fun observeRunCompletion(script: Script, displayId: Int, runId: String, engine: ScriptEngine) {
+        val scriptId = script.id
         historyJobs.remove(scriptId)?.cancel()
         historyJobs[scriptId] = scope.launch {
             val terminal = engine.state.map { it.runState }.first { st ->
@@ -366,6 +370,20 @@ class ScriptSession @Inject constructor(
                 is EngineRunState.Error -> RunExitReason.CRASH to terminal.message
                 is EngineRunState.Stopped -> (pendingStopReasons.remove(scriptId) ?: RunExitReason.MANUAL_STOP) to null
                 else -> RunExitReason.MANUAL_STOP to null
+            }
+            if (terminal is EngineRunState.Error) {
+                val reportFile = crashLogManager.writeLuaError(
+                    scriptId = scriptId,
+                    scriptName = script.name,
+                    rawError = terminal.message,
+                    scriptDir = script.dir,
+                    displayId = displayId,
+                    appVersionName = BuildConfig.VERSION_NAME,
+                    appVersionCode = BuildConfig.VERSION_CODE,
+                )
+                if (reportFile != null) {
+                    logStore.appendSystem(scriptId, "CRASH", "已归档 Lua 异常报告: ${reportFile.name}")
+                }
             }
             val finished = runHistoryStore.recordFinish(
                 scriptId = scriptId,

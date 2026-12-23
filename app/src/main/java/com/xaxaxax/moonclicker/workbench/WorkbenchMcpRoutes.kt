@@ -2,6 +2,8 @@ package com.xaxaxax.moonclicker.workbench
 
 import com.xaxaxax.moonclicker.backend.ChannelFailoverController
 import com.xaxaxax.moonclicker.backend.ChannelHealthSnapshot
+import com.xaxaxax.moonclicker.core.CrashLogManager
+import com.xaxaxax.moonclicker.core.CrashReportKind
 import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
 import com.xaxaxax.moonclicker.engine.ReplStatus
 import com.xaxaxax.moonclicker.overlay.FloatingScreenshotStore
@@ -84,10 +86,11 @@ fun Route.mcpRoutes(
     overlayStateController: OverlayStateController? = null,
     systemHealthController: SystemHealthController? = null,
     runHistoryController: ScriptRunHistoryController? = null,
+    crashReportController: CrashReportController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
     onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, runHistoryController, onScriptSourceChanged, onTemplateChanged)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, runHistoryController, crashReportController, onScriptSourceChanged, onTemplateChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -190,6 +193,7 @@ private class McpTools(
     private val overlayStateController: OverlayStateController? = null,
     private val systemHealthController: SystemHealthController? = null,
     private val runHistoryController: ScriptRunHistoryController? = null,
+    private val crashReportController: CrashReportController? = null,
     private val onScriptSourceChanged: (String) -> Unit = {},
     private val onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
@@ -941,6 +945,82 @@ private class McpTools(
                 val cleared = runHistoryController.clear(scriptId)
                 logStore?.appendSystem(scriptId, "HISTORY", "已通过 MCP 清空运行历史 (deleted=$cleared)")
                 text("Cleared run history for $scriptId (deleted=$cleared)")
+            }
+        }
+
+        if (crashReportController != null) {
+            tool(
+                "list_crash_reports",
+                "List archived JVM crash logs and Lua script error diagnostic reports, newest first.",
+                {
+                    string("kind", "Optional filter: 'JVM_CRASH' or 'LUA_ERROR'.")
+                    string("scriptId", "Optional script id filter (for LUA_ERROR reports).")
+                    int("limit", "Maximum reports to return (default 20, max 100).")
+                    string("format", "Output format: 'text' (default) or 'json'.")
+                },
+            ) { args ->
+                val kindFilter = args.string("kind")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                    CrashReportKind.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                        ?: throw ToolError("Invalid kind: $raw (expected JVM_CRASH or LUA_ERROR)")
+                }
+                val scriptId = args.string("scriptId")?.trim()?.takeIf { it.isNotEmpty() }
+                val limit = (args.int("limit") ?: 20).coerceIn(1, 100)
+                val format = (args.string("format") ?: "text").trim().lowercase()
+                if (format != "text" && format != "json") {
+                    throw ToolError("Invalid format: $format (expected 'text' or 'json')")
+                }
+                val entries = crashReportController.listReports(kind = kindFilter, scriptId = scriptId, limit = limit)
+                val body = if (format == "json") {
+                    CrashLogManager.formatEntryListJson(entries).toString()
+                } else {
+                    CrashLogManager.formatEntryListText(entries)
+                }
+                text(body)
+            }
+
+            tool(
+                "get_crash_report",
+                "Read the full diagnostic context (stack trace, Lua source context lines, device & app metadata) of a specific report or the most recent report when fileName is omitted.",
+                {
+                    string("fileName", "Optional report filename from list_crash_reports. Omit to read the latest report.")
+                    string("kind", "Optional filter when reading the latest report: 'JVM_CRASH' or 'LUA_ERROR'.")
+                    string("scriptId", "Optional script id filter when reading the latest LUA_ERROR report.")
+                },
+            ) { args ->
+                val explicitName = args.string("fileName")?.trim()?.takeIf { it.isNotEmpty() }
+                val targetName = if (explicitName != null) {
+                    explicitName
+                } else {
+                    val kindFilter = args.string("kind")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                        CrashReportKind.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                            ?: throw ToolError("Invalid kind: $raw (expected JVM_CRASH or LUA_ERROR)")
+                    }
+                    val scriptId = args.string("scriptId")?.trim()?.takeIf { it.isNotEmpty() }
+                    crashReportController.listReports(kind = kindFilter, scriptId = scriptId, limit = 1)
+                        .firstOrNull()?.fileName
+                        ?: throw ToolError("No matching crash or Lua error reports found")
+                }
+                val content = crashReportController.readReport(targetName)
+                    ?: throw ToolError("Crash report not found or invalid filename: $targetName")
+                text("fileName=$targetName\n$content")
+            }
+
+            tool(
+                "clear_crash_reports",
+                "Delete a specific archived crash/Lua error report by fileName, or clear all reports when fileName is omitted.",
+                {
+                    string("fileName", "Optional report filename to delete. Omit to clear all archived reports.")
+                },
+            ) { args ->
+                val explicitName = args.string("fileName")?.trim()?.takeIf { it.isNotEmpty() }
+                if (explicitName != null) {
+                    val deleted = crashReportController.deleteReport(explicitName)
+                    if (!deleted) throw ToolError("Crash report not found or invalid filename: $explicitName")
+                    text("Deleted crash report: $explicitName")
+                } else {
+                    val removed = crashReportController.clearAll()
+                    text("Cleared $removed crash report(s)")
+                }
             }
         }
     }

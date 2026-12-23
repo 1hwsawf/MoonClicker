@@ -684,3 +684,25 @@
   - 治理文档与静态占位检查通过；`:app:testDebugUnitTest`（319/319 全量通过）与 `:app:assembleDebug` 全部通过。
 - **【遗留/下一步建议】**
   - **P1**：推进 `AUD-C3 [P1]` 崩溃日志与 Lua 异常报告统一归档与 MCP 可读（打通 `CrashLogManager` 与 `LuaErrorDiagnostic`）。
+
+### 2026-12-23 11:34 (+09:00)
+- **【时间】** 2026-12-23 11:34 (+09:00)
+- **【优先级】** AUD-C3 [P1] 崩溃日志与 Lua 异常报告统一归档与 MCP 可读
+- **【改动摘要】** 扩展 `CrashLogManager` 为 Hilt 单例并新增 `CrashReportKind`（`JVM_CRASH` / `LUA_ERROR`）与 `writeLuaError`（接入 `LuaErrorFormatter` 自动提取定位、前后 3 行源码上下文与调用栈），支持按 `kind`/`scriptId` 过滤及单条安全删除（防路径穿越）；在 `ScriptSession` 引擎报错终态自动归档 Lua 异常报告并交叉记录至 `PersistentLogStore`，关于页 `AboutViewModel` 复用同一单例查看；MCP 新增对称工具 `list_crash_reports`、`get_crash_report`（支持缺省读最新）与 `clear_crash_reports`。版本号递增至 `1.1.47` (`VERSION_CODE=49`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/core/CrashLogManager.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/di/CoreModule.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/ui/about/AboutViewModel.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptSession.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchServer.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpRoutes.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/core/CrashLogManagerTest.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptSessionTest.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpParityContractTest.kt`
+  - `AUDIT_BACKLOG.md`
+  - `version.properties`
+  - `AI_OPTIMIZE_LOG.md`
+- **【验证结果】**
+  - 治理文档与静态占位检查通过；`:app:testDebugUnitTest`（321/321 全量通过）与 `:app:assembleDebug` 全部通过。
+- **【遗留/下一步建议】**
+  - **P1**：推进 `AUD-D2 [P1]` Workbench 未配对/Token 失效友好降级与路由回归覆盖（补全 `/scripts`、`/vision`、`/repl`、`/mcp` 在异常输入、路径穿越与空目录时的契约测试）。

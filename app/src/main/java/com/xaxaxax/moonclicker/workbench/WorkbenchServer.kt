@@ -4,6 +4,9 @@ import android.os.Build
 import com.xaxaxax.moonclicker.BuildConfig
 import com.xaxaxax.moonclicker.IMoonClickerService
 import com.xaxaxax.moonclicker.core.AppSettings
+import com.xaxaxax.moonclicker.core.CrashLogEntry
+import com.xaxaxax.moonclicker.core.CrashLogManager
+import com.xaxaxax.moonclicker.core.CrashReportKind
 import com.xaxaxax.moonclicker.core.OcrManager
 import com.xaxaxax.moonclicker.overlay.FloatingScreenshotStore
 import com.xaxaxax.moonclicker.overlay.OverlayMirrorCoordinator
@@ -149,6 +152,14 @@ interface ScriptRunHistoryController {
     fun clear(scriptId: String): Boolean
 }
 
+/** 崩溃日志与 Lua 异常诊断报告统一查询/清理控制器（供 MCP 与测试复用）。 */
+interface CrashReportController {
+    fun listReports(kind: CrashReportKind? = null, scriptId: String? = null, limit: Int = 20): List<CrashLogEntry>
+    fun readReport(fileName: String): String?
+    fun deleteReport(fileName: String): Boolean
+    fun clearAll(): Int
+}
+
 interface ScriptStream {
     val logLines: Flow<ScriptLogLine>
     /** 每支執行過的腳本最後的 data，以腳本 id 為鍵；訂閱時要先送出目前的值。 */
@@ -212,6 +223,7 @@ class WorkbenchServer @Inject constructor(
     private val overlayCoordinator: OverlayMirrorCoordinator,
     private val systemHealthService: SystemHealthService,
     private val runHistoryStore: ScriptRunHistoryStore,
+    private val crashLogManager: CrashLogManager,
     val authStore: WorkbenchAuthStore,
 ) {
     private val replRunner = object : ReplRunner {
@@ -359,6 +371,16 @@ class WorkbenchServer @Inject constructor(
                                 runHistoryStore.computeStats(scriptId)
                             override fun clear(scriptId: String): Boolean =
                                 runHistoryStore.clear(scriptId)
+                        },
+                        crashReportController = object : CrashReportController {
+                            override fun listReports(kind: CrashReportKind?, scriptId: String?, limit: Int): List<CrashLogEntry> =
+                                crashLogManager.listCrashLogs(kind = kind, scriptId = scriptId, limit = limit)
+                            override fun readReport(fileName: String): String? =
+                                crashLogManager.readCrashLog(fileName)
+                            override fun deleteReport(fileName: String): Boolean =
+                                crashLogManager.deleteCrashLog(fileName)
+                            override fun clearAll(): Int =
+                                crashLogManager.clearAll()
                         },
                         onScriptSourceChanged = { scriptStore.notifySourceChanged() },
                     )
@@ -523,6 +545,7 @@ fun Application.workbenchModule(
     overlayStateController: OverlayStateController? = null,
     systemHealthController: SystemHealthController? = null,
     runHistoryController: ScriptRunHistoryController? = null,
+    crashReportController: CrashReportController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
     install(WebSockets)
@@ -682,6 +705,7 @@ fun Application.workbenchModule(
             overlayStateController,
             systemHealthController,
             runHistoryController,
+            crashReportController,
             onScriptSourceChanged = { id ->
                 fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))
                 onScriptSourceChanged(id)
