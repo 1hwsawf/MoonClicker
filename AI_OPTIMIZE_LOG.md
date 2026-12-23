@@ -743,3 +743,8 @@
   - MCP（`WorkbenchMcpRoutes`）：注册 `cleanup_orphan_templates` 工具（默认 `dryRun=true` 预览，`dryRun=false` 执行清理并写入系统日志与文件变更广播）。
   - Workbench HTTP（`WorkbenchVisionRoutes`）：新增 `POST /scripts/{id}/templates/cleanup-orphans` 路由。
 - **契约测试与门禁**：新增 `TemplateOrphanCleanupTest` 并同步更新 `WorkbenchMcpRoutesTest`，全部 339 项单测与 `:app:assembleDebug` 通过。
+
+## 2026-12-23 · v1.1.54（版本码 56）— AUD-C4 [P2] 闭环：MCP 调用审计日志与结构化错误码标准化
+- **新增 `McpAuditAndErrors.kt`**：定义 `McpErrorCode`（`INVALID_ARGUMENT` / `SECURITY_VIOLATION` / `NOT_FOUND` / `CONFLICT` / `SERVICE_UNAVAILABLE` / `EXECUTION_FAILED` / `INTERNAL_ERROR`）与 `McpErrorClassifier`；新增 `@Singleton McpAuditStore`，将 MCP 关键写操作（启停脚本、修改定时、执行 REPL、模板/变量变更、触控注入等）及全部失败调用落盘至 JSONL（支持滚动裁剪与 `pngBase64`/`token`/`password` 敏感参数脱敏）。
+- **接入 `WorkbenchMcpRoutes.kt` & `WorkbenchServer.kt`**：在 `McpTools.call` 统一拦截耗时、错误码与审计落盘，错误响应保留原文本并附带结构化 `errorCode` / `error` 字段；对称开放 MCP `get_mcp_audit_logs` / `clear_mcp_audit_logs` 与 HTTP `GET/DELETE /mcp/audit`。
+- **契约单测与门禁**：新增 `McpAuditAndErrorsTest` 覆盖落盘/脱敏/滚动裁剪/重启恢复/标准化错误码与清空对称性，全量单测与 `:app:assembleDebug` 全部通过。

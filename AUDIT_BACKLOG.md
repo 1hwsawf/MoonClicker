@@ -24,7 +24,7 @@
 - [x] **AUD-C1 [P0] 脚本运行日志默认自动落盘与跨重启可查**：新增 `PersistentLogStore`，`ScriptSession` 与 `ScriptScheduler` 自动落盘写入并滚动裁剪；App 详情页与 MCP `script_logs`（支持关键词过滤）统一读取持久化日志。
 - [x] **AUD-C2 [P1] 脚本运行历史统计与退出原因持久化**：记录每次运行的开始时间、结束时间、耗时、触发来源（手动/定时/MCP）及退出原因（正常/手动停止/定时停止/超时/崩溃），在详情页与 MCP 可查。
 - [x] **AUD-C3 [P1] 崩溃日志与 Lua 异常报告统一归档与 MCP 可读**：打通 `CrashLogManager` 与 `LuaErrorDiagnostic`，支持在 UI 与 MCP 一键查看最近崩溃上下文。
-- [ ] **AUD-C4 [P2] MCP 调用审计日志与错误码标准化**：记录 MCP 关键写操作（启停脚本、修改定时、执行 REPL）审计轨迹，统一结构化错误返回。
+- [x] **AUD-C4 [P2] MCP 调用审计日志与错误码标准化**（v1.1.54 已闭环：新增 `McpAuditStore` JSONL 持久化审计与敏感参数脱敏、7 类 `McpErrorCode` 结构化错误返回，并开放 MCP `get_mcp_audit_logs`/`clear_mcp_audit_logs` 与 HTTP `GET/DELETE /mcp/audit`）：记录 MCP 关键写操作（启停脚本、修改定时、执行 REPL）审计轨迹，统一结构化错误返回。
 
 ## D. 容错、安全与契约测试覆盖缺口
 - [x] **AUD-D1 [P0] 定时任务并发冲突策略补全**：当定时启动触发时若目标显示器被其他脚本占用或本脚本已在运行，支持可配置策略（跳过 / 重启 / 排队）并落盘告警日志。

@@ -90,10 +90,11 @@ fun Route.mcpRoutes(
     systemHealthController: SystemHealthController? = null,
     runHistoryController: ScriptRunHistoryController? = null,
     crashReportController: CrashReportController? = null,
+    auditStore: McpAuditStore? = null,
     onScriptSourceChanged: (String) -> Unit = {},
     onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, runHistoryController, crashReportController, onScriptSourceChanged, onTemplateChanged)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, runHistoryController, crashReportController, auditStore, onScriptSourceChanged, onTemplateChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -197,6 +198,7 @@ private class McpTools(
     private val systemHealthController: SystemHealthController? = null,
     private val runHistoryController: ScriptRunHistoryController? = null,
     private val crashReportController: CrashReportController? = null,
+    private val auditStore: McpAuditStore? = null,
     private val onScriptSourceChanged: (String) -> Unit = {},
     private val onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
@@ -1168,20 +1170,108 @@ private class McpTools(
             }
             text(sb.toString().trimEnd())
         }
+
+        if (auditStore != null) {
+            tool(
+                "get_mcp_audit_logs",
+                "Read persisted MCP audit logs for mutating actions (start/stop script, schedule edits, REPL eval, template/variable edits) and failed tool calls.",
+                {
+                    int("limit", "Maximum number of recent audit records to return (default 50).")
+                    string("tool", "Optional exact tool name filter.")
+                    bool("onlyErrors", "When true, return only failed tool invocations.")
+                },
+            ) { args ->
+                val limit = args.int("limit") ?: McpAuditStore.DEFAULT_READ_LIMIT
+                val toolFilter = args.string("tool")
+                val onlyErrors = args.bool("onlyErrors") ?: false
+                val records = auditStore.readRecent(limit = limit, toolFilter = toolFilter, onlyErrors = onlyErrors)
+                if (records.isEmpty()) {
+                    text("No MCP audit records matched.")
+                } else {
+                    val formatted = records.joinToString("\n") { r ->
+                        val ts = McpAuditStore.formatTimestamp(r.timestampMs)
+                        val status = if (r.success) "OK" else "ERR(${r.errorCode ?: "UNKNOWN"})"
+                        val detailPart = if (r.detail.isNotBlank()) " | ${r.detail}" else ""
+                        "$ts | ${r.category} | ${r.tool} | $status | ${r.durationMs}ms | ${r.argsSummary}$detailPart"
+                    }
+                    text(formatted)
+                }
+            }
+
+            tool(
+                "clear_mcp_audit_logs",
+                "Clear all persisted MCP audit log records.",
+            ) { _ ->
+                auditStore.clear()
+                text("Cleared MCP audit logs")
+            }
+        }
     }
 
     val definitions: JsonArray get() = JsonArray(tools.values.map { it.definition })
 
     fun has(name: String) = name in tools
 
-    suspend fun call(name: String, args: JsonObject): JsonObject =
-        try {
-            tools.getValue(name).run(args)
+    suspend fun call(name: String, args: JsonObject): JsonObject {
+        val startMs = System.currentTimeMillis()
+        return try {
+            val res = tools.getValue(name).run(args)
+            val isErr = (res["isError"] as? JsonPrimitive)?.booleanOrNull == true
+            val errorCode = if (isErr) {
+                val explicit = (res["errorCode"] as? JsonPrimitive)?.contentOrNull
+                explicit?.let { runCatching { McpErrorCode.valueOf(it) }.getOrNull() } ?: McpErrorCode.EXECUTION_FAILED
+            } else {
+                null
+            }
+            val finalRes = if (isErr && res["errorCode"] == null) {
+                val msg = ((res["content"] as? JsonArray)?.firstOrNull() as? JsonObject)
+                    ?.get("text")?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+                buildJsonObject {
+                    res.forEach { (k, v) -> put(k, v) }
+                    put("errorCode", errorCode!!.name)
+                    putJsonObject("error") {
+                        put("code", errorCode.name)
+                        put("message", msg)
+                    }
+                }
+            } else {
+                res
+            }
+            if (auditStore != null && McpAuditStore.shouldAudit(name, failed = isErr)) {
+                val detail = if (isErr) {
+                    ((finalRes["content"] as? JsonArray)?.firstOrNull() as? JsonObject)
+                        ?.get("text")?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+                } else {
+                    ""
+                }
+                auditStore.record(
+                    tool = name,
+                    args = args,
+                    success = !isErr,
+                    durationMs = System.currentTimeMillis() - startMs,
+                    errorCode = errorCode,
+                    detail = detail,
+                )
+            }
+            finalRes
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            errorResult(e.message ?: e.javaClass.simpleName)
+            val code = McpErrorClassifier.classify(e)
+            val msg = e.message ?: e.javaClass.simpleName
+            if (auditStore != null && McpAuditStore.shouldAudit(name, failed = true)) {
+                auditStore.record(
+                    tool = name,
+                    args = args,
+                    success = false,
+                    durationMs = System.currentTimeMillis() - startMs,
+                    errorCode = code,
+                    detail = msg,
+                )
+            }
+            errorResult(msg, code)
         }
+    }
 
     private suspend fun evalInRepl(args: JsonObject): JsonObject = coroutineScope {
         val repl = repl!!
@@ -1323,4 +1413,12 @@ private fun content(vararg items: JsonObject, isError: Boolean = false) = buildJ
 
 private fun text(text: String) = content(textItem(text))
 
-private fun errorResult(message: String) = content(textItem(message), isError = true)
+private fun errorResult(message: String, code: McpErrorCode = McpErrorCode.INTERNAL_ERROR) = buildJsonObject {
+    put("content", JsonArray(listOf(textItem(message))))
+    put("isError", true)
+    put("errorCode", code.name)
+    putJsonObject("error") {
+        put("code", code.name)
+        put("message", message)
+    }
+}

@@ -59,6 +59,7 @@ import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.post
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.WebSockets
@@ -226,6 +227,7 @@ class WorkbenchServer @Inject constructor(
     private val systemHealthService: SystemHealthService,
     private val runHistoryStore: ScriptRunHistoryStore,
     private val crashLogManager: CrashLogManager,
+    private val mcpAuditStore: McpAuditStore,
     val authStore: WorkbenchAuthStore,
 ) {
     private val replRunner = object : ReplRunner {
@@ -345,6 +347,7 @@ class WorkbenchServer @Inject constructor(
                         floatingScreenshots = floatingScreenshots,
                         logStore = logStore,
                         scheduleController = scriptScheduler,
+                        auditStore = mcpAuditStore,
                         displayReclaimController = object : DisplayReclaimController {
                             override suspend fun inspectOrphans(includeAllIdle: Boolean): OrphanDisplayReport =
                                 displayReclaimer.inspectOrphans(includeAllIdleManaged = includeAllIdle)
@@ -617,6 +620,7 @@ fun Application.workbenchModule(
     systemHealthController: SystemHealthController? = null,
     runHistoryController: ScriptRunHistoryController? = null,
     crashReportController: CrashReportController? = null,
+    auditStore: McpAuditStore? = null,
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
     install(WebSockets)
@@ -821,6 +825,7 @@ fun Application.workbenchModule(
             systemHealthController,
             runHistoryController,
             crashReportController,
+            auditStore,
             onScriptSourceChanged = { id ->
                 fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))
                 onScriptSourceChanged(id)
@@ -831,6 +836,22 @@ fun Application.workbenchModule(
                 onScriptSourceChanged(scriptId)
             },
         )
+        get("/mcp/audit") {
+            val store = auditStore
+            if (store == null) {
+                call.respondText("[]", ContentType.Application.Json)
+                return@get
+            }
+            val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: McpAuditStore.DEFAULT_READ_LIMIT
+            val tool = call.request.queryParameters["tool"]
+            val onlyErrors = call.request.queryParameters["onlyErrors"]?.toBooleanStrictOrNull() ?: false
+            val records = store.readRecent(limit = limit, toolFilter = tool, onlyErrors = onlyErrors)
+            call.respondText(Json.encodeToString(records), ContentType.Application.Json)
+        }
+        delete("/mcp/audit") {
+            auditStore?.clear()
+            call.respondText("OK")
+        }
         get("/floating-screenshots/latest") {
             val shot = floatingScreenshots?.latest()
             if (shot == null) {
