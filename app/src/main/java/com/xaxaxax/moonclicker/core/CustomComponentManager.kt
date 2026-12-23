@@ -1,0 +1,489 @@
+package com.xaxaxax.moonclicker.core
+
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import timber.log.Timber
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** 已安装的自定义扩展组件/插件元数据。 */
+@Serializable
+data class CustomComponent(
+    val id: String,
+    val name: String,
+    val version: String = "1.0.0",
+    val description: String = "",
+    val sourceType: String = "ZIP",
+    val sourceUrl: String = "",
+    val dirPath: String = "",
+    val sizeBytes: Long = 0L,
+    val fileCount: Int = 0,
+    val installedAtMs: Long = 0L,
+)
+
+sealed interface ComponentOpState {
+    data object Idle : ComponentOpState
+    data class Working(val message: String, val bytes: Long = 0L, val total: Long = -1L) : ComponentOpState
+    data class Failed(val reason: String) : ComponentOpState
+}
+
+/**
+ * 自定义插件与扩展组件管理器：
+ * - 统一落盘在 `getExternalFilesDir(null)/components/<componentId>/`，外部可见且便于查看/分享。
+ * - 支持 ZIP 压缩包导入、单文件导入、URL 在线下载导入（自动识别 ZIP 或单文件，支持国内加速镜像）、
+ *   打包导出为 ZIP 与彻底删除。
+ */
+@Singleton
+class CustomComponentManager private constructor(
+    val rootDir: File,
+) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(
+        File(context.getExternalFilesDir(null) ?: context.filesDir, "components"),
+    )
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = true
+        encodeDefaults = true
+    }
+
+    private val _components = MutableStateFlow<List<CustomComponent>>(emptyList())
+    val components: StateFlow<List<CustomComponent>> = _components.asStateFlow()
+
+    private val _opState = MutableStateFlow<ComponentOpState>(ComponentOpState.Idle)
+    val opState: StateFlow<ComponentOpState> = _opState.asStateFlow()
+
+    init {
+        refresh()
+    }
+
+    fun refresh() {
+        rootDir.mkdirs()
+        val list = rootDir.listFiles()
+            ?.filter { it.isDirectory && !it.name.endsWith(".tmp") }
+            ?.mapNotNull { readComponent(it) }
+            ?.sortedByDescending { it.installedAtMs }
+            .orEmpty()
+        _components.value = list
+    }
+
+    /** 从 ZIP 输入流安全导入组件（防止路径穿越，自动读取包内 manifest.json / plugin.json 元数据）。 */
+    suspend fun importFromZip(
+        input: InputStream,
+        suggestedName: String,
+        sourceType: String = "ZIP",
+        sourceUrl: String = "",
+    ): Result<CustomComponent> = withContext(Dispatchers.IO) {
+        _opState.value = ComponentOpState.Working("正在导入组件压缩包...")
+        rootDir.mkdirs()
+        val baseName = sanitizeDisplayName(suggestedName.substringBeforeLast('.').ifBlank { "custom_component" })
+        val id = uniqueIdFor(baseName)
+        val staging = File(rootDir, "$id.tmp")
+        staging.deleteRecursively()
+        staging.mkdirs()
+        try {
+            val canonicalRoot = staging.canonicalFile
+            var extractedCount = 0
+            ZipInputStream(input.buffered()).use { zis ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val entry = zis.nextEntry ?: break
+                    val cleanName = entry.name.replace('\\', '/').trimStart('/')
+                    if (cleanName.isBlank() || cleanName.contains("..")) continue
+                    val outFile = File(canonicalRoot, cleanName).canonicalFile
+                    if (!outFile.path.startsWith(canonicalRoot.path + File.separator) && outFile != canonicalRoot) {
+                        throw SecurityException("压缩包包含非法路径：${entry.name}")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            zis.copyTo(fos)
+                        }
+                        extractedCount++
+                    }
+                }
+            }
+            if (extractedCount == 0) {
+                staging.deleteRecursively()
+                val err = IllegalArgumentException("ZIP 压缩包为空或未包含有效文件")
+                _opState.value = ComponentOpState.Failed(err.message ?: "导入失败")
+                return@withContext Result.failure(err)
+            }
+
+            val meta = extractManifestMeta(staging)
+            val target = File(rootDir, id)
+            target.deleteRecursively()
+            if (!staging.renameTo(target)) {
+                staging.copyRecursively(target, overwrite = true)
+                staging.deleteRecursively()
+            }
+
+            val (filesCount, totalBytes) = measureDirectory(target)
+            val component = CustomComponent(
+                id = id,
+                name = meta.name?.ifBlank { null } ?: baseName,
+                version = meta.version?.ifBlank { null } ?: "1.0.0",
+                description = meta.description.orEmpty(),
+                sourceType = sourceType,
+                sourceUrl = sourceUrl,
+                dirPath = target.absolutePath,
+                sizeBytes = totalBytes,
+                fileCount = filesCount,
+                installedAtMs = System.currentTimeMillis(),
+            )
+            writeMetadata(target, component)
+            refresh()
+            _opState.value = ComponentOpState.Idle
+            Result.success(component)
+        } catch (e: CancellationException) {
+            staging.deleteRecursively()
+            _opState.value = ComponentOpState.Idle
+            throw e
+        } catch (t: Throwable) {
+            staging.deleteRecursively()
+            Timber.e(t, "Failed to import component zip")
+            _opState.value = ComponentOpState.Failed(t.message ?: t.javaClass.simpleName)
+            Result.failure(t)
+        }
+    }
+
+    /** 导入单个组件文件（如 .lua / .onnx / .nnue / .so / .json 等）。 */
+    suspend fun importSingleFile(
+        input: InputStream,
+        fileName: String,
+        displayName: String = "",
+        sourceType: String = "FILE",
+        sourceUrl: String = "",
+    ): Result<CustomComponent> = withContext(Dispatchers.IO) {
+        _opState.value = ComponentOpState.Working("正在导入组件文件...")
+        rootDir.mkdirs()
+        val safeFileName = sanitizeFileName(fileName.ifBlank { "component.bin" })
+        val label = sanitizeDisplayName(displayName.ifBlank { safeFileName.substringBeforeLast('.') })
+        val id = uniqueIdFor(label)
+        val target = File(rootDir, id)
+        target.deleteRecursively()
+        target.mkdirs()
+        try {
+            val dest = File(target, safeFileName)
+            FileOutputStream(dest).use { out -> input.copyTo(out) }
+            if (dest.length() <= 0L) {
+                target.deleteRecursively()
+                val err = IllegalArgumentException("导入的文件为空")
+                _opState.value = ComponentOpState.Failed(err.message ?: "导入失败")
+                return@withContext Result.failure(err)
+            }
+            val component = CustomComponent(
+                id = id,
+                name = label,
+                version = "1.0.0",
+                description = "单文件组件：$safeFileName",
+                sourceType = sourceType,
+                sourceUrl = sourceUrl,
+                dirPath = target.absolutePath,
+                sizeBytes = dest.length(),
+                fileCount = 1,
+                installedAtMs = System.currentTimeMillis(),
+            )
+            writeMetadata(target, component)
+            refresh()
+            _opState.value = ComponentOpState.Idle
+            Result.success(component)
+        } catch (e: CancellationException) {
+            target.deleteRecursively()
+            _opState.value = ComponentOpState.Idle
+            throw e
+        } catch (t: Throwable) {
+            target.deleteRecursively()
+            Timber.e(t, "Failed to import single-file component")
+            _opState.value = ComponentOpState.Failed(t.message ?: t.javaClass.simpleName)
+            Result.failure(t)
+        }
+    }
+
+    /**
+     * 通过第三方 URL 下载并导入组件：
+     * - 若为 GitHub 地址且开启 [useDomesticMirror]，自动尝试国内加速镜像回退。
+     * - 自动识别 ZIP 压缩包（按扩展名或 PK 文件头）并解压，否则按单文件入库。
+     */
+    suspend fun importFromUrl(
+        url: String,
+        customName: String = "",
+        useDomesticMirror: Boolean = true,
+    ): Result<CustomComponent> = withContext(Dispatchers.IO) {
+        val candidates = DownloadMirrorResolver.expandSingleUrl(url, useDomesticMirror)
+        if (candidates.isEmpty()) {
+            val err = IllegalArgumentException("请输入有效的 http:// 或 https:// 下载地址")
+            _opState.value = ComponentOpState.Failed(err.message!!)
+            return@withContext Result.failure(err)
+        }
+        rootDir.mkdirs()
+        val tempFile = File(rootDir, "url_download_${System.currentTimeMillis()}.part")
+        var lastError: Throwable? = null
+        var downloadedOk = false
+        try {
+            for ((index, candidate) in candidates.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                _opState.value = ComponentOpState.Working(
+                    message = "正在下载组件（线路 ${index + 1}/${candidates.size}）...",
+                    bytes = 0L,
+                    total = -1L,
+                )
+                try {
+                    downloadToFile(candidate, tempFile) { bytes, total ->
+                        _opState.value = ComponentOpState.Working(
+                            message = "正在下载组件（线路 ${index + 1}/${candidates.size}）...",
+                            bytes = bytes,
+                            total = total,
+                        )
+                    }
+                    downloadedOk = true
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    lastError = t
+                    tempFile.delete()
+                }
+            }
+            if (!downloadedOk) {
+                val msg = lastError?.message ?: "所有下载线路均失败"
+                _opState.value = ComponentOpState.Failed(msg)
+                return@withContext Result.failure(lastError ?: IllegalStateException(msg))
+            }
+
+            val urlFileName = extractFileNameFromUrl(url)
+            val isZip = urlFileName.endsWith(".zip", ignoreCase = true) || hasZipMagicHeader(tempFile)
+            val display = customName.trim().ifBlank { urlFileName.substringBeforeLast('.').ifBlank { "url_component" } }
+            tempFile.inputStream().use { stream ->
+                if (isZip) {
+                    importFromZip(
+                        input = stream,
+                        suggestedName = display,
+                        sourceType = "URL_ZIP",
+                        sourceUrl = url.trim(),
+                    )
+                } else {
+                    importSingleFile(
+                        input = stream,
+                        fileName = urlFileName.ifBlank { "$display.bin" },
+                        displayName = display,
+                        sourceType = "URL_FILE",
+                        sourceUrl = url.trim(),
+                    )
+                }
+            }
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    /** 将指定组件完整打包导出为 ZIP。 */
+    suspend fun exportToZip(componentId: String, output: OutputStream): Result<Int> = withContext(Dispatchers.IO) {
+        val dir = File(rootDir, componentId)
+        if (!dir.isDirectory) {
+            return@withContext Result.failure(IllegalArgumentException("组件目录不存在：$componentId"))
+        }
+        runCatching {
+            var count = 0
+            ZipOutputStream(output.buffered()).use { zos ->
+                dir.walkTopDown().filter { it.isFile }.forEach { file ->
+                    val rel = file.toRelativeString(dir).replace('\\', '/')
+                    zos.putNextEntry(ZipEntry(rel))
+                    file.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                    count++
+                }
+            }
+            count
+        }
+    }
+
+    /** 删除指定自定义组件并清理目录。 */
+    fun delete(componentId: String): Boolean {
+        val dir = File(rootDir, componentId)
+        val ok = !dir.exists() || dir.deleteRecursively()
+        refresh()
+        return ok
+    }
+
+    fun clearError() {
+        if (_opState.value is ComponentOpState.Failed) {
+            _opState.value = ComponentOpState.Idle
+        }
+    }
+
+    private suspend fun downloadToFile(
+        urlStr: String,
+        dest: File,
+        onProgress: (Long, Long) -> Unit,
+    ) {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 45_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "MoonClicker/1.1")
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IllegalStateException("HTTP $code")
+            val total = conn.contentLengthLong
+            var downloaded = 0L
+            var lastEmit = 0L
+            val buf = ByteArray(64 * 1024)
+            conn.inputStream.use { input ->
+                FileOutputStream(dest).use { out ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        downloaded += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= 150L) {
+                            lastEmit = now
+                            onProgress(downloaded, total)
+                        }
+                    }
+                    out.flush()
+                }
+            }
+            onProgress(downloaded, total)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun readComponent(dir: File): CustomComponent? {
+        val metaFile = File(dir, METADATA_FILE)
+        val (fileCount, sizeBytes) = measureDirectory(dir)
+        if (metaFile.isFile) {
+            val parsed = runCatching {
+                json.decodeFromString<CustomComponent>(metaFile.readText(Charsets.UTF_8))
+            }.getOrNull()
+            if (parsed != null) {
+                return parsed.copy(
+                    id = dir.name,
+                    dirPath = dir.absolutePath,
+                    sizeBytes = sizeBytes,
+                    fileCount = fileCount,
+                )
+            }
+        }
+        return CustomComponent(
+            id = dir.name,
+            name = dir.name,
+            dirPath = dir.absolutePath,
+            sizeBytes = sizeBytes,
+            fileCount = fileCount,
+            installedAtMs = dir.lastModified(),
+        )
+    }
+
+    private fun writeMetadata(dir: File, component: CustomComponent) {
+        runCatching {
+            File(dir, METADATA_FILE).writeText(json.encodeToString(component), Charsets.UTF_8)
+        }
+    }
+
+    private data class ManifestMeta(val name: String? = null, val version: String? = null, val description: String? = null)
+
+    private fun extractManifestMeta(dir: File): ManifestMeta {
+        val candidates = listOf("manifest.json", "plugin.json", "component.json")
+        val found = candidates.map { File(dir, it) }.firstOrNull { it.isFile }
+            ?: dir.listFiles()?.firstOrNull { it.isDirectory }?.let { sub ->
+                candidates.map { File(sub, it) }.firstOrNull { it.isFile }
+            }
+            ?: return ManifestMeta()
+        return runCatching {
+            val obj = json.parseToJsonElement(found.readText(Charsets.UTF_8)).jsonObject
+            ManifestMeta(
+                name = obj["name"]?.jsonPrimitive?.content,
+                version = obj["version"]?.jsonPrimitive?.content,
+                description = obj["description"]?.jsonPrimitive?.content,
+            )
+        }.getOrDefault(ManifestMeta())
+    }
+
+    private fun measureDirectory(dir: File): Pair<Int, Long> {
+        var count = 0
+        var bytes = 0L
+        dir.walkTopDown().filter { it.isFile && it.name != METADATA_FILE }.forEach {
+            count++
+            bytes += it.length()
+        }
+        return count to bytes
+    }
+
+    private fun uniqueIdFor(baseName: String): String {
+        val slug = baseName.lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9\\u4e00-\\u9fa5_-]+"), "_")
+            .trim('_')
+            .take(32)
+            .ifBlank { "component" }
+        var candidate = slug
+        var seq = 2
+        while (File(rootDir, candidate).exists()) {
+            candidate = "${slug}_$seq"
+            seq++
+        }
+        return candidate
+    }
+
+    private fun sanitizeDisplayName(raw: String): String =
+        raw.trim().replace(Regex("[\\r\\n\\t]+"), " ").take(48).ifBlank { "自定义组件" }
+
+    private fun sanitizeFileName(raw: String): String =
+        raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_")
+            .ifBlank { "component.bin" }
+
+    private fun extractFileNameFromUrl(url: String): String {
+        val clean = url.substringBefore('?').substringBefore('#').trimEnd('/')
+        return clean.substringAfterLast('/').ifBlank { "component.bin" }
+    }
+
+    private fun hasZipMagicHeader(file: File): Boolean {
+        if (file.length() < 4L) return false
+        return runCatching {
+            file.inputStream().use { input ->
+                val b = ByteArray(4)
+                input.read(b) == 4 && b[0] == 0x50.toByte() && b[1] == 0x4B.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    companion object {
+        private const val METADATA_FILE = ".component_meta.json"
+
+        fun forDirectory(dir: File): CustomComponentManager = CustomComponentManager(dir)
+    }
+}

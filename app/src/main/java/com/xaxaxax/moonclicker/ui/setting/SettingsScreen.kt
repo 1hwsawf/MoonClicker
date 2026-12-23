@@ -240,7 +240,7 @@ private fun SettingsOverviewContent(
                         SettingsMenuRow(
                             icon = Icons.Default.Extension,
                             title = SettingsCategory.COMPONENTS_AND_ENGINES.title,
-                            subtitle = "文字识别 (OCR)、皮卡鱼 NNUE 权重",
+                            subtitle = "国内加速/第三方下载源、OCR、皮卡鱼引擎、自定义插件与组件",
                             onClick = { onNavigateToCategory(SettingsCategory.COMPONENTS_AND_ENGINES) },
                         )
                         HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
@@ -450,8 +450,10 @@ fun SettingsCategoryScreen(
         onShowFloatingNow = viewModel::showFloatingControlNow,
         onHideFloatingNow = viewModel::hideFloatingControlNow,
         onEmulatorAdaptModeChange = viewModel::setEmulatorAdaptMode,
+        mirrorSection = { ComponentMirrorSettingsSection() },
         ocrSection = { OcrSettingsSection() },
         pikafishSection = { PikafishSettingsSection() },
+        customComponentSection = { CustomComponentSection() },
     )
 }
 
@@ -484,8 +486,10 @@ private fun SettingsCategoryContent(
     onShowFloatingNow: () -> Unit = {},
     onHideFloatingNow: () -> Unit = {},
     onEmulatorAdaptModeChange: (Boolean) -> Unit = {},
+    mirrorSection: @Composable () -> Unit = {},
     ocrSection: @Composable () -> Unit = {},
     pikafishSection: @Composable () -> Unit = {},
+    customComponentSection: @Composable () -> Unit = {},
 ) {
     val pullRefreshState = rememberPullToRefreshState()
 
@@ -765,9 +769,13 @@ private fun SettingsCategoryContent(
                     }
 
                     SettingsCategory.COMPONENTS_AND_ENGINES -> {
+                        item { mirrorSection() }
+                        item { HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
                         item { ocrSection() }
                         item { HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
                         item { pikafishSection() }
+                        item { HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+                        item { customComponentSection() }
                     }
 
                     SettingsCategory.GENERAL_AND_DISPLAY -> {

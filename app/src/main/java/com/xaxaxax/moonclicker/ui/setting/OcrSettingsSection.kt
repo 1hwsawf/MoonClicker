@@ -1,9 +1,15 @@
 package com.xaxaxax.moonclicker.ui.setting
 
+import android.net.Uri
 import android.text.format.Formatter
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -12,9 +18,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,13 +46,21 @@ import com.xaxaxax.moonclicker.ocr.OcrPackState
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.ui.component.Section
 import com.xaxaxax.moonclicker.ui.component.SingleChoiceDialog
+import com.xaxaxax.moonclicker.ui.theme.MonoFontFamily
 import com.xaxaxax.moonclicker.ui.theme.SuccessColor
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import jakarta.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 data class OcrSettingsUiState(
     val pack: OcrPackState = OcrPackState.NotInstalled,
@@ -53,37 +69,124 @@ data class OcrSettingsUiState(
     val threads: Int = 0,
     val calibratedThreads: Int = 0,
     val isScriptRunning: Boolean = false,
+    val storageDirPath: String = "",
+    val customDownloadUrl: String = "",
 )
 
 @HiltViewModel
 class OcrSettingsViewModel @Inject constructor(
+    @param:ApplicationContext private val context: android.content.Context,
     private val ocrManager: OcrManager,
     private val appSettings: AppSettings,
     scriptSession: ScriptSession,
 ) : ViewModel() {
 
-    val uiState: StateFlow<OcrSettingsUiState> = combine(
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    private val baseFlow = combine(
         ocrManager.packState,
         ocrManager.calibration,
         appSettings.ocrThreads,
         appSettings.ocrCalibratedThreads,
         scriptSession.isAnyRunning,
     ) { pack, calibration, threads, calibrated, running ->
-        OcrSettingsUiState(pack, calibration, threads, calibrated, running)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), OcrSettingsUiState())
+        OcrSettingsUiState(
+            pack = pack,
+            calibration = calibration,
+            threads = threads,
+            calibratedThreads = calibrated,
+            isScriptRunning = running,
+            storageDirPath = ocrManager.storageDirPath,
+        )
+    }
 
-    fun download() = ocrManager.download()
+    val uiState: StateFlow<OcrSettingsUiState> = combine(
+        baseFlow,
+        appSettings.ocrCustomDownloadUrl,
+    ) { base, customUrl ->
+        base.copy(
+            storageDirPath = ocrManager.storageDirPath,
+            customDownloadUrl = customUrl,
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        OcrSettingsUiState(storageDirPath = ocrManager.storageDirPath),
+    )
+
+    fun download(overrideUrl: String? = null) = ocrManager.download(overrideUrl)
     fun cancelDownload() = ocrManager.cancelDownload()
     fun uninstall() = ocrManager.uninstall()
     fun recalibrate() = ocrManager.recalibrate()
     fun setThreads(threads: Int) = appSettings.setOcrThreads(threads)
+
+    fun setCustomDownloadUrl(url: String) {
+        appSettings.setOcrCustomDownloadUrl(url)
+        _message.value = if (url.isBlank()) "已清空 OCR 第三方下载地址" else "已保存 OCR 第三方下载地址"
+    }
+
+    fun importZipUri(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val tmp = File(context.cacheDir, "ocr_import_${System.currentTimeMillis()}.zip")
+                try {
+                    val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+                        tmp.outputStream().use { out -> input.copyTo(out) }
+                        true
+                    } ?: false
+                    if (!copied) return@withContext Result.failure<Unit>(IllegalStateException("无法读取所选 ZIP 文件"))
+                    ocrManager.importFromZip(tmp)
+                } finally {
+                    tmp.delete()
+                }
+            }
+            _message.value = result.fold(
+                onSuccess = { "OCR 套件导入成功，正在自动校准线程数" },
+                onFailure = { "OCR 套件导入失败：${it.message ?: "校验未通过"}" },
+            )
+        }
+    }
+
+    fun exportZipUri(uri: Uri) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    ocrManager.exportToZip(out)
+                } ?: false
+            }
+            _message.value = if (ok) "已导出 OCR 套件 ZIP 备份" else "导出 OCR 套件失败"
+        }
+    }
+
+    fun consumeMessage() {
+        _message.value = null
+    }
 }
 
-/** 設定頁的「文字辨識」區塊：OCR 套件的下載、刪除、執行緒數與重新測試。 */
+/** 設定頁的「文字辨識」區塊：支持国内镜像/第三方 URL 下载、本地 ZIP 导入、导出备份、路径查看与删除。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsState()
+    val message by viewModel.message.collectAsState()
+    val context = LocalContext.current
     var confirmUninstall by remember { mutableStateOf(false) }
+    var showCustomUrlDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(message) {
+        val text = message ?: return@LaunchedEffect
+        Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+        viewModel.consumeMessage()
+    }
+
+    val importZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri -> uri?.let(viewModel::importZipUri) }
+
+    val exportZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri -> uri?.let(viewModel::exportZipUri) }
 
     Section(name = stringResource(R.string.settings_ocr)) {
         Text(
@@ -91,16 +194,88 @@ fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "保存位置：${state.storageDirPath}",
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = MonoFontFamily,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = {
+                    copyTextToClipboard(context, "OCR Path", state.storageDirPath, "已复制 OCR 保存路径")
+                },
+            ) { Text("复制路径") }
+        }
+        if (state.customDownloadUrl.isNotBlank()) {
+            Text(
+                text = "第三方下载地址：${state.customDownloadUrl}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
         OcrPackStatus(
             state = state,
-            onDownload = viewModel::download,
+            onDownload = { viewModel.download() },
             onCancel = viewModel::cancelDownload,
+            onImportZip = { importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
+            onExportZip = { exportZipLauncher.launch("ocr-pack-arm64-v8a.zip") },
+            onEditCustomUrl = { showCustomUrlDialog = true },
             onUninstall = { confirmUninstall = true },
         )
         if (state.pack is OcrPackState.Installed) {
             OcrThreadsSettingItem(state = state, onChange = viewModel::setThreads)
             OcrCalibration(state = state, onRecalibrate = viewModel::recalibrate)
         }
+    }
+
+    if (showCustomUrlDialog) {
+        var urlDraft by remember(state.customDownloadUrl) { mutableStateOf(state.customDownloadUrl) }
+        AlertDialog(
+            onDismissRequest = { showCustomUrlDialog = false },
+            title = { Text("OCR 第三方下载地址") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "可填写国内网盘直链、自建服务器或代理镜像中的 ocr-pack-arm64-v8a.zip 地址；留空则使用默认国内加速镜像。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = urlDraft,
+                        onValueChange = { urlDraft = it },
+                        label = { Text("ZIP 直链地址") },
+                        placeholder = { Text("https://.../ocr-pack-arm64-v8a.zip") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = urlDraft.trim()
+                        viewModel.setCustomDownloadUrl(trimmed)
+                        showCustomUrlDialog = false
+                        if (trimmed.startsWith("http", ignoreCase = true) && state.pack !is OcrPackState.Installed) {
+                            viewModel.download(overrideUrl = trimmed)
+                        }
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomUrlDialog = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
     }
 
     if (confirmUninstall) {
@@ -112,7 +287,7 @@ fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
                 TextButton(onClick = {
                     confirmUninstall = false
                     viewModel.uninstall()
-                }) { Text(stringResource(R.string.settings_ocr_uninstall)) }
+                }) { Text(stringResource(R.string.settings_ocr_uninstall), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmUninstall = false }) { Text(stringResource(R.string.common_cancel)) }
@@ -121,15 +296,19 @@ fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OcrPackStatus(
     state: OcrSettingsUiState,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
+    onImportZip: () -> Unit,
+    onExportZip: () -> Unit,
+    onEditCustomUrl: () -> Unit,
     onUninstall: () -> Unit,
 ) {
     val context = LocalContext.current
-    Column(modifier = Modifier.padding(vertical = 12.dp)) {
+    Column(modifier = Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (val pack = state.pack) {
             is OcrPackState.Unsupported -> StatusText(
                 stringResource(R.string.settings_ocr_unsupported, pack.abi), MaterialTheme.colorScheme.error,
@@ -137,8 +316,20 @@ private fun OcrPackStatus(
 
             OcrPackState.NotInstalled -> {
                 StatusText(stringResource(R.string.settings_ocr_not_installed), MaterialTheme.colorScheme.onSurfaceVariant)
-                Button(onClick = onDownload, modifier = Modifier.padding(top = 8.dp)) {
-                    Text(stringResource(R.string.settings_ocr_download))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Button(onClick = onDownload) {
+                        Text(stringResource(R.string.settings_ocr_download))
+                    }
+                    OutlinedButton(onClick = onImportZip) {
+                        Text("导入 ZIP")
+                    }
+                    OutlinedButton(onClick = onEditCustomUrl) {
+                        Text("第三方地址")
+                    }
                 }
             }
 
@@ -157,37 +348,58 @@ private fun OcrPackStatus(
                 )
                 if (pack.total > 0) {
                     LinearProgressIndicator(
-                        progress = { pack.bytes.toFloat() / pack.total },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
+                        progress = { (pack.bytes.toFloat() / pack.total).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
                 OutlinedButton(onClick = onCancel) { Text(stringResource(R.string.common_cancel)) }
             }
 
             OcrPackState.Verifying -> {
                 StatusText(stringResource(R.string.settings_ocr_verifying), MaterialTheme.colorScheme.onSurfaceVariant)
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            is OcrPackState.Installed -> Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            is OcrPackState.Installed -> {
                 StatusText(stringResource(R.string.settings_ocr_installed, pack.version), SuccessColor)
-                OutlinedButton(onClick = onUninstall, enabled = !state.isScriptRunning) {
-                    Text(stringResource(R.string.settings_ocr_uninstall))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(onClick = onExportZip) {
+                        Text("导出 ZIP")
+                    }
+                    OutlinedButton(onClick = onImportZip, enabled = !state.isScriptRunning) {
+                        Text("重新导入")
+                    }
+                    OutlinedButton(onClick = onEditCustomUrl) {
+                        Text("第三方地址")
+                    }
+                    OutlinedButton(onClick = onUninstall, enabled = !state.isScriptRunning) {
+                        Text(stringResource(R.string.settings_ocr_uninstall))
+                    }
                 }
             }
 
             is OcrPackState.Failed -> {
                 StatusText(stringResource(R.string.settings_ocr_failed, pack.reason), MaterialTheme.colorScheme.error)
-                Button(onClick = onDownload, modifier = Modifier.padding(top = 8.dp)) {
-                    Text(stringResource(R.string.settings_ocr_retry))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Button(onClick = onDownload) {
+                        Text(stringResource(R.string.settings_ocr_retry))
+                    }
+                    OutlinedButton(onClick = onImportZip) {
+                        Text("导入 ZIP")
+                    }
+                    OutlinedButton(onClick = onEditCustomUrl) {
+                        Text("第三方地址")
+                    }
                 }
             }
         }

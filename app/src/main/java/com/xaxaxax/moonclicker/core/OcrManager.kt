@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.io.File
+import java.io.OutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -27,7 +29,8 @@ sealed interface OcrCalibrationState {
 }
 
 /**
- * OCR 套件的下載與執行緒數校準（ADR-0018）。工作跑在自己的 scope：離開設定頁不會中斷下載。
+ * OCR 套件的下載、離線 ZIP 導入/匯出與執行緒數校準（ADR-0018）。
+ * 工作跑在自己的 scope：離開設定頁不會中斷下載。
  * 安裝完成後自動校準一次；之後由使用者在設定頁重新測試。
  */
 @Singleton
@@ -39,6 +42,12 @@ class OcrManager @Inject constructor(
     private var download: Job? = null
 
     val packState: StateFlow<OcrPackState> = installer.state
+
+    val storageDirPath: String
+        get() = (installer.installedDir ?: installer.storageRoot).absolutePath
+
+    val officialDownloadUrl: String?
+        get() = installer.officialUrl
 
     private val _calibration = MutableStateFlow<OcrCalibrationState>(OcrCalibrationState.Idle)
     val calibration: StateFlow<OcrCalibrationState> = _calibration.asStateFlow()
@@ -52,13 +61,42 @@ class OcrManager @Inject constructor(
     /** 給腳本執行用的設定；未安裝回傳 `null`。 */
     fun runtime(): OcrRuntime? = installer.installedDir?.let { OcrRuntime(it, effectiveThreads) }
 
-    fun download() {
+    fun download(overrideUrl: String? = null) {
         if (download?.isActive == true) return
+        val official = installer.officialUrl ?: return
+        val urls = if (!overrideUrl.isNullOrBlank()) {
+            DownloadMirrorResolver.expandSingleUrl(
+                url = overrideUrl,
+                useMirrorForGitHub = appSettings.componentMirrorMode.value != DownloadMirrorMode.DIRECT,
+            )
+        } else {
+            DownloadMirrorResolver.resolveCandidateUrls(
+                officialUrl = official,
+                mode = appSettings.componentMirrorMode.value,
+                customUrl = appSettings.ocrCustomDownloadUrl.value,
+            )
+        }
         download = scope.launch {
-            installer.download()
+            installer.download(urls)
             if (installer.state.value is OcrPackState.Installed) calibrate()
         }
     }
+
+    /** 從本機 ZIP 檔側載安裝 OCR 套件，驗證雜湊通過後自動校準。 */
+    suspend fun importFromZip(zipFile: File): Result<Unit> {
+        installer.installFromZip(zipFile)
+        return when (val st = installer.state.value) {
+            is OcrPackState.Installed -> {
+                scope.launch { calibrate() }
+                Result.success(Unit)
+            }
+            is OcrPackState.Failed -> Result.failure(IllegalStateException(st.reason))
+            else -> Result.failure(IllegalStateException("OCR 套件导入未完成"))
+        }
+    }
+
+    /** 將已安裝的 OCR 套件匯出為 ZIP 檔。 */
+    suspend fun exportToZip(output: OutputStream): Boolean = installer.exportToZip(output)
 
     fun cancelDownload() {
         download?.cancel()

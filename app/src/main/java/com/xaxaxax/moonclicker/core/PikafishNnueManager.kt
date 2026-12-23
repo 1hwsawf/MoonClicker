@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -20,8 +21,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import timber.log.Timber
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.zip.ZipInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -35,13 +39,13 @@ sealed interface PikafishNnueState {
 
 /**
  * 皮卡鱼（Pikafish）NNUE 权重文件下载与管理器：
- * - 运行在独立 CoroutineScope 中，离开设置页不会中断下载。
- * - 默认从 `1hwsawf/luaegg` 的 GitHub Releases 下载 `pikafish.nnue`，
- *   保存至 `getExternalFilesDir(null)/pikafish/pikafish.nnue`（UciEngineManager 最高优先级自动查找路径）。
+ * - 支持国内 GitHub 加速镜像自动回退、第三方自定义直链（.nnue 或 .zip）、本地导入与导出备份。
+ * - 保存至 `getExternalFilesDir(null)/pikafish/pikafish.nnue`（UciEngineManager 最高优先级自动查找路径）。
  */
 @Singleton
 class PikafishNnueManager @Inject constructor(
     @param:ApplicationContext private val context: Context,
+    private val appSettings: AppSettings,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true }
@@ -64,7 +68,7 @@ class PikafishNnueManager @Inject constructor(
         _state.value = detectInstalledState()
     }
 
-    fun download() {
+    fun download(overrideUrl: String? = null) {
         if (downloadJob?.isActive == true) return
         downloadJob = scope.launch {
             _state.value = PikafishNnueState.Downloading(0L, 0L)
@@ -72,19 +76,28 @@ class PikafishNnueManager @Inject constructor(
             val partFile = File(target.parentFile ?: context.filesDir, "pikafish.nnue.part")
             try {
                 target.parentFile?.mkdirs()
-                val downloadUrl = resolveDownloadUrl()
-                streamDownload(downloadUrl, partFile)
-                val size = partFile.length()
-                if (size < MIN_VALID_NNUE_BYTES) {
+                val candidates = buildCandidateUrls(overrideUrl)
+                var lastErr: Throwable? = null
+                var downloaded = false
+                for (url in candidates) {
+                    currentCoroutineContext().ensureActive()
                     partFile.delete()
-                    throw IllegalStateException("下载的文件过小（$size 字节），可能不是有效的 pikafish.nnue")
+                    try {
+                        streamDownload(url, partFile)
+                        downloaded = true
+                        break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        lastErr = t
+                        Timber.w(t, "Pikafish NNUE mirror failed: %s", url)
+                    }
                 }
-                if (target.exists()) target.delete()
-                if (!partFile.renameTo(target)) {
-                    partFile.copyTo(target, overwrite = true)
-                    partFile.delete()
+                if (!downloaded) {
+                    throw (lastErr ?: IllegalStateException("所有下载地址均不可达"))
                 }
-                _state.value = PikafishNnueState.Installed(target.absolutePath, target.length())
+                val installed = finalizeWeightFile(partFile, target)
+                _state.value = installed
             } catch (e: CancellationException) {
                 partFile.delete()
                 _state.value = detectInstalledState()
@@ -94,6 +107,35 @@ class PikafishNnueManager @Inject constructor(
                 Timber.e(t, "Pikafish NNUE download failed")
                 _state.value = PikafishNnueState.Failed(t.message ?: t.javaClass.simpleName)
             }
+        }
+    }
+
+    /** 从本地文件流导入 pikafish.nnue（支持直接选 .nnue 或内含 .nnue 的 .zip 压缩包）。 */
+    suspend fun importFromStream(input: InputStream): Result<PikafishNnueState.Installed> =
+        withContext(Dispatchers.IO) {
+            val target = targetFile
+            val partFile = File(target.parentFile ?: context.filesDir, "pikafish_import.part")
+            try {
+                target.parentFile?.mkdirs()
+                FileOutputStream(partFile).use { out -> input.copyTo(out) }
+                val installed = finalizeWeightFile(partFile, target)
+                _state.value = installed
+                Result.success(installed)
+            } catch (t: Throwable) {
+                partFile.delete()
+                Timber.e(t, "Pikafish NNUE import failed")
+                Result.failure(t)
+            }
+        }
+
+    /** 导出已安装的 pikafish.nnue 到目标输出流。 */
+    suspend fun exportToStream(output: OutputStream): Result<Long> = withContext(Dispatchers.IO) {
+        val file = targetFile
+        if (!file.isFile || file.length() < MIN_VALID_NNUE_BYTES) {
+            return@withContext Result.failure(IllegalStateException("尚未安装有效的 pikafish.nnue 权重"))
+        }
+        runCatching {
+            file.inputStream().use { input -> input.copyTo(output) }
         }
     }
 
@@ -120,22 +162,88 @@ class PikafishNnueManager @Inject constructor(
         }
     }
 
-    /** 优先使用固定 Release 直链；若返回 404 则自动从 Releases API 查找最新的 .nnue 附件。 */
-    private fun resolveDownloadUrl(): String {
-        val primary = DEFAULT_NNUE_RELEASE_URL
-        val headOk = runCatching {
-            val conn = openConnection(primary, method = "HEAD")
-            try {
-                conn.responseCode in 200..399
-            } finally {
-                conn.disconnect()
+    private fun buildCandidateUrls(overrideUrl: String?): List<String> {
+        val mode = appSettings.componentMirrorMode.value
+        if (!overrideUrl.isNullOrBlank()) {
+            return DownloadMirrorResolver.expandSingleUrl(
+                url = overrideUrl,
+                useMirrorForGitHub = mode != DownloadMirrorMode.DIRECT,
+            )
+        }
+        val custom = appSettings.pikafishCustomDownloadUrl.value
+        val baseList = DownloadMirrorResolver.resolveCandidateUrls(
+            officialUrl = DEFAULT_NNUE_RELEASE_URL,
+            mode = mode,
+            customUrl = custom,
+        ).toMutableList()
+        if (mode != DownloadMirrorMode.CUSTOM) {
+            val apiFallback = runCatching { resolveFallbackApiUrl() }.getOrNull()
+            if (!apiFallback.isNullOrBlank() && apiFallback !in baseList) {
+                baseList.addAll(
+                    DownloadMirrorResolver.expandSingleUrl(
+                        apiFallback,
+                        useMirrorForGitHub = mode == DownloadMirrorMode.AUTO_MIRROR,
+                    )
+                )
+            }
+        }
+        return baseList.distinct()
+    }
+
+    private fun finalizeWeightFile(partFile: File, target: File): PikafishNnueState.Installed {
+        val workingFile = if (hasZipMagic(partFile)) {
+            val extracted = File(target.parentFile ?: context.filesDir, "pikafish_extracted.part")
+            extractNnueFromZip(partFile, extracted)
+            partFile.delete()
+            extracted
+        } else {
+            partFile
+        }
+        val size = workingFile.length()
+        if (size < MIN_VALID_NNUE_BYTES) {
+            workingFile.delete()
+            throw IllegalStateException("文件过小（$size 字节），不是有效的 pikafish.nnue 权重")
+        }
+        if (target.exists()) target.delete()
+        if (!workingFile.renameTo(target)) {
+            workingFile.copyTo(target, overwrite = true)
+            workingFile.delete()
+        }
+        return PikafishNnueState.Installed(target.absolutePath, target.length())
+    }
+
+    private fun extractNnueFromZip(zipFile: File, outFile: File) {
+        var found = false
+        ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                if (!entry.isDirectory && entry.name.endsWith(".nnue", ignoreCase = true)) {
+                    FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                    found = true
+                    break
+                }
+            }
+        }
+        if (!found) {
+            outFile.delete()
+            throw IllegalStateException("压缩包中未找到 .nnue 权重文件")
+        }
+    }
+
+    private fun hasZipMagic(file: File): Boolean {
+        if (file.length() < 4L) return false
+        return runCatching {
+            file.inputStream().use { input ->
+                val b = ByteArray(4)
+                input.read(b) == 4 && b[0] == 0x50.toByte() && b[1] == 0x4B.toByte()
             }
         }.getOrDefault(false)
-        if (headOk) return primary
+    }
 
+    private fun resolveFallbackApiUrl(): String? {
         val apiConn = openConnection(RELEASES_API_URL, accept = "application/vnd.github.v3+json")
         return try {
-            if (apiConn.responseCode !in 200..299) return primary
+            if (apiConn.responseCode !in 200..299) return null
             val body = apiConn.inputStream.bufferedReader().use { it.readText() }
             val releases = json.parseToJsonElement(body).jsonArray
             for (rel in releases) {
@@ -149,7 +257,7 @@ class PikafishNnueManager @Inject constructor(
                     }
                 }
             }
-            primary
+            null
         } finally {
             apiConn.disconnect()
         }
@@ -201,7 +309,7 @@ class PikafishNnueManager @Inject constructor(
             connectTimeout = 15_000
             readTimeout = 60_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "MoonClicker-XQ/1.1.11")
+            setRequestProperty("User-Agent", "MoonClicker-XQ/1.1.51")
             setRequestProperty("Accept", accept)
         }
     }

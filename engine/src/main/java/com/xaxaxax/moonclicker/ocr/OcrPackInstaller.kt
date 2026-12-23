@@ -12,10 +12,13 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import kotlin.coroutines.cancellation.CancellationException
 
 sealed interface OcrPackState {
@@ -58,39 +61,77 @@ class OcrPackInstaller(
     val installedDir: File?
         get() = (_state.value as? OcrPackState.Installed)?.dir
 
-    /** 下載並安裝。取消時回到未安裝，其他失敗留在 [OcrPackState.Failed]。 */
-    suspend fun download() = mutex.withLock {
+    /** 套件保存根目錄（供 UI 展示安裝路徑）。 */
+    val storageRoot: File
+        get() = root
+
+    /** 官方預設下載 URL；不支援的 ABI 回傳 `null`。 */
+    val officialUrl: String?
+        get() = pack?.url
+
+    /** 下載並安裝，支援多組候選 URL（如國內加速鏡像、第三方直鏈）自動回退。 */
+    suspend fun download(candidateUrls: List<String> = emptyList()) = mutex.withLock {
         val pack = pack ?: return@withLock
+        val urls = candidateUrls.filter { it.isNotBlank() }.ifEmpty { listOf(pack.url) }
         withContext(Dispatchers.IO) {
             downloadDir.mkdirs()
             val part = File(downloadDir, "ocr-pack-${pack.abi}.zip.part")
+            var lastError: IOException? = null
             try {
-                open(pack.url).let { download ->
-                    download.stream.use { input ->
-                        part.outputStream().use { output ->
-                            val buffer = ByteArray(64 * 1024)
-                            var bytes = 0L
-                            _state.value = OcrPackState.Downloading(0, download.length)
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                output.write(buffer, 0, read)
-                                bytes += read
-                                _state.value = OcrPackState.Downloading(bytes, download.length)
+                for (url in urls) {
+                    currentCoroutineContext().ensureActive()
+                    part.delete()
+                    try {
+                        open(url).let { download ->
+                            download.stream.use { input ->
+                                part.outputStream().use { output ->
+                                    val buffer = ByteArray(64 * 1024)
+                                    var bytes = 0L
+                                    _state.value = OcrPackState.Downloading(0, download.length)
+                                    while (true) {
+                                        currentCoroutineContext().ensureActive()
+                                        val read = input.read(buffer)
+                                        if (read < 0) break
+                                        output.write(buffer, 0, read)
+                                        bytes += read
+                                        _state.value = OcrPackState.Downloading(bytes, download.length)
+                                    }
+                                }
                             }
                         }
+                        install(pack, part)
+                        return@withContext
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: IOException) {
+                        lastError = e
                     }
                 }
-                install(pack, part)
+                _state.value = OcrPackState.Failed(lastError?.message ?: "所有下载源均失败")
             } catch (e: CancellationException) {
                 _state.value = installedState()
                 throw e
-            } catch (e: IOException) {
-                _state.value = OcrPackState.Failed(e.message ?: e.javaClass.simpleName)
             } finally {
                 part.delete()
             }
+        }
+    }
+
+    /** 將已安裝的 OCR 套件檔案打包匯出為標準 ZIP，方便離線備份與跨機導入。 */
+    suspend fun exportToZip(output: OutputStream): Boolean = mutex.withLock {
+        val dir = installedDir ?: return@withLock false
+        val pack = pack ?: return@withLock false
+        withContext(Dispatchers.IO) {
+            ZipOutputStream(output.buffered()).use { zos ->
+                for (name in pack.files.keys) {
+                    val file = File(dir, name)
+                    if (!file.isFile) return@withContext false
+                    zos.putNextEntry(ZipEntry(name))
+                    file.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            true
         }
     }
 

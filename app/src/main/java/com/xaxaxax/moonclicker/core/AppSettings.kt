@@ -302,6 +302,41 @@ class AppSettings @Inject constructor(
         _overheatPauseTempC.value = clamped
     }
 
+    private val _componentMirrorMode = MutableStateFlow(
+        DownloadMirrorMode.fromStorageId(
+            prefs.getString(KEY_COMPONENT_MIRROR_MODE, DownloadMirrorMode.AUTO_MIRROR.storageId),
+        ),
+    )
+    /** 扩展组件与引擎的下载源模式（默认国内加速镜像自动回退）。 */
+    val componentMirrorMode: StateFlow<DownloadMirrorMode> = _componentMirrorMode.asStateFlow()
+
+    fun setComponentMirrorMode(mode: DownloadMirrorMode) {
+        prefs.edit { putString(KEY_COMPONENT_MIRROR_MODE, mode.storageId) }
+        _componentMirrorMode.value = mode
+    }
+
+    private val _ocrCustomDownloadUrl =
+        MutableStateFlow(prefs.getString(KEY_OCR_CUSTOM_DOWNLOAD_URL, "") ?: "")
+    /** OCR 套件的第三方自定义下载地址（直链 ZIP）。 */
+    val ocrCustomDownloadUrl: StateFlow<String> = _ocrCustomDownloadUrl.asStateFlow()
+
+    fun setOcrCustomDownloadUrl(url: String) {
+        val clean = url.trim()
+        prefs.edit { putString(KEY_OCR_CUSTOM_DOWNLOAD_URL, clean) }
+        _ocrCustomDownloadUrl.value = clean
+    }
+
+    private val _pikafishCustomDownloadUrl =
+        MutableStateFlow(prefs.getString(KEY_PIKAFISH_CUSTOM_DOWNLOAD_URL, "") ?: "")
+    /** 皮卡鱼 NNUE 权重的第三方自定义下载地址（.nnue 或 .zip）。 */
+    val pikafishCustomDownloadUrl: StateFlow<String> = _pikafishCustomDownloadUrl.asStateFlow()
+
+    fun setPikafishCustomDownloadUrl(url: String) {
+        val clean = url.trim()
+        prefs.edit { putString(KEY_PIKAFISH_CUSTOM_DOWNLOAD_URL, clean) }
+        _pikafishCustomDownloadUrl.value = clean
+    }
+
     companion object {
         private const val PREFS_NAME = "moonclicker_settings"
         private const val KEY_AUTO_FULLSCREEN = "auto_open_fullscreen"
@@ -327,6 +362,9 @@ class AppSettings @Inject constructor(
         private const val KEY_AUTO_SCREENSHOT_ENABLED = "auto_screenshot_enabled"
         private const val KEY_AUTO_SCREENSHOT_INTERVAL_SEC = "auto_screenshot_interval_sec"
         private const val KEY_AUTO_SCREENSHOT_STATIC_THRESHOLD_PERCENT = "auto_screenshot_static_threshold_percent"
+        private const val KEY_COMPONENT_MIRROR_MODE = "component_mirror_mode"
+        private const val KEY_OCR_CUSTOM_DOWNLOAD_URL = "ocr_custom_download_url"
+        private const val KEY_PIKAFISH_CUSTOM_DOWNLOAD_URL = "pikafish_custom_download_url"
 
         /**
          * [Activity.attachBaseContext] 跑在 Hilt 欄位注入完成之前，讀不到 [AppSettings] 實例，
