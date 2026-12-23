@@ -30,4 +30,4 @@
 - [x] **AUD-D1 [P0] 定时任务并发冲突策略补全**：当定时启动触发时若目标显示器被其他脚本占用或本脚本已在运行，支持可配置策略（跳过 / 重启 / 排队）并落盘告警日志。
 - [x] **AUD-D2 [P1] Workbench 未配对/Token 失效友好降级与路由回归覆盖**：补全 `WorkbenchServer` 各路由（`/scripts`、`/vision`、`/repl`、`/mcp`）在异常输入、路径穿越与空目录时的契约测试。
 - [x] **AUD-D3 [P1] 多分辨率/旋转后模板匹配与坐标偏移端到端校验**：校验 `VirtualDisplays` 旋转后 `vision.*` 与 `input.*` 逻辑坐标一致性。
-- [ ] **AUD-D4 [P2] 自动化门禁脚本持续扩展**：在 `scripts/verify_gates.sh` 中逐步接入静态检查（Detekt/Lint）与 MCP Schema 契约快照校验。
+- [x] **AUD-D4 [P2] 自动化门禁脚本持续扩展**（v1.1.55 已闭环：`scripts/verify_gates.sh` 升级为 4 道自动化门禁，接入静态卫生检查与 NDK 自动探测；新增 `McpSchemaContractTest` 与 `docs/mcp-schema-snapshot.json` 覆盖全部 42 个 MCP 工具的 JSON Schema、生命周期对称对与审计白名单对齐校验；`AUDIT_BACKLOG.md` 全量清零）：在 `scripts/verify_gates.sh` 中逐步接入静态检查（Detekt/Lint）与 MCP Schema 契约快照校验。

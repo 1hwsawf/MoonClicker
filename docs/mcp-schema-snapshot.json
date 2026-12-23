@@ -1,0 +1,423 @@
+{
+    "schemaVersion": 1,
+    "toolCount": 42,
+    "tools": [
+        {
+            "name": "cleanup_orphan_templates",
+            "properties": {
+                "dryRun": "boolean",
+                "pruneStaleMeta": "boolean",
+                "scriptId": "string"
+            },
+            "required": [
+                "scriptId"
+            ]
+        },
+        {
+            "name": "clear_black_overlay",
+            "properties": {
+                "reason": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "clear_crash_reports",
+            "properties": {
+                "fileName": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "clear_mcp_audit_logs",
+            "properties": {},
+            "required": []
+        },
+        {
+            "name": "clear_script_run_history",
+            "properties": {
+                "scriptId": "string"
+            },
+            "required": [
+                "scriptId"
+            ]
+        },
+        {
+            "name": "crop_script_template",
+            "properties": {
+                "displayId": "integer",
+                "h": "integer",
+                "name": "string",
+                "overwrite": "boolean",
+                "scriptId": "string",
+                "w": "integer",
+                "x": "integer",
+                "y": "integer"
+            },
+            "required": [
+                "h",
+                "name",
+                "scriptId",
+                "w",
+                "x",
+                "y"
+            ]
+        },
+        {
+            "name": "delete_script_template",
+            "properties": {
+                "name": "string",
+                "scriptId": "string",
+                "uri": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "get_channel_health",
+            "properties": {},
+            "required": []
+        },
+        {
+            "name": "get_crash_report",
+            "properties": {
+                "fileName": "string",
+                "kind": "string",
+                "scriptId": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "get_health_status",
+            "properties": {
+                "format": "string",
+                "logLines": "integer",
+                "refresh": "boolean"
+            },
+            "required": []
+        },
+        {
+            "name": "get_mcp_audit_logs",
+            "properties": {
+                "limit": "integer",
+                "onlyErrors": "boolean",
+                "tool": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "get_overlay_state",
+            "properties": {
+                "logLines": "integer"
+            },
+            "required": []
+        },
+        {
+            "name": "get_script_asset",
+            "properties": {
+                "path": "string",
+                "scriptId": "string",
+                "uri": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "get_script_run_history",
+            "properties": {
+                "exitReason": "string",
+                "format": "string",
+                "limit": "integer",
+                "scriptId": "string"
+            },
+            "required": [
+                "scriptId"
+            ]
+        },
+        {
+            "name": "get_script_schedule",
+            "properties": {
+                "scriptId": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "get_script_variables",
+            "properties": {
+                "scriptId": "string"
+            },
+            "required": [
+                "scriptId"
+            ]
+        },
+        {
+            "name": "inspect_orphan_displays",
+            "properties": {
+                "includeAllIdle": "boolean"
+            },
+            "required": []
+        },
+        {
+            "name": "list_crash_reports",
+            "properties": {
+                "format": "string",
+                "kind": "string",
+                "limit": "integer",
+                "scriptId": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "list_displays",
+            "properties": {},
+            "required": []
+        },
+        {
+            "name": "list_script_assets",
+            "properties": {
+                "scriptId": "string"
+            },
+            "required": [
+                "scriptId"
+            ]
+        },
+        {
+            "name": "list_scripts",
+            "properties": {},
+            "required": []
+        },
+        {
+            "name": "list_subscriptions",
+            "properties": {
+                "logLines": "integer"
+            },
+            "required": []
+        },
+        {
+            "name": "pause_script",
+            "properties": {
+                "scriptId": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "reclaim_orphan_displays",
+            "properties": {
+                "includeAllIdle": "boolean"
+            },
+            "required": []
+        },
+        {
+            "name": "recover_channel",
+            "properties": {
+                "allowFailover": "boolean"
+            },
+            "required": []
+        },
+        {
+            "name": "remove_script_schedule",
+            "properties": {
+                "scriptId": "string"
+            },
+            "required": [
+                "scriptId"
+            ]
+        },
+        {
+            "name": "remove_script_variable",
+            "properties": {
+                "name": "string",
+                "scriptId": "string"
+            },
+            "required": [
+                "name",
+                "scriptId"
+            ]
+        },
+        {
+            "name": "repl_eval",
+            "properties": {
+                "code": "string",
+                "displayId": "integer",
+                "timeoutMs": "integer"
+            },
+            "required": [
+                "code"
+            ]
+        },
+        {
+            "name": "repl_reset",
+            "properties": {
+                "displayId": "integer"
+            },
+            "required": []
+        },
+        {
+            "name": "resume_script",
+            "properties": {
+                "scriptId": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "save_script_template",
+            "properties": {
+                "h": "integer",
+                "name": "string",
+                "overwrite": "boolean",
+                "pngBase64": "string",
+                "scriptId": "string",
+                "w": "integer",
+                "x": "integer",
+                "y": "integer"
+            },
+            "required": [
+                "h",
+                "name",
+                "pngBase64",
+                "scriptId",
+                "w",
+                "x",
+                "y"
+            ]
+        },
+        {
+            "name": "screenshot",
+            "properties": {
+                "displayId": "integer"
+            },
+            "required": [
+                "displayId"
+            ]
+        },
+        {
+            "name": "script_logs",
+            "properties": {
+                "keyword": "string",
+                "limit": "integer",
+                "scriptId": "string"
+            },
+            "required": [
+                "scriptId"
+            ]
+        },
+        {
+            "name": "set_script_schedule",
+            "properties": {
+                "conflictPolicy": "string",
+                "cronExpression": "string",
+                "enabled": "boolean",
+                "maxDurationMinutes": "integer",
+                "queueTimeoutMinutes": "integer",
+                "repeat": "boolean",
+                "scriptId": "string",
+                "stopCronExpression": "string",
+                "stopEnabled": "boolean",
+                "triggerOnBluetoothConnected": "boolean",
+                "triggerOnPowerConnected": "boolean",
+                "triggerOnWifiConnected": "boolean"
+            },
+            "required": [
+                "scriptId"
+            ]
+        },
+        {
+            "name": "set_script_variable",
+            "properties": {
+                "label": "string",
+                "max": "number",
+                "min": "number",
+                "name": "string",
+                "options": "string",
+                "scriptId": "string",
+                "step": "number",
+                "type": "string",
+                "value": "string"
+            },
+            "required": [
+                "name",
+                "scriptId",
+                "value"
+            ]
+        },
+        {
+            "name": "start_script",
+            "properties": {
+                "scriptId": "string"
+            },
+            "required": [
+                "scriptId"
+            ]
+        },
+        {
+            "name": "stop_script",
+            "properties": {
+                "scriptId": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "swipe",
+            "properties": {
+                "displayId": "integer",
+                "durationMs": "integer",
+                "x1": "integer",
+                "x2": "integer",
+                "y1": "integer",
+                "y2": "integer"
+            },
+            "required": [
+                "displayId",
+                "x1",
+                "x2",
+                "y1",
+                "y2"
+            ]
+        },
+        {
+            "name": "sync_subscription",
+            "properties": {
+                "id": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "tap",
+            "properties": {
+                "displayId": "integer",
+                "durationMs": "integer",
+                "x": "integer",
+                "y": "integer"
+            },
+            "required": [
+                "displayId",
+                "x",
+                "y"
+            ]
+        },
+        {
+            "name": "verify_display_coordinates",
+            "properties": {
+                "baseHeight": "integer",
+                "baseRotation": "integer",
+                "baseWidth": "integer",
+                "displayId": "integer",
+                "h": "integer",
+                "targetRotation": "integer",
+                "w": "integer",
+                "x": "integer",
+                "y": "integer"
+            },
+            "required": [
+                "displayId"
+            ]
+        },
+        {
+            "name": "view_tree",
+            "properties": {
+                "displayId": "integer",
+                "raw": "boolean"
+            },
+            "required": [
+                "displayId"
+            ]
+        }
+    ]
+}

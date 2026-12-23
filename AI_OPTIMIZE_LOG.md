@@ -748,3 +748,8 @@
 - **新增 `McpAuditAndErrors.kt`**：定义 `McpErrorCode`（`INVALID_ARGUMENT` / `SECURITY_VIOLATION` / `NOT_FOUND` / `CONFLICT` / `SERVICE_UNAVAILABLE` / `EXECUTION_FAILED` / `INTERNAL_ERROR`）与 `McpErrorClassifier`；新增 `@Singleton McpAuditStore`，将 MCP 关键写操作（启停脚本、修改定时、执行 REPL、模板/变量变更、触控注入等）及全部失败调用落盘至 JSONL（支持滚动裁剪与 `pngBase64`/`token`/`password` 敏感参数脱敏）。
 - **接入 `WorkbenchMcpRoutes.kt` & `WorkbenchServer.kt`**：在 `McpTools.call` 统一拦截耗时、错误码与审计落盘，错误响应保留原文本并附带结构化 `errorCode` / `error` 字段；对称开放 MCP `get_mcp_audit_logs` / `clear_mcp_audit_logs` 与 HTTP `GET/DELETE /mcp/audit`。
 - **契约单测与门禁**：新增 `McpAuditAndErrorsTest` 覆盖落盘/脱敏/滚动裁剪/重启恢复/标准化错误码与清空对称性，全量单测与 `:app:assembleDebug` 全部通过。
+
+## 2026-12-23 · v1.1.55（版本码 57）— AUD-D4 [P2] 闭环：四道自动化门禁升级与 MCP Schema 契约快照校验（AUDIT_BACKLOG 全量清零）
+- **MCP Schema 契约快照与对称性校验（`McpSchemaContractTest.kt` + `docs/mcp-schema-snapshot.json`）**：覆盖全量 42 个已注册 MCP 工具的 JSON Schema 结构完整性、10 组生命周期启停/读写对称对、`McpAuditStore.AUDITED_WRITE_TOOLS` 100% 精确对齐及快照漂移阻断（支持 `UPDATE_MCP_SNAPSHOT=true` 显式更新）。
+- **修正审计白名单漂移（`McpAuditAndErrors.kt`）**：将 4 处历史漂移工具名对齐为真实注册名（`recover_channel` / `reclaim_orphan_displays` / `sync_subscription` / `clear_black_overlay`）并补录 `clear_script_run_history`。
+- **升级四道门禁脚本（`scripts/verify_gates.sh`）**：拆分为 Gate 1（治理文档/版本号/快照完整性）、Gate 2（静态卫生检查阻断 `TODO()`/`NotImplementedError`/空 `catch`）、Gate 3（MCP Schema 契约 + 342 项全量单测）、Gate 4（`:app:assembleDebug` + 本地 NDK 自动探测）；同步消除 `RootMoonClickerServiceTest` 子进程销毁竞态。`AUDIT_BACKLOG.md` 全部 P0/P1/P2 项至此 100% 清零。

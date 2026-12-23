@@ -21,4 +21,5 @@
 
 ## 门禁 4：端到端契约测试与构建验证（Contract & Build Gate）
 - 不允许仅用孤立工具类单测替代接线验证：必须包含覆盖“入口（MCP JSON-RPC / Scheduler / Repository）→ 存储落盘 → 重新加载/边界异常”的契约测试。
-- 提交前必须运行 `scripts/verify_gates.sh`（执行全量单元测试 `:app:testDebugUnitTest`、Debug APK 构建 `:app:assembleDebug` 及静态门禁校验），全部通过后方可 `git commit`。
+- 提交前必须运行 `scripts/verify_gates.sh`（四道自动化门禁：① 治理文档、版本号与 `docs/mcp-schema-snapshot.json` 完整性检查；② 静态代码卫生检查，阻断 `TODO()`/`NotImplementedError`/空 `catch`；③ MCP Schema 契约快照与生命周期对称性/审计白名单对齐测试 `McpSchemaContractTest` 及全量 `:app:testDebugUnitTest`；④ `:app:assembleDebug` 全量编译打包，支持无本地 NDK 时在未改 C++ 场景自动复用预编译产物），全部通过后方可 `git commit`。
+- 当有意新增或修改 MCP 工具参数 Schema 时，须通过 `UPDATE_MCP_SNAPSHOT=true ./gradlew :app:testDebugUnitTest --tests "com.xaxaxax.moonclicker.workbench.McpSchemaContractTest"` 更新 `docs/mcp-schema-snapshot.json` 并随代码一并提交。

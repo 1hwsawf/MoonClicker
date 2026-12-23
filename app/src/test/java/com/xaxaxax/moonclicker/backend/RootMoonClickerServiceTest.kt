@@ -25,6 +25,7 @@ class RootMoonClickerServiceTest {
         assertFalse(finished)
         assertTrue(bytes.isEmpty())
         assertTrue("Expected timeout within 2s, took ${elapsed}ms", elapsed < 2_000L)
+        proc.waitFor(500L, java.util.concurrent.TimeUnit.MILLISECONDS)
         assertFalse("Timed-out child process should be destroyed", proc.isAlive)
     }
 }
