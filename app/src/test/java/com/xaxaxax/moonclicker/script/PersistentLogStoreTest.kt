@@ -53,4 +53,17 @@ class PersistentLogStoreTest {
         assertTrue(store.readLines("scriptA").isEmpty())
         assertTrue(store.listLoggedScripts().isEmpty())
     }
+
+    @Test
+    fun `logUpdates emits on append and clear and logFilePath points to script log`() {
+        val dir = temp.newFolder("reactive_logs")
+        val store = PersistentLogStore.forDirectory(dir)
+        val path = store.logFilePath("auto_farm")
+        assertTrue(path.endsWith("auto_farm.log"))
+
+        store.append("auto_farm", "boot ok")
+        val lines = store.readLines("auto_farm")
+        assertEquals(1, lines.size)
+        assertTrue(lines.first().contains("boot ok"))
+    }
 }

@@ -9,6 +9,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -223,8 +225,8 @@ private fun SettingsOverviewContent(
                         HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                         SettingsMenuRow(
                             icon = Icons.Default.HealthAndSafety,
-                            title = "一键权限体检与保活引导",
-                            subtitle = "检测执行通道、悬浮窗、通知、电池白名单与机型保活策略",
+                            title = "一键权限获取与保活引导",
+                            subtitle = "集中获取执行通道、悬浮窗、通知、电池白名单与机型保活权限",
                             onClick = onNavigateToHealthCheck,
                         )
                         HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
@@ -331,6 +333,7 @@ private fun SettingsMenuRow(
 fun SettingsCategoryScreen(
     category: SettingsCategory,
     onNavigateBack: () -> Unit,
+    onNavigateToHealthCheck: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -408,6 +411,7 @@ fun SettingsCategoryScreen(
         category = category,
         uiState = uiState,
         onNavigateBack = onNavigateBack,
+        onNavigateToHealthCheck = onNavigateToHealthCheck,
         onShizukuSetup = { showShizukuSetup = true },
         onRequestNotificationPermission = {
             if (uiState.hasNotificationPermission) {
@@ -451,12 +455,13 @@ fun SettingsCategoryScreen(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsCategoryContent(
     category: SettingsCategory,
     uiState: SettingsUiState,
     onNavigateBack: () -> Unit,
+    onNavigateToHealthCheck: () -> Unit = {},
     onShizukuSetup: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestLocalNetworkPermission: () -> Unit = {},
@@ -513,97 +518,50 @@ private fun SettingsCategoryContent(
                                     value = uiState.workMode,
                                     onChange = onWorkModeChange,
                                 )
-                                if (uiState.workMode != WorkMode.SHIZUKU) {
-                                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                                    val connected = uiState.shizukuStatus.isConnected
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = if (connected) stringResource(R.string.permission_granted) else stringResource(R.string.permission_not_granted),
-                                            color = if (connected) SuccessColor else MaterialTheme.colorScheme.error,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                        )
-                                        OutlinedButton(onClick = onRequestWorkModeAuth) {
-                                            Text(
-                                                stringResource(
-                                                    if (uiState.workMode == WorkMode.ROOT) R.string.settings_work_mode_action_root
-                                                    else R.string.settings_work_mode_action_a11y
-                                                )
-                                            )
-                                        }
-                                    }
+                            }
+                        }
+
+                        item {
+                            Section(name = "一键权限获取与保活引导") {
+                                val (shizukuLabel, _) = shizukuStatusAppearance(uiState.shizukuStatus)
+                                val channelSummary = when (uiState.workMode) {
+                                    WorkMode.SHIZUKU -> "Shizuku：$shizukuLabel"
+                                    WorkMode.ROOT -> "Root：${if (uiState.shizukuStatus.isConnected) "已就绪" else "未授权"}"
+                                    WorkMode.ACCESSIBILITY -> "无障碍：${if (uiState.shizukuStatus.isConnected) "已开启" else "未开启"}"
+                                }
+                                val overlaySummary = if (uiState.hasOverlayPermission) "悬浮窗已授权" else "悬浮窗未授权"
+                                val notifSummary = if (uiState.hasNotificationPermission) "通知已授权" else "通知未授权"
+                                val displaySummary = if (uiState.osAllowSecondaryDisplays) "副屏可用" else "副屏受限"
+                                Text(
+                                    text = "已将执行通道（Shizuku / Root / 无障碍）、悬浮窗、通知权限与电池保活统一整合到「一键权限获取与保活引导」，方便一站式完成全部授权。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "$channelSummary · $overlaySummary · $notifSummary · $displaySummary",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 10.dp),
+                                )
+                                if (uiState.isShizukuUidWarning) {
+                                    Text(
+                                        text = stringResource(R.string.permission_shizuku_uid_warning),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.padding(bottom = 8.dp),
+                                    )
+                                }
+                                Button(
+                                    onClick = onNavigateToHealthCheck,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("一键获取权限")
                                 }
                             }
                         }
 
-                        item {
-                            Section(name = stringResource(R.string.settings_shizuku)) {
-                                val (shizukuLabel, shizukuTint) = shizukuStatusAppearance(uiState.shizukuStatus)
-                                PermissionRow(
-                                    painter = painterResource(R.drawable.ic_shizuku_icon),
-                                    title = stringResource(R.string.permission_shizuku_title),
-                                    description = stringResource(R.string.permission_shizuku_desc),
-                                    statusText = shizukuLabel,
-                                    statusColor = shizukuTint,
-                                    isGranted = uiState.shizukuStatus.isAuthorized,
-                                    actionLabel = stringResource(R.string.shizuku_setup_title)
-                                        .takeUnless { uiState.shizukuStatus.isAuthorized },
-                                    onAction = onShizukuSetup,
-                                    warningText = if (uiState.isShizukuUidWarning) {
-                                        stringResource(R.string.permission_shizuku_uid_warning)
-                                    } else {
-                                        null
-                                    },
-                                )
-                            }
-                        }
-
-                        item {
-                            Section(name = stringResource(R.string.settings_permissions_title)) {
-                                PermissionRow(
-                                    painter = painterResource(R.drawable.ic_launcher_foreground),
-                                    title = stringResource(R.string.permission_notification_title),
-                                    description = stringResource(R.string.permission_notification_desc),
-                                    statusText = if (uiState.hasNotificationPermission) {
-                                        stringResource(R.string.permission_granted)
-                                    } else {
-                                        stringResource(R.string.permission_not_granted)
-                                    },
-                                    statusColor = if (uiState.hasNotificationPermission) SuccessColor else MaterialTheme.colorScheme.error,
-                                    isGranted = uiState.hasNotificationPermission,
-                                    actionLabel = if (uiState.hasNotificationPermission) {
-                                        stringResource(R.string.permission_action_settings)
-                                    } else {
-                                        stringResource(R.string.permission_action_grant)
-                                    },
-                                    onAction = onRequestNotificationPermission,
-                                )
-
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-
-                                PermissionRow(
-                                    painter = painterResource(R.drawable.ic_picture_in_picture_off),
-                                    title = stringResource(R.string.permission_secondary_displays_title),
-                                    description = stringResource(R.string.permission_secondary_displays_desc),
-                                    statusText = if (uiState.osAllowSecondaryDisplays) {
-                                        stringResource(R.string.permission_secondary_displays_enabled)
-                                    } else {
-                                        stringResource(R.string.permission_secondary_displays_disabled)
-                                    },
-                                    statusColor = if (uiState.osAllowSecondaryDisplays) SuccessColor else MaterialTheme.colorScheme.error,
-                                    isGranted = uiState.osAllowSecondaryDisplays,
-                                    actionLabel = null,
-                                    onAction = null,
-                                )
-
-                                if (uiState.isDeveloperOptionsUnlocked) {
-                                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-
+                        if (uiState.isDeveloperOptionsUnlocked) {
+                            item {
+                                Section(name = "开发者附加权限") {
                                     PermissionRow(
                                         painter = painterResource(R.drawable.ic_launcher_foreground),
                                         title = stringResource(R.string.permission_local_network_title),
@@ -636,11 +594,12 @@ private fun SettingsCategoryContent(
                                     checked = uiState.floatingControlEnabled,
                                     onCheckedChange = onFloatingControlEnabledChange,
                                 )
-                                Row(
+                                FlowRow(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(top = 8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     if (!uiState.hasOverlayPermission) {
                                         Button(onClick = onRequestOverlayPermission) {
@@ -658,18 +617,19 @@ private fun SettingsCategoryContent(
                             }
                         }
 
-                                                item {
+                        item {
                             Section(name = "音量下键快捷控制") {
                                 Text(
                                     text = "脚本运行期间按音量下键可立即触发保护动作，兼容 Shizuku / Root / 无障碍全模式，防止误触失控无法点停悬浮球。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                Row(
+                                FlowRow(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(top = 10.dp),
+                                        .padding(top = 8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     VolumeKeyShortcutAction.entries.forEach { option ->
                                         FilterChip(
@@ -680,61 +640,65 @@ private fun SettingsCategoryContent(
                                     }
                                 }
                             }
-                            ToggleSettingItem(
-                                name = "低电量与过热自动保护",
-                                description = "电量 ≤ ${uiState.lowBatteryPausePercent}%（未充电）或电池温度 ≥ ${uiState.overheatPauseTempC}°C 时自动暂停脚本，恢复安全范围后自动继续",
-                                checked = uiState.deviceProtectionEnabled,
-                                onCheckedChange = onDeviceProtectionChange,
-                            )
-                            if (uiState.deviceProtectionEnabled) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        text = "低电量保护阈值",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 6.dp, bottom = 10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        }
+
+                        item {
+                            Section(name = "低电量与过热自动保护") {
+                                ToggleSettingItem(
+                                    name = "低电量与过热自动保护",
+                                    description = "电量 ≤ ${uiState.lowBatteryPausePercent}%（未充电）或电池温度 ≥ ${uiState.overheatPauseTempC}°C 时自动暂停脚本，恢复安全范围后自动继续",
+                                    checked = uiState.deviceProtectionEnabled,
+                                    onCheckedChange = onDeviceProtectionChange,
+                                )
+                                if (uiState.deviceProtectionEnabled) {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        listOf(10, 15, 20, 30).forEach { pct ->
-                                            FilterChip(
-                                                selected = uiState.lowBatteryPausePercent == pct,
-                                                onClick = { onLowBatteryPausePercentChange(pct) },
-                                                label = { Text("${pct}%") },
-                                            )
+                                        Text(
+                                            text = "低电量保护阈值（当前 ${uiState.lowBatteryPausePercent}%）",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            listOf(10, 15, 20, 30).forEach { pct ->
+                                                FilterChip(
+                                                    selected = uiState.lowBatteryPausePercent == pct,
+                                                    onClick = { onLowBatteryPausePercentChange(pct) },
+                                                    label = { Text("${pct}%") },
+                                                )
+                                            }
                                         }
-                                    }
-                                    Text(
-                                        text = "过热保护阈值",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        listOf(42, 45, 48, 50).forEach { temp ->
-                                            FilterChip(
-                                                selected = uiState.overheatPauseTempC == temp,
-                                                onClick = { onOverheatPauseTempCChange(temp) },
-                                                label = { Text("${temp}°C") },
-                                            )
+                                        Text(
+                                            text = "过热保护阈值（当前 ${uiState.overheatPauseTempC}°C）",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 4.dp),
+                                        )
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            listOf(42, 45, 48, 50).forEach { temp ->
+                                                FilterChip(
+                                                    selected = uiState.overheatPauseTempC == temp,
+                                                    onClick = { onOverheatPauseTempCChange(temp) },
+                                                    label = { Text("${temp}°C") },
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
-item {
+                        item {
                             Section(name = "画面静止自动截图") {
                                 ToggleSettingItem(
                                     name = "画面静止自动截图",
@@ -753,21 +717,17 @@ item {
                                     valueRange = 2f..60f,
                                     steps = 57,
                                 )
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     listOf(3, 5, 10, 20, 30).forEach { sec ->
-                                        val selected = uiState.autoScreenshotIntervalSec == sec
-                                        if (selected) {
-                                            Button(onClick = { onAutoScreenshotIntervalSecChange(sec) }) {
-                                                Text("${sec}s")
-                                            }
-                                        } else {
-                                            OutlinedButton(onClick = { onAutoScreenshotIntervalSecChange(sec) }) {
-                                                Text("${sec}s")
-                                            }
-                                        }
+                                        FilterChip(
+                                            selected = uiState.autoScreenshotIntervalSec == sec,
+                                            onClick = { onAutoScreenshotIntervalSecChange(sec) },
+                                            label = { Text("${sec}s") },
+                                        )
                                     }
                                 }
 
@@ -782,26 +742,22 @@ item {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Slider(
-                                    value = uiState.autoScreenshotStaticThresholdPercent.coerceIn(1, 20).toFloat(),
-                                    onValueChange = { onAutoScreenshotThresholdChange(it.toInt().coerceIn(1, 20)) },
-                                    valueRange = 1f..20f,
-                                    steps = 18,
+                                    value = uiState.autoScreenshotStaticThresholdPercent.coerceIn(1, 50).toFloat(),
+                                    onValueChange = { onAutoScreenshotThresholdChange(it.toInt().coerceIn(1, 50)) },
+                                    valueRange = 1f..50f,
+                                    steps = 48,
                                 )
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    listOf(1, 3, 5, 10, 15).forEach { pct ->
-                                        val selected = uiState.autoScreenshotStaticThresholdPercent == pct
-                                        if (selected) {
-                                            Button(onClick = { onAutoScreenshotThresholdChange(pct) }) {
-                                                Text("${pct}%")
-                                            }
-                                        } else {
-                                            OutlinedButton(onClick = { onAutoScreenshotThresholdChange(pct) }) {
-                                                Text("${pct}%")
-                                            }
-                                        }
+                                    listOf(1, 3, 5, 10, 15, 20, 30, 50).forEach { pct ->
+                                        FilterChip(
+                                            selected = uiState.autoScreenshotStaticThresholdPercent == pct,
+                                            onClick = { onAutoScreenshotThresholdChange(pct) },
+                                            label = { Text("${pct}%") },
+                                        )
                                     }
                                 }
                             }

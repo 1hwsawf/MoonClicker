@@ -57,6 +57,7 @@ data class ScriptDetailUiState(
     val session: ScriptSessionState = ScriptSessionState(),
     val virtualDisplays: List<DisplayInfo> = emptyList(),
     val logs: List<String> = emptyList(),
+    val logFilePath: String = "",
     val runHistory: List<ScriptRunRecord> = emptyList(),
     val runStats: ScriptRunStats? = null,
 )
@@ -116,6 +117,7 @@ class ScriptDetailViewModel @Inject constructor(
             session = sessionState,
             virtualDisplays = displays,
             logs = logs,
+            logFilePath = session.logFilePath(scriptId),
             runHistory = history,
             runStats = stats,
         )
@@ -228,11 +230,17 @@ class ScriptDetailViewModel @Inject constructor(
         maxDurationMinutes: Int = 0,
         conflictPolicy: ScheduleConflictPolicy = ScheduleConflictPolicy.SKIP,
         queueTimeoutMinutes: Int = ScriptSchedule.DEFAULT_QUEUE_TIMEOUT_MINUTES,
+        triggerOnWifiConnected: Boolean = false,
+        triggerOnBluetoothConnected: Boolean = false,
+        triggerOnPowerConnected: Boolean = false,
     ) {
-        val parsed = CronExpression.parse(cronExpression)
-        if (parsed.isFailure) {
-            _message.value = parsed.exceptionOrNull()?.message ?: "启动 Cron 表达式格式错误"
-            return
+        val trimmedStart = cronExpression.trim().ifBlank { ScriptSchedule.DEFAULT_CRON }
+        if (enabled) {
+            val parsed = CronExpression.parse(trimmedStart)
+            if (parsed.isFailure) {
+                _message.value = parsed.exceptionOrNull()?.message ?: "启动 Cron 表达式格式错误"
+                return
+            }
         }
         val trimmedStop = stopCronExpression.trim()
         if (stopEnabled) {
@@ -243,25 +251,31 @@ class ScriptDetailViewModel @Inject constructor(
             }
         }
         val safeDuration = maxDurationMinutes.coerceIn(0, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES)
+        val hasEventTriggers = triggerOnWifiConnected || triggerOnBluetoothConnected || triggerOnPowerConnected
         scheduler.upsert(
             ScriptSchedule(
                 scriptId = scriptId,
                 enabled = enabled,
                 mode = ScheduleMode.CRON,
-                cronExpression = cronExpression.trim(),
+                cronExpression = trimmedStart,
                 repeat = repeat,
                 stopEnabled = stopEnabled,
                 stopCronExpression = trimmedStop,
                 maxDurationMinutes = safeDuration,
                 conflictPolicy = conflictPolicy,
                 queueTimeoutMinutes = queueTimeoutMinutes.coerceIn(1, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES),
+                triggerOnWifiConnected = triggerOnWifiConnected,
+                triggerOnBluetoothConnected = triggerOnBluetoothConnected,
+                triggerOnPowerConnected = triggerOnPowerConnected,
             )
         )
         _message.value = when {
+            (enabled || stopEnabled) && hasEventTriggers -> "定时任务与事件自启动已保存并开启"
             enabled && stopEnabled -> "定时启停任务已保存并开启"
             enabled -> "Cron 定时启动已保存并开启"
             stopEnabled -> "定时停止已保存并开启"
-            else -> "定时任务已暂停"
+            hasEventTriggers -> "事件自启动开关已保存并开启"
+            else -> "定时任务与自启动已暂停"
         }
     }
 

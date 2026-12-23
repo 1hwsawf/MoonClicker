@@ -80,4 +80,19 @@ class ScriptSchedulerSymmetryTest {
         )
         assertEquals(2_000L, schedule.earliestPendingAlarmMs())
     }
+
+    @Test
+    fun `event triggers match wifi bluetooth and power independently of cron enabled`() {
+        val schedule = ScriptSchedule(
+            scriptId = "event_bot",
+            enabled = false,
+            triggerOnWifiConnected = true,
+            triggerOnBluetoothConnected = false,
+            triggerOnPowerConnected = true,
+        )
+        assertTrue(schedule.hasEventTriggers)
+        assertTrue(schedule.matchesEvent(ScheduleSystemEvent.WIFI_CONNECTED))
+        assertFalse(schedule.matchesEvent(ScheduleSystemEvent.BLUETOOTH_CONNECTED))
+        assertTrue(schedule.matchesEvent(ScheduleSystemEvent.POWER_CONNECTED))
+    }
 }

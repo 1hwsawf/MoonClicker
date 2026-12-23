@@ -717,3 +717,10 @@
 - `MultiScalePlanHelper.kt`：新增 `buildRotationAwarePlan`，结合基准分辨率/旋转角与目标显示几何生成旋转感知多尺度锚点与投影 ROI。
 - `WorkbenchMcpRoutes.kt`：新增 MCP 诊断工具 `verify_display_coordinates`，实时校验显示 ROI/点击坐标边界与旋转错配，异常自动落盘至 `PersistentLogStore`（`_system_vision`）。
 - `DisplayCoordinateConsistencyContractTest.kt` / `WorkbenchMcpRoutesTest.kt`：补齐 4 方向旋转、Viewport 镜像触摸、截图缩放反算、多分辨率旋转投影及 MCP 端到端契约测试；329/329 单测与 Debug 构建通过。
+
+## v1.1.50 (2026-12-23) - 用户体验与闭环体验五项重点升级
+- **设置页权限整合与一键获取权限**：将「运行模式与权限」中的分散权限入口统一整合至「一键权限获取与保活引导」，主按钮升级为「一键获取权限」顺序引导授权（含 Android 13+ 通知运行时授权弹窗、Shizuku/无障碍/Root、悬浮窗、电池白名单）。
+- **悬浮窗与静止截图排版及手机端适配**：将「低电量与过热自动保护」归入独立卡片并修正对齐与间距；将「静止触发时间」与「画面静止检测阈值（1%~50%）」改为 `FlowRow` + `FilterChip` 自适应换行，彻底消除手机窄屏截断。
+- **脚本截图路径展示、大图预览与分享**：在脚本详情页模板/截图区块展示确切保存目录并支持一键复制路径，支持点击图片弹出大图预览窗口及通过 `FileProvider` 唤起系统图片分享。
+- **脚本日志持久化防丢失**：`ScriptSession.logsOf()` 直接响应式绑定 `PersistentLogStore`（支持 1MB 滚动落盘、重启不丢失），详情页展示日志保存路径并在清空前增加二次确认弹窗。
+- **定时任务事件自启动开关**：支持「连接 WiFi 时」「连接蓝牙设备时」「开始充电时」自动启动脚本（`ScriptSchedule` 持久化 + `MoonClickerApplication` / `ScriptScheduleReceiver` 系统事件监听 + UI 开关 + MCP 同步）。

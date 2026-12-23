@@ -153,15 +153,20 @@ class ScriptSession @Inject constructor(
     /** 每支腳本最近一次執行的日誌環形緩衝（上限 500 行），供詳情頁即時檢視與匯出。 */
     private val logHistory = MutableStateFlow<Map<String, List<String>>>(emptyMap())
 
-    fun logsOf(scriptId: String): Flow<List<String>> {
-        if (!logHistory.value.containsKey(scriptId)) {
-            val persisted = logStore.readLines(scriptId, limit = 500)
-            if (persisted.isNotEmpty()) {
-                logHistory.update { map -> if (map.containsKey(scriptId)) map else map + (scriptId to persisted) }
+    fun logsOf(scriptId: String): Flow<List<String>> = kotlinx.coroutines.flow.flow {
+        val initial = logStore.readLines(scriptId, limit = 1000)
+        logHistory.update { map -> map + (scriptId to initial) }
+        emit(initial)
+        logStore.logUpdates.collect { updatedId ->
+            if (updatedId == scriptId) {
+                val latest = logStore.readLines(scriptId, limit = 1000)
+                logHistory.update { map -> map + (scriptId to latest) }
+                emit(latest)
             }
         }
-        return logHistory.map { it[scriptId].orEmpty() }.distinctUntilChanged()
-    }
+    }.distinctUntilChanged()
+
+    fun logFilePath(scriptId: String): String = logStore.logFilePath(scriptId)
 
     fun clearLogs(scriptId: String) {
         logStore.clear(scriptId)

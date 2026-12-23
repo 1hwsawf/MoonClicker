@@ -244,13 +244,13 @@ class AppSettings @Inject constructor(
     }
 
     private val _autoScreenshotStaticThresholdPercent =
-        MutableStateFlow(prefs.getInt(KEY_AUTO_SCREENSHOT_STATIC_THRESHOLD_PERCENT, 3).coerceIn(1, 30))
+        MutableStateFlow(prefs.getInt(KEY_AUTO_SCREENSHOT_STATIC_THRESHOLD_PERCENT, 3).coerceIn(1, 50))
 
-    /** 画面静止检测阈值（1~30%，相邻两帧平均差异 <= 该阈值视为静止）。 */
+    /** 画面静止检测阈值（1~50%，相邻两帧平均差异 <= 该阈值视为静止）。 */
     val autoScreenshotStaticThresholdPercent: StateFlow<Int> = _autoScreenshotStaticThresholdPercent.asStateFlow()
 
     fun setAutoScreenshotStaticThresholdPercent(percent: Int) {
-        val clamped = percent.coerceIn(1, 30)
+        val clamped = percent.coerceIn(1, 50)
         prefs.edit { putInt(KEY_AUTO_SCREENSHOT_STATIC_THRESHOLD_PERCENT, clamped) }
         _autoScreenshotStaticThresholdPercent.value = clamped
     }

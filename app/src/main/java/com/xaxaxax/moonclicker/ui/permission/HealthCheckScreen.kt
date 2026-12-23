@@ -1,6 +1,10 @@
 package com.xaxaxax.moonclicker.ui.permission
 
+import android.Manifest
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -70,7 +74,39 @@ fun HealthCheckScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var showShizukuDialog by remember { mutableStateOf(false) }
 
-    // 从系统设置页返回时自动重新体检，立即刷新修复结果
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        viewModel.refresh()
+        if (!granted) {
+            // 若系统不再弹窗（永久拒绝），自动降级打开系统通知设置页
+            viewModel.executeFix(HealthFixAction.OPEN_NOTIFICATION_SETTINGS)
+        }
+    }
+
+    fun triggerFixAction(action: HealthFixAction) {
+        when (action) {
+            HealthFixAction.OPEN_SHIZUKU_GUIDE -> showShizukuDialog = true
+            HealthFixAction.OPEN_NOTIFICATION_SETTINGS -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    viewModel.executeFix(action)
+                }
+            }
+            else -> viewModel.executeFix(action)
+        }
+    }
+
+    // 待获取的权限列表：优先必需项，再引导保活/通知等可选项
+    val pendingItems = remember(report.items) {
+        report.items
+            .filter { it.status != HealthStatus.OK && it.fixAction != null }
+            .sortedByDescending { it.required }
+    }
+    val nextPendingItem = pendingItems.firstOrNull()
+
+    // 从系统设置页返回时自动刷新权限状态，立即体现已授权结果
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -97,7 +133,7 @@ fun HealthCheckScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("权限体检与保活引导") },
+                title = { Text("一键权限获取与保活引导") },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -105,7 +141,7 @@ fun HealthCheckScreen(
                 },
                 actions = {
                     IconButton(onClick = { viewModel.refresh() }, enabled = !isChecking) {
-                        Icon(Icons.Default.Refresh, contentDescription = "重新体检")
+                        Icon(Icons.Default.Refresh, contentDescription = "刷新权限状态")
                     }
                 },
             )
@@ -139,7 +175,10 @@ fun HealthCheckScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f),
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.Shield,
                                     contentDescription = null,
@@ -149,7 +188,7 @@ fun HealthCheckScreen(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
                                     Text(
-                                        text = if (report.readyForBackgroundRun) "后台保活就绪" else "存在待修复项",
+                                        text = if (pendingItems.isEmpty()) "所有权限已就绪" else if (report.readyForBackgroundRun) "后台保活就绪" else "存在待授权项",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold,
                                     )
@@ -160,6 +199,7 @@ fun HealthCheckScreen(
                                     )
                                 }
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "${report.scorePercent}%",
                                 style = MaterialTheme.typography.headlineSmall,
@@ -174,11 +214,30 @@ fun HealthCheckScreen(
                         )
 
                         Button(
-                            onClick = { viewModel.refresh() },
+                            onClick = {
+                                val nextAction = nextPendingItem?.fixAction
+                                if (nextAction != null) {
+                                    Toast.makeText(
+                                        context,
+                                        "正在获取：${nextPendingItem.title}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    triggerFixAction(nextAction)
+                                } else {
+                                    viewModel.refresh()
+                                    Toast.makeText(context, "所有权限已全部就绪", Toast.LENGTH_SHORT).show()
+                                }
+                            },
                             enabled = !isChecking,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (isChecking) "正在重新体检..." else "一键重新体检")
+                            Text(
+                                when {
+                                    isChecking -> "正在检测权限状态..."
+                                    nextPendingItem != null -> "一键获取权限（待获取 ${pendingItems.size} 项）"
+                                    else -> "权限已全部就绪"
+                                }
+                            )
                         }
                     }
                 }
@@ -186,7 +245,7 @@ fun HealthCheckScreen(
 
             item {
                 Text(
-                    text = "体检清单",
+                    text = "权限与保活清单",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 4.dp),
@@ -196,13 +255,7 @@ fun HealthCheckScreen(
             items(report.items, key = { it.id }) { item ->
                 HealthCheckItemCard(
                     item = item,
-                    onFixClick = { action ->
-                        if (action == HealthFixAction.OPEN_SHIZUKU_GUIDE) {
-                            showShizukuDialog = true
-                        } else {
-                            viewModel.executeFix(action)
-                        }
-                    },
+                    onFixClick = ::triggerFixAction,
                 )
             }
 

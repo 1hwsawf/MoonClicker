@@ -23,6 +23,12 @@ import java.util.Calendar
 import javax.inject.Inject
 import javax.inject.Singleton
 
+enum class ScheduleSystemEvent(val label: String) {
+    WIFI_CONNECTED("连接 WiFi"),
+    BLUETOOTH_CONNECTED("连接蓝牙"),
+    POWER_CONNECTED("开始充电"),
+}
+
 enum class ScheduleMode {
     /** 标准 5 段 Cronjob 表达式：分 时 日 月 周 */
     CRON,
@@ -60,7 +66,21 @@ data class ScriptSchedule(
     val queuedAtMs: Long = 0L,
     /** QUEUE 策略最大排队等待时长（分钟），超时后自动取消等待并落盘告警。 */
     val queueTimeoutMinutes: Int = DEFAULT_QUEUE_TIMEOUT_MINUTES,
+    /** 系统事件自启动：连接 WiFi 时自动启动脚本。 */
+    val triggerOnWifiConnected: Boolean = false,
+    /** 系统事件自启动：连接蓝牙设备时自动启动脚本。 */
+    val triggerOnBluetoothConnected: Boolean = false,
+    /** 系统事件自启动：接入电源开始充电时自动启动脚本。 */
+    val triggerOnPowerConnected: Boolean = false,
 ) {
+    val hasEventTriggers: Boolean
+        get() = triggerOnWifiConnected || triggerOnBluetoothConnected || triggerOnPowerConnected
+
+    fun matchesEvent(event: ScheduleSystemEvent): Boolean = when (event) {
+        ScheduleSystemEvent.WIFI_CONNECTED -> triggerOnWifiConnected
+        ScheduleSystemEvent.BLUETOOTH_CONNECTED -> triggerOnBluetoothConnected
+        ScheduleSystemEvent.POWER_CONNECTED -> triggerOnPowerConnected
+    }
     /** 返回当前调度对应的有效启动 Cron 表达式（兼容旧模式自动转换）。 */
     fun effectiveCron(): String = when (mode) {
         ScheduleMode.CRON -> cronExpression.trim().ifBlank { DEFAULT_CRON }
@@ -380,6 +400,22 @@ class ScriptScheduler @Inject constructor(
         }
     }
 
+    /** 响应系统事件（WiFi / 蓝牙 / 充电）触发对应已开启事件自启动的脚本。 */
+    fun onSystemEvent(event: ScheduleSystemEvent, nowMs: Long = System.currentTimeMillis()) {
+        val matched = _schedules.value.values.filter { it.matchesEvent(event) }
+        if (matched.isEmpty()) return
+        matched.forEach { schedule ->
+            Timber.i("System event [%s] triggering script %s", event.name, schedule.scriptId)
+            logStore.appendSystem(
+                schedule.scriptId,
+                "EVENT",
+                "检测到${event.label}，自动触发启动脚本",
+                nowMs,
+            )
+            dispatchScheduledStartAsync(schedule, nowMs, fromQueue = false)
+        }
+    }
+
     private fun dispatchScheduledStartAsync(schedule: ScriptSchedule, nowMs: Long, fromQueue: Boolean) {
         val scriptId = schedule.scriptId
         synchronized(inFlightLock) {
@@ -460,6 +496,9 @@ class ScriptScheduler @Inject constructor(
                     put("conflictPolicy", s.conflictPolicy.name)
                     put("queuedAtMs", s.queuedAtMs)
                     put("queueTimeoutMinutes", s.queueTimeoutMinutes)
+                    put("triggerOnWifiConnected", s.triggerOnWifiConnected)
+                    put("triggerOnBluetoothConnected", s.triggerOnBluetoothConnected)
+                    put("triggerOnPowerConnected", s.triggerOnPowerConnected)
                 }
             )
         }
@@ -512,6 +551,9 @@ class ScriptScheduler @Inject constructor(
                         "queueTimeoutMinutes",
                         ScriptSchedule.DEFAULT_QUEUE_TIMEOUT_MINUTES,
                     ).coerceIn(1, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES),
+                    triggerOnWifiConnected = o.optBoolean("triggerOnWifiConnected", false),
+                    triggerOnBluetoothConnected = o.optBoolean("triggerOnBluetoothConnected", false),
+                    triggerOnPowerConnected = o.optBoolean("triggerOnPowerConnected", false),
                 )
                 out[scriptId] = base
             }

@@ -6,6 +6,9 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -31,6 +34,11 @@ class PersistentLogStore private constructor(
     )
 
     private val locks = ConcurrentHashMap<String, Any>()
+    private val _logUpdates = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    val logUpdates: SharedFlow<String> = _logUpdates.asSharedFlow()
+
+    /** 返回指定脚本持久化日志文件的绝对路径，便于 UI 展示与排查。 */
+    fun logFilePath(scriptId: String): String = fileFor(scriptId).absolutePath
 
     private fun lockFor(scriptId: String): Any = locks.computeIfAbsent(scriptId) { Any() }
 
@@ -71,6 +79,7 @@ class PersistentLogStore private constructor(
                 }
             }
         }
+        _logUpdates.tryEmit(scriptId)
     }
 
     /** 读取指定脚本最近的持久化日志，支持关键词过滤（不区分大小写）。 */
@@ -103,6 +112,7 @@ class PersistentLogStore private constructor(
                 if (file.exists()) file.delete()
             }
         }
+        _logUpdates.tryEmit(scriptId)
     }
 
     /** 列出当前已有落盘日志的脚本文件名（不含 `.log` 后缀）。 */
@@ -134,7 +144,7 @@ class PersistentLogStore private constructor(
         const val RUNTIME_LOGS_DIR = "script_runtime_logs"
         const val DEFAULT_MAX_LINES = 2000
         const val DEFAULT_READ_LIMIT = 200
-        const val DEFAULT_MAX_BYTES = 512L * 1024L
+        const val DEFAULT_MAX_BYTES = 1024L * 1024L
 
         fun forDirectory(
             logsDir: File,

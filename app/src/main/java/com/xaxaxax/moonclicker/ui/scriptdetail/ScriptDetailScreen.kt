@@ -59,7 +59,21 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.Surface
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.material3.CardDefaults
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -98,6 +112,8 @@ fun ScriptDetailScreen(
     val context = LocalContext.current
     var showTargetPicker by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showClearLogsConfirm by remember { mutableStateOf(false) }
+    var previewImageFile by remember { mutableStateOf<File?>(null) }
 
     // 源码编辑状态
     var isEditingSource by remember { mutableStateOf(false) }
@@ -128,6 +144,15 @@ fun ScriptDetailScreen(
     }
     var schedConflictPolicy by remember(uiState.schedule) {
         mutableStateOf(uiState.schedule?.conflictPolicy ?: ScheduleConflictPolicy.SKIP)
+    }
+    var schedTriggerWifi by remember(uiState.schedule) {
+        mutableStateOf(uiState.schedule?.triggerOnWifiConnected ?: false)
+    }
+    var schedTriggerBluetooth by remember(uiState.schedule) {
+        mutableStateOf(uiState.schedule?.triggerOnBluetoothConnected ?: false)
+    }
+    var schedTriggerPower by remember(uiState.schedule) {
+        mutableStateOf(uiState.schedule?.triggerOnPowerConnected ?: false)
     }
 
     LaunchedEffect(message) {
@@ -305,6 +330,13 @@ fun ScriptDetailScreen(
                 }
                 Section("运行日志 (${filteredLogs.size}/${uiState.logs.size})") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (uiState.logFilePath.isNotBlank()) {
+                            Text(
+                                text = "已本地持久化保存（重启不自动清除）：${uiState.logFilePath}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         OutlinedTextField(
                             value = logFilter,
                             onValueChange = { logFilter = it },
@@ -388,7 +420,7 @@ fun ScriptDetailScreen(
                             ) { Text("分享") }
                             TextButton(
                                 enabled = uiState.logs.isNotEmpty(),
-                                onClick = { viewModel.clearLogs() },
+                                onClick = { showClearLogsConfirm = true },
                             ) { Text("清空") }
                         }
                     }
@@ -397,7 +429,7 @@ fun ScriptDetailScreen(
 
             // Cronjob 定时运行模块
             item {
-                Section("定时运行 (Cronjob)") {
+                Section("定时运行与事件自启动") {
                     val cronPreview = remember(schedCron) { CronExpression.parse(schedCron) }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -534,9 +566,44 @@ fun ScriptDetailScreen(
                             Text("循环重复执行", style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = schedRepeat, onCheckedChange = { schedRepeat = it })
                         }
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text(
+                            text = "事件触发自启动开关",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "无需依赖定时点，满足下方任一系统事件时即可自动启动本脚本。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("连接 WiFi 时自动启动", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = schedTriggerWifi, onCheckedChange = { schedTriggerWifi = it })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("连接蓝牙设备时自动启动", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = schedTriggerBluetooth, onCheckedChange = { schedTriggerBluetooth = it })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("开始充电时自动启动", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = schedTriggerPower, onCheckedChange = { schedTriggerPower = it })
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
-                                enabled = cronPreview.isSuccess && (!schedStopEnabled || stopCronPreview.isSuccess),
+                                enabled = (!schedEnabled || cronPreview.isSuccess) && (!schedStopEnabled || stopCronPreview.isSuccess),
                                 onClick = {
                                     viewModel.saveCronSchedule(
                                         enabled = schedEnabled,
@@ -546,10 +613,13 @@ fun ScriptDetailScreen(
                                         stopCronExpression = schedStopCron,
                                         maxDurationMinutes = schedMaxDurationText.toIntOrNull() ?: 0,
                                         conflictPolicy = schedConflictPolicy,
+                                        triggerOnWifiConnected = schedTriggerWifi,
+                                        triggerOnBluetoothConnected = schedTriggerBluetooth,
+                                        triggerOnPowerConnected = schedTriggerPower,
                                     )
                                 }
                             ) {
-                                Text("保存定时启停")
+                                Text("保存定时与自启动")
                             }
                             if (uiState.schedule != null) {
                                 OutlinedButton(onClick = viewModel::removeSchedule) {
@@ -620,30 +690,74 @@ fun ScriptDetailScreen(
             }
 
             item {
-                Section(stringResource(R.string.script_detail_templates)) {
-                    if (uiState.templates.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.script_detail_no_templates),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Section("${stringResource(R.string.script_detail_templates)} (${uiState.templates.size})") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "保存位置：${script.dir.absolutePath}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Script Dir", script.dir.absolutePath))
+                                    Toast.makeText(context, "已复制脚本截图目录路径", Toast.LENGTH_SHORT).show()
+                                },
+                            ) { Text("复制路径") }
+                        }
+                        if (uiState.templates.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.script_detail_no_templates),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
                             uiState.templates.forEach { file ->
+                                val sizeKb = (file.length() / 1024L).coerceAtLeast(1L)
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { previewImageFile = file }
+                                        .padding(vertical = 4.dp, horizontal = 2.dp),
                                 ) {
                                     AsyncImage(
                                         model = file,
                                         contentDescription = file.name,
-                                        modifier = Modifier.size(48.dp),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant),
                                     )
-                                    Text(
-                                        text = file.toRelativeString(script.dir),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = MonoFontFamily,
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = file.toRelativeString(script.dir),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontFamily = MonoFontFamily,
+                                        )
+                                        Text(
+                                            text = "${sizeKb} KB · 点击大图预览",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { shareImageFile(context, file) },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Share,
+                                            contentDescription = "分享图片",
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -786,6 +900,41 @@ fun ScriptDetailScreen(
                 TextButton(onClick = { deletingVariable = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
+            },
+        )
+    }
+
+    if (showClearLogsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearLogsConfirm = false },
+            title = { Text("清空运行日志") },
+            text = { Text("确定要永久清空该脚本已保存的本地运行日志吗？清空后无法恢复。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearLogsConfirm = false
+                        viewModel.clearLogs()
+                    },
+                ) { Text("确定清空", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLogsConfirm = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
+
+    val currentPreviewFile = previewImageFile
+    if (currentPreviewFile != null) {
+        ImagePreviewDialog(
+            file = currentPreviewFile,
+            onDismiss = { previewImageFile = null },
+            onShare = { shareImageFile(context, currentPreviewFile) },
+            onCopyPath = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Image Path", currentPreviewFile.absolutePath))
+                Toast.makeText(context, "已复制图片完整路径", Toast.LENGTH_SHORT).show()
             },
         )
     }
@@ -1186,6 +1335,120 @@ private fun LuaErrorDiagnosticCard(
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun shareImageFile(context: Context, file: File) {
+    if (!file.exists()) {
+        Toast.makeText(context, "图片文件不存在或已被移除", Toast.LENGTH_SHORT).show()
+        return
+    }
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val mime = when (file.extension.lowercase(Locale.ROOT)) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            else -> "image/png"
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, file.name)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "分享脚本截图"))
+    }.onFailure { err ->
+        Toast.makeText(context, "分享图片失败：${err.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+private fun ImagePreviewDialog(
+    file: File,
+    onDismiss: () -> Unit,
+    onShare: () -> Unit,
+    onCopyPath: () -> Unit,
+) {
+    val sizeKb = (file.length() / 1024L).coerceAtLeast(1L)
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .padding(vertical = 24.dp),
+            shape = RoundedCornerShape(16.dp),
+            tonalElevation = 6.dp,
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = file.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "关闭")
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 200.dp, max = 420.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AsyncImage(
+                        model = file,
+                        contentDescription = file.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Text(
+                    text = "路径：${file.absolutePath}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = MonoFontFamily,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "大小：${sizeKb} KB",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onCopyPath,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("复制路径")
+                    }
+                    Button(
+                        onClick = onShare,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("分享图片")
                     }
                 }
             }

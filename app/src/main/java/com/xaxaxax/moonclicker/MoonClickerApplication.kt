@@ -11,7 +11,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.bluetooth.BluetoothDevice
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.BatteryManager
+import com.xaxaxax.moonclicker.script.ScheduleSystemEvent
 import android.os.Build
 import com.xaxaxax.moonclicker.notification.BatteryThermalGuard
 import com.xaxaxax.moonclicker.notification.BatteryThermalSample
@@ -195,5 +201,55 @@ class MoonClickerApplication : Application() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = shizukuManager.refreshAccess()
         })
+        registerAutoStartEventListeners()
+    }
+
+    /** 注册事件触发自启动监听（连接 WiFi / 连接蓝牙 / 开始充电）。 */
+    private fun registerAutoStartEventListeners() {
+        val eventReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_POWER_CONNECTED ->
+                        scriptScheduler.onSystemEvent(ScheduleSystemEvent.POWER_CONNECTED)
+                    BluetoothDevice.ACTION_ACL_CONNECTED ->
+                        scriptScheduler.onSystemEvent(ScheduleSystemEvent.BLUETOOTH_CONNECTED)
+                }
+            }
+        }
+        val eventFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(eventReceiver, eventFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(eventReceiver, eventFilter)
+        }
+
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val initiallyHasWifi = runCatching {
+            val active = cm.activeNetwork
+            val caps = active?.let(cm::getNetworkCapabilities)
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }.getOrDefault(false)
+        var skipInitialWifiCallback = initiallyHasWifi
+        val wifiRequest = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(
+                wifiRequest,
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        if (skipInitialWifiCallback) {
+                            skipInitialWifiCallback = false
+                            return
+                        }
+                        scriptScheduler.onSystemEvent(ScheduleSystemEvent.WIFI_CONNECTED)
+                    }
+                },
+            )
+        }.onFailure { Timber.w(it, "Failed to register WiFi auto-start callback") }
     }
 }

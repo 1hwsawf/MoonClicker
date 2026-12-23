@@ -581,6 +581,9 @@ private class McpTools(
                     bool("repeat", "Repeat schedule after triggering (default true).")
                     string("conflictPolicy", "Concurrency conflict policy when busy or already running: SKIP (default), RESTART, or QUEUE.")
                     int("queueTimeoutMinutes", "Max wait minutes when conflictPolicy is QUEUE (default 30, range 1..1440).")
+                    bool("triggerOnWifiConnected", "Auto-start script when WiFi connects (default false).")
+                    bool("triggerOnBluetoothConnected", "Auto-start script when a Bluetooth device connects (default false).")
+                    bool("triggerOnPowerConnected", "Auto-start script when charging/power connects (default false).")
                 },
             ) { args ->
                 val scriptId = args.requireString("scriptId")
@@ -605,6 +608,9 @@ private class McpTools(
                 }
                 val queueTimeout = (args.int("queueTimeoutMinutes") ?: ScriptSchedule.DEFAULT_QUEUE_TIMEOUT_MINUTES)
                     .coerceIn(1, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES)
+                val triggerWifi = args.bool("triggerOnWifiConnected") ?: false
+                val triggerBt = args.bool("triggerOnBluetoothConnected") ?: false
+                val triggerPower = args.bool("triggerOnPowerConnected") ?: false
                 scheduleController.upsert(
                     ScriptSchedule(
                         scriptId = scriptId,
@@ -617,6 +623,9 @@ private class McpTools(
                         maxDurationMinutes = maxDuration,
                         conflictPolicy = conflictPolicy,
                         queueTimeoutMinutes = queueTimeout,
+                        triggerOnWifiConnected = triggerWifi,
+                        triggerOnBluetoothConnected = triggerBt,
+                        triggerOnPowerConnected = triggerPower,
                     )
                 )
                 val saved = scheduleController.getSchedule(scriptId)
@@ -1191,7 +1200,7 @@ private class McpTools(
     private fun JsonObject.duration(default: Long) = (int("durationMs")?.toLong() ?: default).coerceIn(1, MirrorGesture.MAX_DURATION_MS)
 
     private fun formatScheduleSummary(s: ScriptSchedule): String =
-        "${s.scriptId}: start=${s.enabled}(${s.effectiveCron()}) stop=${s.stopEnabled}(${s.stopCronExpression.ifBlank { "-" }}) maxDurationMin=${s.maxDurationMinutes} repeat=${s.repeat} conflict=${s.conflictPolicy.name} queueTimeoutMin=${s.queueTimeoutMinutes} queued=${s.queuedAtMs > 0L}"
+        "${s.scriptId}: start=${s.enabled}(${s.effectiveCron()}) stop=${s.stopEnabled}(${s.stopCronExpression.ifBlank { "-" }}) maxDurationMin=${s.maxDurationMinutes} repeat=${s.repeat} conflict=${s.conflictPolicy.name} queueTimeoutMin=${s.queueTimeoutMinutes} queued=${s.queuedAtMs > 0L} events(wifi=${s.triggerOnWifiConnected},bt=${s.triggerOnBluetoothConnected},power=${s.triggerOnPowerConnected})"
 
     private fun formatChannelHealth(snap: ChannelHealthSnapshot, recentLogs: List<String>): String = buildString {
     append("preferred=${snap.preferredMode.name} active=${snap.activeMode.name} degraded=${snap.isDegraded} ")

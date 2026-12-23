@@ -155,6 +155,7 @@ fun MoonClickerNavGraph(
                 SettingsCategoryScreen(
                     category = SettingsCategory.fromRouteName(subRoute.category),
                     onNavigateBack = { navController.popBackStack() },
+                    onNavigateToHealthCheck = { navController.navigate(HealthCheckRoute) },
                 )
             }
             composable<HealthCheckRoute> {
