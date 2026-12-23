@@ -791,3 +791,4 @@
 - **新增 `LuaEditorEngine.kt`（纯 JVM 可测引擎）**：实现 `LuaSyntaxTokenizer`（关键字、MoonClicker 内置 API、单双引号/长方括号串、行/块注释、十六进制/浮点数字与运算符非重叠词法扫描）、`LuaAutoIndent`（回车继承缩进 + `then`/`do`/`function`/`else`/`repeat`/`{` 自动缩进 + Tab/快捷片段光标定位）与 `LuaUndoHistory`（60 步有界撤销/重做栈）。
 - **新增 `LuaCodeEditor.kt` 并接入 `ScriptDetailScreen.kt`**：提供暗/亮色自适应语法高亮、同步行号栏、撤销/重做与 Tab 工具栏、行数字符统计及底部 MoonClicker 常用 API（`vision.find`/`color.find`/`node.text`/`input.tap`/`sleep`/`log`/`data.get`/`uci.bestmove` 等）快捷补全栏；只读态同步升级为带行号语法高亮的 `LuaHighlightedCodeViewer`。
 - **契约单测与门禁**：新增 `LuaEditorEngineTest` 覆盖词法无重叠扫描、块头自动缩进、撤销/重做分支截断与容量淘汰、快捷片段光标定位，四道质量门禁全量通过。
+- **每日发版结果（2026-12-24）**：已构建签名 `arm64-v8a` Release APK `AutoLua_20261224.apk`（`v1.1.62` / `VERSION_CODE=64`，7.7 MB，APK v2 签名验证通过，SHA-256 `bfe3d86a9c0ee27f2c692ee5a523b4e96fb3faf0158fd19d2e128a809b34b881`），分 4 卷上传至 Google Drive `xq` 目录（[xq 文件夹](https://drive.google.com/drive/folders/1RLWcSb363Ufm1LLzNN4L8QO8TlVIaGO9)，`part01`~`part04`）。
