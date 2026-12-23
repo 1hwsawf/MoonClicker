@@ -6,6 +6,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
@@ -26,11 +28,17 @@ class WorkbenchAuthStore @Inject constructor(
     private val prefs: SharedPreferences =
         context.getSharedPreferences("workbench_auth", Context.MODE_PRIVATE)
 
+    private val secureRandom = SecureRandom()
+
     private val _isPairingActive = MutableStateFlow(false)
     val isPairingActive: StateFlow<Boolean> = _isPairingActive.asStateFlow()
 
     private val _pairingPin = MutableStateFlow<String?>(null)
     val pairingPin: StateFlow<String?> = _pairingPin.asStateFlow()
+
+    private val _oneTimePairingToken = MutableStateFlow<String?>(null)
+    /** 二维码扫码配对使用的一次性临时令牌，与 [pairingPin] 共享 5 分钟有效期并在首次成功配对后立即失效。 */
+    val oneTimePairingToken: StateFlow<String?> = _oneTimePairingToken.asStateFlow()
 
     private val _pairingExpiryMs = MutableStateFlow(0L)
     val pairingExpiryMs: StateFlow<Long> = _pairingExpiryMs.asStateFlow()
@@ -59,8 +67,10 @@ class WorkbenchAuthStore @Inject constructor(
 
     fun startPairingMode(): String {
         val pin = String.format(Locale.US, "%06d", Random.nextInt(1000000))
+        val oneTime = generateOneTimeToken()
         val expiry = System.currentTimeMillis() + PAIRING_TIMEOUT_MS
         _pairingPin.value = pin
+        _oneTimePairingToken.value = oneTime
         _pairingExpiryMs.value = expiry
         _isPairingActive.value = true
         failedAttempts = 0
@@ -70,6 +80,7 @@ class WorkbenchAuthStore @Inject constructor(
     fun stopPairingMode() {
         _isPairingActive.value = false
         _pairingPin.value = null
+        _oneTimePairingToken.value = null
         _pairingExpiryMs.value = 0L
     }
 
@@ -80,7 +91,34 @@ class WorkbenchAuthStore @Inject constructor(
         return _isPairingActive.value
     }
 
+    /**
+     * 构造供扫码配对的局域网 Web 调试面板 URL（携带一次性令牌 `ot`）。
+     * 未开启配对模式或地址为空时返回 null。
+     */
+    fun buildPairingUrl(address: String?): String? {
+        if (address.isNullOrBlank() || !checkAndExpirePairingMode()) return null
+        val ot = _oneTimePairingToken.value ?: return null
+        return "http://$address/web?ot=$ot"
+    }
+
     fun pairWithPin(pin: String): PairResult {
+        return verifyPairingSecret(
+            provided = pin,
+            expected = _pairingPin.value,
+        )
+    }
+
+    /**
+     * 校验扫码带来的一次性配对令牌并换发持久化 Bearer Token；成功后立即关闭配对模式使一次性令牌失效。
+     */
+    fun pairWithOneTimeToken(oneTimeToken: String): PairResult {
+        return verifyPairingSecret(
+            provided = oneTimeToken.trim(),
+            expected = _oneTimePairingToken.value,
+        )
+    }
+
+    private fun verifyPairingSecret(provided: String, expected: String?): PairResult {
         val now = System.currentTimeMillis()
         if (_bruteForceProtectionEnabled.value && now < lockoutUntilMs) {
             val retryAfterSec = ((lockoutUntilMs - now) / 1000).toInt().coerceAtLeast(1)
@@ -91,7 +129,11 @@ class WorkbenchAuthStore @Inject constructor(
             return PairResult.PairingModeInactive
         }
 
-        if (pin != _pairingPin.value) {
+        val matches = expected != null &&
+            provided.isNotEmpty() &&
+            MessageDigest.isEqual(provided.toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))
+
+        if (!matches) {
             if (_bruteForceProtectionEnabled.value) {
                 failedAttempts++
                 if (failedAttempts >= MAX_FAILED_ATTEMPTS) {
@@ -103,7 +145,6 @@ class WorkbenchAuthStore @Inject constructor(
             return PairResult.InvalidPin
         }
 
-        // Correct PIN
         val newToken = UUID.randomUUID().toString()
         addToken(newToken)
         stopPairingMode()
@@ -128,6 +169,12 @@ class WorkbenchAuthStore @Inject constructor(
 
     fun revokeAllTokens() {
         saveTokens(emptySet())
+    }
+
+    private fun generateOneTimeToken(): String {
+        val bytes = ByteArray(12)
+        secureRandom.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(Locale.US, it) }
     }
 
     private fun addToken(token: String) {

@@ -61,6 +61,8 @@ data class SettingsUiState(
     val isScriptRunning: Boolean = false,
     val isPairingActive: Boolean = false,
     val pairingPin: String? = null,
+    val pairingUrl: String? = null,
+    val webPanelUrl: String? = null,
     val pairingExpiryMs: Long = 0L,
     val bruteForceProtectionEnabled: Boolean = true,
     val authorizedTokensCount: Int = 0,
@@ -138,14 +140,19 @@ class SettingsViewModel @Inject constructor(
         PermissionsStateHolder(notification, secondary, localNetwork)
     }
 
+    private val pairingCredentials = combine(
+        authStore.pairingPin,
+        authStore.oneTimePairingToken,
+    ) { pin, oneTime -> pin to oneTime }
+
     private val authState = combine(
         authStore.isPairingActive,
-        authStore.pairingPin,
+        pairingCredentials,
         authStore.pairingExpiryMs,
         authStore.bruteForceProtectionEnabled,
         authStore.authorizedTokens,
-    ) { active, pin, expiry, bruteForce, tokens ->
-        PairingStateHolder(active, pin, expiry, bruteForce, tokens.size)
+    ) { active, (pin, oneTime), expiry, bruteForce, tokens ->
+        PairingStateHolder(active, pin, oneTime, expiry, bruteForce, tokens.size)
     }
 
     private val workbenchCombinedState = combine(
@@ -261,6 +268,12 @@ class SettingsViewModel @Inject constructor(
             workbenchAddress = workbenchAddress,
             isPairingActive = auth.active,
             pairingPin = auth.pin,
+            pairingUrl = if (auth.active && workbenchAddress != null && auth.oneTimeToken != null) {
+                "http://$workbenchAddress/web?ot=${auth.oneTimeToken}"
+            } else {
+                null
+            },
+            webPanelUrl = workbenchAddress?.let { "http://$it/web" },
             pairingExpiryMs = auth.expiry,
             bruteForceProtectionEnabled = auth.bruteForce,
             authorizedTokensCount = auth.tokensCount,
@@ -541,6 +554,7 @@ private data class GeneralSettingsStateHolder(
 private data class PairingStateHolder(
     val active: Boolean,
     val pin: String?,
+    val oneTimeToken: String?,
     val expiry: Long,
     val bruteForce: Boolean,
     val tokensCount: Int,

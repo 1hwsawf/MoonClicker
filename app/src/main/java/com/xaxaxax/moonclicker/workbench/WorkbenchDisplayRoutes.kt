@@ -3,9 +3,12 @@ package com.xaxaxax.moonclicker.workbench
 import com.xaxaxax.moonclicker.engine.streaming.H264EncoderSink
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.call
 import io.ktor.server.request.receiveText
+import io.ktor.server.response.header
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -28,6 +31,32 @@ fun Route.displayRoutes(displaySource: DisplaySource, shizukuManager: ShizukuMan
             return@get
         }
         call.respondText(Json.encodeToString(displays), ContentType.Application.Json)
+    }
+
+    get("/displays/{id}/screenshot") {
+        val id = call.parameters["id"]?.toIntOrNull()
+        if (id == null) {
+            call.respondText("Invalid display id", status = HttpStatusCode.BadRequest)
+            return@get
+        }
+        val maxEdge = (call.request.queryParameters["maxEdge"]?.toIntOrNull() ?: 1080).coerceIn(64, 2160)
+        displaySource.screenshot(id, maxEdge).fold(
+            onSuccess = { shot ->
+                call.response.header("X-Display-Width", shot.width.toString())
+                call.response.header("X-Display-Height", shot.height.toString())
+                call.response.header("X-Image-Width", shot.imageWidth.toString())
+                call.response.header("X-Image-Height", shot.imageHeight.toString())
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respondBytes(shot.png, ContentType.Image.PNG)
+            },
+            onFailure = { err ->
+                Timber.w(err, "GET /displays/$id/screenshot failed")
+                call.respondText(
+                    err.message ?: "Failed to capture screenshot",
+                    status = HttpStatusCode.ServiceUnavailable,
+                )
+            },
+        )
     }
 
     post("/displays/{id}/mirror") {

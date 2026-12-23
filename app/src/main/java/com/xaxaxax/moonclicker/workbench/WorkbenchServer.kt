@@ -640,12 +640,16 @@ fun Application.workbenchModule(
     val fileChanges = MutableSharedFlow<ScriptFileChange>(extraBufferCapacity = 64)
     install(CORS) {
         anyHost()
+        exposeHeader("X-Display-Width")
+        exposeHeader("X-Display-Height")
+        exposeHeader("X-Image-Width")
+        exposeHeader("X-Image-Height")
     }
 
     if (authStore != null) {
         intercept(ApplicationCallPipeline.Plugins) {
             val path = call.request.path()
-            if (path != "/pair" && path != "/health" && path != "/auth/status") {
+            if (path != "/pair" && path != "/pair/token" && path != "/health" && path != "/auth/status" && path != "/web" && path != "/web/") {
                 val authHeader = call.request.headers["Authorization"]?.trim()
                 val tokenFromHeader = when {
                     authHeader.isNullOrEmpty() -> null
@@ -814,6 +818,7 @@ fun Application.workbenchModule(
             }
         }
 
+        webPanelRoutes(authStore, logStore)
         displayRoutes(displaySource, shizukuManager)
         scriptRoutes(scriptsRoot, scriptRunner, fileChanges)
         visionRoutes(scriptsRoot, scriptRunner, fileChanges, ocrAvailable)

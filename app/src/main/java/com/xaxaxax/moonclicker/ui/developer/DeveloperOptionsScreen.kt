@@ -1,7 +1,17 @@
 package com.xaxaxax.moonclicker.ui.developer
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -29,7 +39,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -39,6 +55,7 @@ import com.xaxaxax.moonclicker.ui.component.Section
 import com.xaxaxax.moonclicker.ui.component.ToggleSettingItem
 import com.xaxaxax.moonclicker.ui.setting.SettingsUiState
 import com.xaxaxax.moonclicker.ui.setting.SettingsViewModel
+import com.xaxaxax.moonclicker.workbench.QrCodeEncoder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -150,6 +167,12 @@ private fun WorkbenchAddressInfo(address: String?) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Text(
+                text = "Web 调试面板：http://$address/web",
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.primary,
+            )
         } else {
             Text(
                 text = stringResource(R.string.settings_workbench_pending),
@@ -199,6 +222,7 @@ private fun WorkbenchPairingModeSection(
         }
 
         if (uiState.isPairingActive && uiState.pairingPin != null) {
+            val context = LocalContext.current
             ElevatedCard(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -210,6 +234,34 @@ private fun WorkbenchPairingModeSection(
                         .padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    val pairingUrl = uiState.pairingUrl
+                    if (pairingUrl != null) {
+                        Text(
+                            text = "扫码打开 Web 调试面板（一次性令牌，5 分钟有效）",
+                            style = MaterialTheme.typography.labelMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        WorkbenchPairingQrCode(content = pairingUrl)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = pairingUrl,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        TextButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("MoonClicker Web Panel", pairingUrl))
+                                Toast.makeText(context, "已复制扫码配对链接", Toast.LENGTH_SHORT).show()
+                            },
+                        ) {
+                            Text("复制一次性配对链接")
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    }
                     Text(text = stringResource(R.string.settings_pairing_pin_prompt), style = MaterialTheme.typography.labelMedium)
                     Text(
                         text = uiState.pairingPin,
@@ -319,4 +371,34 @@ private fun RestartUserServiceDialog(
             }
         },
     )
+}
+
+@Composable
+private fun WorkbenchPairingQrCode(content: String, modifier: Modifier = Modifier) {
+    val matrix = remember(content) { runCatching { QrCodeEncoder.encode(content) }.getOrNull() }
+    if (matrix == null) return
+    Box(
+        modifier = modifier
+            .size(196.dp)
+            .background(Color.White)
+            .padding(8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(180.dp)) {
+            val quietZone = 2
+            val totalModules = matrix.size + quietZone * 2
+            val cellSize = size.minDimension / totalModules.toFloat()
+            for (y in 0 until matrix.size) {
+                for (x in 0 until matrix.size) {
+                    if (matrix[x, y]) {
+                        drawRect(
+                            color = Color.Black,
+                            topLeft = Offset((x + quietZone) * cellSize, (y + quietZone) * cellSize),
+                            size = Size(cellSize + 0.5f, cellSize + 0.5f),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

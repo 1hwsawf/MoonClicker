@@ -792,3 +792,15 @@
 - **新增 `LuaCodeEditor.kt` 并接入 `ScriptDetailScreen.kt`**：提供暗/亮色自适应语法高亮、同步行号栏、撤销/重做与 Tab 工具栏、行数字符统计及底部 MoonClicker 常用 API（`vision.find`/`color.find`/`node.text`/`input.tap`/`sleep`/`log`/`data.get`/`uci.bestmove` 等）快捷补全栏；只读态同步升级为带行号语法高亮的 `LuaHighlightedCodeViewer`。
 - **契约单测与门禁**：新增 `LuaEditorEngineTest` 覆盖词法无重叠扫描、块头自动缩进、撤销/重做分支截断与容量淘汰、快捷片段光标定位，四道质量门禁全量通过。
 - **每日发版结果（2026-12-24）**：已构建签名 `arm64-v8a` Release APK `AutoLua_20261224.apk`（`v1.1.62` / `VERSION_CODE=64`，7.7 MB，APK v2 签名验证通过，SHA-256 `bfe3d86a9c0ee27f2c692ee5a523b4e96fb3faf0158fd19d2e128a809b34b881`），分 4 卷上传至 Google Drive `xq` 目录（[xq 文件夹](https://drive.google.com/drive/folders/1RLWcSb363Ufm1LLzNN4L8QO8TlVIaGO9)，`part01`~`part04`）。
+
+## 2026-12-24 01:39 (+09:00) — v1.1.63 (VERSION_CODE=65)
+- **本轮目标**：推进 `AI_ROADMAP.md` **M7-3 [P1] `WorkbenchServer` 局域网扫码配对与 Web 调试面板**（`AUDIT_BACKLOG.md` 已 100% 清零）。
+- **核心改动**：
+  1. 新增纯 Kotlin 零依赖标准 QR Code 编码器 `QrCodeEncoder`（ISO/IEC 18004 EC-M V1~V10），可在纯 JVM 与 Compose Canvas 中直接生成可扫描二维码。
+  2. 扩展 `WorkbenchAuthStore`：配对模式启动时同步签发 24 位加密随机一次性配对令牌 `oneTimePairingToken` 与 `buildPairingUrl()`，核销接口 `pairWithOneTimeToken()` 采用常量时间比对、共享防爆破锁定与 5 分钟 TTL，并在首次成功后立即单次失效；停止配对模式时对称清空。
+  3. 新增 `WorkbenchWebPanelRoutes`（`POST /pair/token` 一次性令牌核销与日志落盘、`GET /web` 零外链离线 Web 调试面板）及 `WorkbenchDisplayRoutes` 实时截屏接口 `GET /displays/{id}/screenshot`（附逻辑宽高响应头并暴露 CORS），支持浏览器扫码自动登录、实时投屏/点击注入、可视化多点取色与 `vision.match_color`/`find_multi_color` 代码生成、以及在线 Lua REPL 全生命周期操作。
+  4. 在 `SettingsViewModel` 与 `DeveloperOptionsScreen` 接入扫码二维码展示与一键复制配对链接。
+  5. 新增 `WorkbenchWebPanelContractTest` 覆盖 QR 编码规范、一次性令牌核销/重放拒绝/防爆破锁定、日志落盘、实时截屏与 REPL 端到端契约。
+- **修改文件清单**：`QrCodeEncoder.kt`, `WorkbenchAuthStore.kt`, `WorkbenchDisplayRoutes.kt`, `WorkbenchWebPanelRoutes.kt`, `WorkbenchServer.kt`, `SettingsViewModel.kt`, `DeveloperOptionsScreen.kt`, `WorkbenchWebPanelContractTest.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
+- **验证结果**：`scripts/verify_gates.sh` 四道门禁（文档版本校验 + 静态卫生检查 + 全量单测/MCP 契约测试 + Debug APK 构建）全部通过。
+- **下一轮接力计划**：推进 **M5-2 [P1] 脚本导入前静态语法预检**（或 **M3-10 [P1] `fs.*` 沙盒文件读写模块**）。
