@@ -24,6 +24,7 @@ data class ScriptAssetData(
  * - 基于 [SafePath] 严格阻止路径穿越（`..`、绝对路径）。
  * - 自动合并 `templates.json` 中的逻辑坐标 ROI 元数据。
  * - 支持通过标准 `script://<scriptId>/<relativePath>` URI 跨模块寻址，打通脚本内部图片与 MCP 之间的孤岛。
+ * - 统一收口模板的写入（含可选覆盖）与删除，保证 UI / HTTP Vision / MCP 三端行为完全一致。
  */
 object ScriptAssetRepository {
     const val URI_SCHEME = "script://"
@@ -123,6 +124,91 @@ object ScriptAssetRepository {
         val (scriptId, relativePath) = parseUri(uri)
             ?: return Result.failure(IllegalArgumentException("Invalid script asset URI: $uri"))
         return readAsset(scriptsRoot, scriptId, relativePath)
+    }
+
+    /**
+     * 安全写入脚本模板 PNG 与 `templates.json` ROI 元数据（与 [TemplateStore.write] 严格对齐）。
+     * - 校验文件名不含路径分隔符与 `..` 且为 `.png`；
+     * - 校验 ROI 宽高 > 0 且坐标非负；
+     * - 默认 `overwrite = false` 遇同名冲突明确报错；显式 `overwrite = true` 时先清理旧模板再原子写入。
+     */
+    fun writeTemplate(
+        scriptsRoot: File,
+        scriptId: String,
+        name: String,
+        roi: TemplateRoi,
+        pngBytes: ByteArray,
+        overwrite: Boolean = false,
+    ): Result<ScriptAssetInfo> {
+        val scriptDir = resolveScriptDir(scriptsRoot, scriptId)
+            ?: return Result.failure(IllegalArgumentException("Script not found: $scriptId"))
+        val cleanName = validateTemplateName(scriptDir, name).getOrElse { return Result.failure(it) }
+        if (roi.x < 0 || roi.y < 0 || roi.w <= 0 || roi.h <= 0) {
+            return Result.failure(IllegalArgumentException("Invalid ROI: $roi"))
+        }
+        if (pngBytes.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Template PNG bytes are empty"))
+        }
+        if (pngBytes.size.toLong() > MAX_ASSET_BYTES) {
+            return Result.failure(IllegalStateException("Template exceeds ${MAX_ASSET_BYTES / (1024 * 1024)}MB limit"))
+        }
+
+        if (overwrite) {
+            when (val del = TemplateStore.delete(scriptDir, cleanName)) {
+                is TemplateStore.DeleteResult.Failed -> return Result.failure(IllegalStateException(del.reason))
+                is TemplateStore.DeleteResult.Deleted, TemplateStore.DeleteResult.NotFound -> {
+                    val orphan = SafePath.resolve(scriptDir, cleanName)
+                    if (orphan != null && orphan.isFile) orphan.delete()
+                }
+            }
+        }
+
+        return when (val res = TemplateStore.write(scriptDir, cleanName, roi, pngBytes)) {
+            is TemplateStore.WriteResult.Written -> Result.success(
+                ScriptAssetInfo(
+                    scriptId = scriptId,
+                    relativePath = cleanName,
+                    uri = buildUri(scriptId, cleanName),
+                    mimeType = "image/png",
+                    sizeBytes = res.imageFile.length(),
+                    roi = roi,
+                ),
+            )
+            is TemplateStore.WriteResult.Conflict ->
+                Result.failure(IllegalStateException("Template already exists: ${res.name} (pass overwrite=true to replace)"))
+            is TemplateStore.WriteResult.Failed ->
+                Result.failure(IllegalStateException(res.reason))
+        }
+    }
+
+    /**
+     * 安全删除脚本模板（同步清理 `templates.json` 与对应图片文件），返回被删模板的 `script://` URI。
+     */
+    fun deleteTemplate(scriptsRoot: File, scriptId: String, name: String): Result<String> {
+        val scriptDir = resolveScriptDir(scriptsRoot, scriptId)
+            ?: return Result.failure(IllegalArgumentException("Script not found: $scriptId"))
+        val cleanName = validateTemplateName(scriptDir, name).getOrElse { return Result.failure(it) }
+        return when (val res = TemplateStore.delete(scriptDir, cleanName)) {
+            is TemplateStore.DeleteResult.Deleted -> Result.success(buildUri(scriptId, cleanName))
+            TemplateStore.DeleteResult.NotFound ->
+                Result.failure(NoSuchElementException("Template not found: $cleanName"))
+            is TemplateStore.DeleteResult.Failed ->
+                Result.failure(IllegalStateException(res.reason))
+        }
+    }
+
+    private fun validateTemplateName(scriptDir: File, rawName: String): Result<String> {
+        val cleanName = rawName.trim()
+        if (cleanName.isBlank() || '/' in cleanName || '\\' in cleanName || cleanName.contains("..")) {
+            return Result.failure(SecurityException("Invalid template name: $rawName"))
+        }
+        if (!cleanName.endsWith(".png", ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("Template name must end with .png: $cleanName"))
+        }
+        if (SafePath.resolve(scriptDir, cleanName) == null) {
+            return Result.failure(SecurityException("Template path escapes script directory: $rawName"))
+        }
+        return Result.success(cleanName)
     }
 
     private fun resolveScriptDir(scriptsRoot: File, scriptId: String): File? {

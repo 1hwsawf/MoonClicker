@@ -620,3 +620,22 @@
   - `AUDIT_BACKLOG.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
 - **验证结果**：静态占位检查通过；`:app:testDebugUnitTest`（306/306 全量重跑）与 `:app:assembleDebug`（复用已编译原生库）全部通过。
 - **下一轮接力计划**：推进 B 类三端能力对齐 P1 缺口 **AUD-B4 [P1] MCP 模板裁剪与写入能力对齐**。
+
+## 2026-12-23 09:07 (+09:00) — v1.1.44 (VERSION_CODE=46)
+- **本轮目标**：推进 P1 存量缺口 **AUD-B4 [P1] MCP 模板裁剪与写入能力对齐**。
+- **核心改动**：
+  1. 新增 `PngCropper`：将整屏 PNG 按逻辑坐标 ROI 与缩放比例精准映射并裁切为模板 PNG（Android 运行时走 `BitmapFactory`，JVM 单测环境自动回退至 `ImageIO`，拦截越界 ROI）。
+  2. 在 `ScriptAssetRepository` 统一收口 `writeTemplate`（支持 `overwrite=false` 冲突保护与 `overwrite=true` 原子覆盖、`SafePath` 路径防穿越及 ROI/大小校验）与 `deleteTemplate`（同步清理图片与 `templates.json`）。
+  3. 在 `WorkbenchServer` 与 `WorkbenchMcpRoutes` 注册对称 MCP 工具 `save_script_template`、`crop_script_template`、`delete_script_template`，写删操作均同步广播 `ScriptFileChange` 通知 VS Code 客户端并落盘 `PersistentLogStore`。
+  4. 扩展 `ScriptAssetRepositoryTest`、`WorkbenchMcpRoutesTest` 与 `WorkbenchMcpParityContractTest`，覆盖实时裁切、base64 写入、冲突/覆盖、路径防穿越与 URI 删除端到端链路。
+- **修改文件清单**：
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/PngCropper.kt`（新增）
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptAssetRepository.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchServer.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpRoutes.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptAssetRepositoryTest.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpRoutesTest.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpParityContractTest.kt`
+  - `AUDIT_BACKLOG.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
+- **验证结果**：静态占位检查通过；`:app:testDebugUnitTest`（309/309）与 `:app:assembleDebug`（复用已编译原生库）全部通过。
+- **下一轮接力计划**：继续 P1 存量缺口清零，推进 **AUD-B6 [P1] MCP 注入通道与权限健康状态查询**（或 **AUD-C2 [P1] 脚本运行历史统计与退出原因持久化**）。

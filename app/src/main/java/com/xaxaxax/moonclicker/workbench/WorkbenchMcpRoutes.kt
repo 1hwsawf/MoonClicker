@@ -12,7 +12,9 @@ import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.ScheduleController
 import com.xaxaxax.moonclicker.script.ScheduleConflictPolicy
 import com.xaxaxax.moonclicker.script.ScheduleMode
+import com.xaxaxax.moonclicker.script.PngCropper
 import com.xaxaxax.moonclicker.script.ScriptAssetRepository
+import com.xaxaxax.moonclicker.script.TemplateRoi
 import com.xaxaxax.moonclicker.script.ScriptSchedule
 import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.script.ScriptSubscriptionManager
@@ -77,8 +79,9 @@ fun Route.mcpRoutes(
     subscriptionController: SubscriptionController? = null,
     overlayStateController: OverlayStateController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
+    onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, onScriptSourceChanged)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, onScriptSourceChanged, onTemplateChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -138,7 +141,7 @@ private val MCP_INSTRUCTIONS = """
     Controls an Android device running MoonClicker. Coordinates are display pixels in the display's logical space; ids come from list_displays (0 is the physical screen).
     Prefer view_tree to locate elements and tap their @x,y centers; use screenshot when the tree lacks the information.
     repl_eval runs Lua with the MoonClicker script API (input, vision, ocr, ui, app, data, log); see https://github.com/kuomartin/MoonClicker/blob/master/docs/lua-api.md.
-    Use list_script_assets and get_script_asset to inspect images/templates stored inside any script directory (supports script://<scriptId>/<path> URIs and templates.json ROIs).
+    Use list_script_assets, get_script_asset, save_script_template, crop_script_template, and delete_script_template to inspect, crop from live display, save, or delete script templates (supports script://<scriptId>/<path> URIs and templates.json ROIs).
     Use script_logs to read persisted script logs (with optional keyword filter), get_script_schedule / set_script_schedule / remove_script_schedule to manage symmetric scheduled start/stop/maxDuration rules, and get_script_variables / set_script_variable / remove_script_variable to inspect and tune script @var parameters.
 """.trimIndent()
 
@@ -179,6 +182,7 @@ private class McpTools(
     private val subscriptionController: SubscriptionController? = null,
     private val overlayStateController: OverlayStateController? = null,
     private val onScriptSourceChanged: (String) -> Unit = {},
+    private val onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
     private class Tool(val definition: JsonObject, val run: suspend (JsonObject) -> JsonObject)
 
@@ -435,6 +439,97 @@ private class McpTools(
                     put("mimeType", asset.info.mimeType)
                 },
             )
+        }
+
+        tool(
+            "save_script_template",
+            "Save a PNG template (base64-encoded) and its logical ROI into a script directory (aligned with TemplateStore.write and templates.json).",
+            {
+                string("scriptId", "Script id from list_scripts.", required = true)
+                string("name", "Template PNG filename (e.g. ok_btn.png, no slashes).", required = true)
+                int("x", "Logical ROI left X.", required = true)
+                int("y", "Logical ROI top Y.", required = true)
+                int("w", "Logical ROI width (>0).", required = true)
+                int("h", "Logical ROI height (>0).", required = true)
+                string("pngBase64", "Base64-encoded PNG image bytes.", required = true)
+                bool("overwrite", "Replace existing template with same name (default false).")
+            },
+        ) { args ->
+            val scriptId = args.requireString("scriptId")
+            val name = args.requireString("name")
+            val roi = TemplateRoi(
+                x = args.requireInt("x"),
+                y = args.requireInt("y"),
+                w = args.requireInt("w"),
+                h = args.requireInt("h"),
+            )
+            val pngBytes = runCatching { Base64.getDecoder().decode(args.requireString("pngBase64").trim()) }
+                .getOrElse { throw ToolError("Invalid base64 PNG data: ${it.message}") }
+            val overwrite = args.bool("overwrite") ?: false
+            val info = ScriptAssetRepository.writeTemplate(scriptsRoot, scriptId, name, roi, pngBytes, overwrite).toolResult()
+            onTemplateChanged(scriptId, info.relativePath, ScriptFileChangeKind.CREATED)
+            logStore?.appendSystem(scriptId, "TEMPLATE_WRITE", "保存模板 ${info.relativePath} roi=(${roi.x},${roi.y},${roi.w}x${roi.h}) overwrite=$overwrite")
+            text("Saved template ${info.uri} (${info.sizeBytes}B, roi=(${roi.x},${roi.y},${roi.w}x${roi.h}))")
+        }
+
+        tool(
+            "crop_script_template",
+            "Capture a live screenshot from a display, crop the logical ROI region, and save it as a script template in templates.json.",
+            {
+                string("scriptId", "Script id from list_scripts.", required = true)
+                string("name", "Template PNG filename (e.g. start_btn.png, no slashes).", required = true)
+                int("displayId", "Display id to capture from (default 0).")
+                int("x", "Logical ROI left X.", required = true)
+                int("y", "Logical ROI top Y.", required = true)
+                int("w", "Logical ROI width (>0).", required = true)
+                int("h", "Logical ROI height (>0).", required = true)
+                bool("overwrite", "Replace existing template with same name (default false).")
+            },
+        ) { args ->
+            val scriptId = args.requireString("scriptId")
+            val name = args.requireString("name")
+            val displayId = args.int("displayId") ?: 0
+            val roi = TemplateRoi(
+                x = args.requireInt("x"),
+                y = args.requireInt("y"),
+                w = args.requireInt("w"),
+                h = args.requireInt("h"),
+            )
+            val overwrite = args.bool("overwrite") ?: false
+            val shot = displaySource.screenshot(displayId, SCREENSHOT_MAX_EDGE).toolResult()
+            val croppedPng = PngCropper.cropLogicalRoi(shot.png, shot.width, shot.height, roi).toolResult()
+            val info = ScriptAssetRepository.writeTemplate(scriptsRoot, scriptId, name, roi, croppedPng, overwrite).toolResult()
+            onTemplateChanged(scriptId, info.relativePath, ScriptFileChangeKind.CREATED)
+            logStore?.appendSystem(scriptId, "TEMPLATE_CROP", "从 display=$displayId 裁切模板 ${info.relativePath} roi=(${roi.x},${roi.y},${roi.w}x${roi.h})")
+            content(
+                textItem("Cropped and saved template ${info.uri} (${info.sizeBytes}B, roi=(${roi.x},${roi.y},${roi.w}x${roi.h}))"),
+                buildJsonObject {
+                    put("type", "image")
+                    put("data", Base64.getEncoder().encodeToString(croppedPng))
+                    put("mimeType", "image/png")
+                },
+            )
+        }
+
+        tool(
+            "delete_script_template",
+            "Delete a script template image and its templates.json entry. Provide either uri (script://<scriptId>/<name>) or both scriptId and name.",
+            {
+                string("uri", "Canonical template URI like script://<scriptId>/<name>.")
+                string("scriptId", "Script id from list_scripts (required when uri is omitted).")
+                string("name", "Template filename inside the script directory (required when uri is omitted).")
+            },
+        ) { args ->
+            val uri = args.string("uri")?.takeIf { it.isNotBlank() }
+            val (scriptId, name) = if (uri != null) {
+                ScriptAssetRepository.parseUri(uri) ?: throw ToolError("Invalid script asset URI: $uri")
+            } else {
+                args.requireString("scriptId") to args.requireString("name")
+            }
+            val deletedUri = ScriptAssetRepository.deleteTemplate(scriptsRoot, scriptId, name).toolResult()
+            onTemplateChanged(scriptId, name.trim(), ScriptFileChangeKind.DELETED)
+            logStore?.appendSystem(scriptId, "TEMPLATE_DELETE", "删除模板 ${name.trim()}")
+            text("Deleted template $deletedUri")
         }
 
         if (scheduleController != null) {

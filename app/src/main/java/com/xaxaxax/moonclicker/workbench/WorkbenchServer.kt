@@ -651,6 +651,11 @@ fun Application.workbenchModule(
                 fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))
                 onScriptSourceChanged(id)
             },
+            onTemplateChanged = { scriptId, templateName, kind ->
+                fileChanges.tryEmit(ScriptFileChange(scriptId, templateName, kind))
+                fileChanges.tryEmit(ScriptFileChange(scriptId, com.xaxaxax.moonclicker.script.TemplateStore.META_FILE, ScriptFileChangeKind.CHANGED))
+                onScriptSourceChanged(scriptId)
+            },
         )
         get("/floating-screenshots/latest") {
             val shot = floatingScreenshots?.latest()

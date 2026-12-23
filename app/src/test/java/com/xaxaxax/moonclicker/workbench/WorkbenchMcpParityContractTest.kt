@@ -494,4 +494,65 @@ class WorkbenchMcpParityContractTest {
         assertTrue(clearText.contains("screenOffAfkActive=false"))
         assertTrue(dismissedByMcp)
     }
+
+    @Test
+    fun `mcp crop_script_template save_script_template and delete_script_template align with TemplateStore`() = testApplication {
+        val scriptsRoot = temp.newFolder("scripts_tpl_mcp")
+        val scriptDir = File(scriptsRoot, "boss").apply { mkdirs() }
+        File(scriptDir, "main.lua").writeText("log('boss')")
+        val logStore = PersistentLogStore.forDirectory(temp.newFolder("tpl_mcp_logs"))
+
+        val img = java.awt.image.BufferedImage(200, 100, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        val fullPng = java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(img, "png", it) }.toByteArray()
+        val fakeDisplaySource = object : DisplaySource {
+            override suspend fun getDisplays(): List<WorkbenchDisplaySummary> =
+                listOf(WorkbenchDisplaySummary(0, "Physical", 400, 200, isVirtual = false))
+            override suspend fun screenshot(displayId: Int, maxEdge: Int): Result<DisplayScreenshot> =
+                Result.success(DisplayScreenshot(fullPng, 400, 200, 200, 100))
+        }
+
+        application {
+            workbenchModule(
+                scriptsRoot = scriptsRoot,
+                scriptRunner = NoopScriptRunner,
+                scriptStream = NoopScriptRunner,
+                displaySource = fakeDisplaySource,
+                logStore = logStore,
+            )
+        }
+
+        // 1. 从实时截图裁切并写入模板
+        val cropResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":70,"method":"tools/call","params":{"name":"crop_script_template","arguments":{"scriptId":"boss","name":"attack.png","displayId":0,"x":40,"y":20,"w":80,"h":40}}}""")
+        }
+        val cropResult = Json.parseToJsonElement(cropResp.bodyAsText()).jsonObject["result"]!!.jsonObject
+        val cropContent = cropResult["content"]!!.jsonArray
+        assertTrue(cropContent[0].jsonObject["text"]!!.jsonPrimitive.content.contains("script://boss/attack.png"))
+        assertEquals("image", cropContent[1].jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals(TemplateRoi(40, 20, 80, 40), TemplateStore.list(scriptDir)["attack.png"]?.roi)
+
+        // 2. 同名不传 overwrite 应返回错误；传 overwrite=true 应成功更新
+        val b64 = java.util.Base64.getEncoder().encodeToString(fullPng)
+        val conflictResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":71,"method":"tools/call","params":{"name":"save_script_template","arguments":{"scriptId":"boss","name":"attack.png","x":1,"y":2,"w":10,"h":10,"pngBase64":"$b64"}}}""")
+        }
+        assertEquals(true, Json.parseToJsonElement(conflictResp.bodyAsText()).jsonObject["result"]!!.jsonObject["isError"]?.jsonPrimitive?.content?.toBoolean())
+
+        val overwriteResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":72,"method":"tools/call","params":{"name":"save_script_template","arguments":{"scriptId":"boss","name":"attack.png","x":1,"y":2,"w":10,"h":10,"pngBase64":"$b64","overwrite":true}}}""")
+        }
+        assertTrue(Json.parseToJsonElement(overwriteResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content.contains("Saved template script://boss/attack.png"))
+        assertEquals(TemplateRoi(1, 2, 10, 10), TemplateStore.list(scriptDir)["attack.png"]?.roi)
+
+        // 3. 通过 script:// URI 删除模板并验证日志落盘
+        val delResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":73,"method":"tools/call","params":{"name":"delete_script_template","arguments":{"uri":"script://boss/attack.png"}}}""")
+        }
+        assertTrue(Json.parseToJsonElement(delResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content.contains("Deleted template script://boss/attack.png"))
+        assertTrue(TemplateStore.list(scriptDir).isEmpty())
+        assertTrue(!File(scriptDir, "attack.png").exists())
+        val logs = logStore.readLines("boss")
+        assertTrue(logs.any { it.contains("TEMPLATE_CROP") })
+        assertTrue(logs.any { it.contains("TEMPLATE_DELETE") })
+    }
 }
