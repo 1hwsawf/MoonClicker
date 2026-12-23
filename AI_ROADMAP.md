@@ -67,7 +67,7 @@
 - [x] **M5-2 [P1] 脚本导入前静态语法预检**：通过 `luaL_loadbuffer` 预检语法错误并标注行号，提前拦截坏脚本。（v1.1.64 已交付纯 Kotlin 零依赖 Lua 5.4 词法与递归下降预检器 `LuaSyntaxChecker`，全链路接入 ZIP 导入、URL/订阅同步、MCP `push_and_run_script` 与内置编辑器保存，精确定位 `file:line:col` 并附端到端契约测试）
 - [x] **M5-3 [P1] 脚本运行历史与统计看板**：记录每次运行时长、触发方式、退出原因、成功率与历史日志归档。
 - [x] **M5-4 [P1] `ScriptScheduler` 定时任务条件增强**（v1.1.56 已上线：支持 `requireCharging`/`requireWifi` 环境条件约束、`maxRetryCount`/`retryDelaySeconds` 失败自动重试与 AlarmManager 唤醒、以及 `notifyOnResult` 系统结果通知，并在详情页 UI 与 MCP `set_script_schedule`/`get_script_schedule` 三端对齐）：支持充电/Wi-Fi 条件约束、失败自动重试次数与执行结果通知。
-- [ ] **M5-5 [P2] 脚本分组标签、置顶收藏与关键词搜索**：提升 `ScriptsScreen` 多脚本库检索与管理效率。
+- [x] **M5-5 [P2] 脚本分组标签、置顶收藏与关键词搜索**（v1.1.65 已上线：新增 `ScriptOrganizationStore` 原子持久化 `script_organization.json`，支持置顶收藏对称切换、自定义分组标签增删归一化与按名称/描述/ID/标签关键词实时检索，`ScriptsScreen` 接入搜索筛选栏与标签编辑弹窗）：提升 `ScriptsScreen` 多脚本库检索与管理效率。
 - [ ] **M5-6 [P2] `ScriptSubscriptionManager` 增量更新与回滚**：支持版本差异比对、更新日志预览与一键回滚。
 - [ ] **M5-7 [P2] `.mcbackup` 整机脚本与配置一键迁移**：打包导出/导入脚本、持久化变量与模板文件。
 

@@ -815,3 +815,14 @@
 - **修改文件清单**：`LuaSyntaxChecker.kt`, `ScriptArchive.kt`, `ScriptSubscriptionManager.kt`, `WorkbenchMcpRoutes.kt`, `ScriptDetailViewModel.kt`, `ScriptArchiveTest.kt`, `LuaSyntaxCheckerContractTest.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
 - **验证结果**：`scripts/verify_gates.sh` 四道门禁（379/379 单测与契约测试 + 静态卫生检查 + Debug APK 全量编译）全部通过。
 - **下一轮接力计划**：推进 **M5-5 [P2] 脚本分组标签、置顶收藏与关键词搜索**（或 **M5-7 [P2] `.mcbackup` 整机脚本与配置一键迁移**）。
+
+## 2026-12-24 04:53 (+09:00) — v1.1.65 (VERSION_CODE=67)
+- **本轮目标**：推进 `AI_ROADMAP.md` **M5-5 [P2] 脚本分组标签、置顶收藏与关键词搜索**（`AUDIT_BACKLOG.md` 已 100% 清零，全部 Kotlin 层 P1 项已完成）。
+- **核心改动**：
+  1. 新增 `ScriptOrganizationStore`，采用 `.tmp -> .json` 原子写入持久化 `script_organization.json`（不改动既有 `script.json` 兼容格式），提供置顶/取消置顶对称切换、标签空白折叠与大小写无关去重 CRUD、损坏 JSON 自动恢复，以及 `filterAndSort`（置顶优先排序 + 关键词/标签/仅置顶多维组合筛选）和 `collectAvailableTags`。
+  2. 扩展 `ScriptsViewModel` 与 `ScriptsUiState`，注入 `ScriptOrganizationStore` 并驱动响应式的 `searchQuery`、`selectedTag`、`pinnedOnly`、`availableTags` 与 `organization` 状态流，新增 `setSearchQuery`、`selectTag`、`togglePinnedOnly`、`clearFilters`、`togglePin`、`updateTags` 操作。
+  3. 升级 `ScriptsScreen`：新增 `ScriptSearchAndFilterBar`（关键词搜索框 + `全部`/`置顶收藏`/动态标签 `FilterChip`）、`EmptyFilterState`（含一键重置筛选）、`ScriptItem` 置顶星标/标签编辑入口与标签 `AssistChip` 展示，以及 `EditScriptTagsDialog` 自定义标签管理弹窗。
+  4. 新增 `ScriptOrganizationStoreTest`，覆盖置顶对称性、标签归一化、磁盘重载持久化、损坏 JSON 恢复与多维组合筛选排序契约。
+- **修改文件清单**：`ScriptOrganizationStore.kt`, `ScriptsViewModel.kt`, `ScriptsScreen.kt`, `ScriptOrganizationStoreTest.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
+- **验证结果**：`scripts/verify_gates.sh` 四道门禁（382/382 单测与契约测试 + 静态卫生检查 + Debug APK 全量编译）全部通过。
+- **下一轮接力计划**：推进 **M5-7 [P2] `.mcbackup` 整机脚本与配置一键迁移**（或 **M5-6 [P2] `ScriptSubscriptionManager` 增量更新与回滚**）。

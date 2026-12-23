@@ -19,7 +19,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -28,7 +32,12 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -38,7 +47,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +81,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.engine.state.EngineRunState
 import com.xaxaxax.moonclicker.script.Script
+import com.xaxaxax.moonclicker.script.ScriptOrganizationEntry
 import com.xaxaxax.moonclicker.script.ScriptSessionState
 import com.xaxaxax.moonclicker.script.RemoteZipItem
 import com.xaxaxax.moonclicker.script.ScriptSubscription
@@ -129,6 +142,12 @@ fun ScriptsScreen(
         onRemoveSubscription = viewModel::removeSubscription,
         onDownloadRemoteZip = viewModel::downloadRemoteZip,
         onDismissRemoteZipPicker = viewModel::dismissRemoteZipPicker,
+        onSearchQueryChange = viewModel::setSearchQuery,
+        onSelectTag = viewModel::selectTag,
+        onTogglePinnedOnly = viewModel::togglePinnedOnly,
+        onClearFilters = viewModel::clearFilters,
+        onTogglePin = viewModel::togglePin,
+        onUpdateTags = viewModel::updateTags,
     )
 }
 
@@ -155,6 +174,12 @@ fun ScriptsScreenContent(
     onRemoveSubscription: (String) -> Unit = {},
     onDownloadRemoteZip: (RemoteZipItem) -> Unit = {},
     onDismissRemoteZipPicker: () -> Unit = {},
+    onSearchQueryChange: (String) -> Unit = {},
+    onSelectTag: (String?) -> Unit = {},
+    onTogglePinnedOnly: () -> Unit = {},
+    onClearFilters: () -> Unit = {},
+    onTogglePin: (Script) -> Unit = {},
+    onUpdateTags: (Script, List<String>) -> Unit = { _, _ -> },
 ) {
     uiState.importConflict?.let { conflict ->
         ImportConflictDialog(
@@ -186,6 +211,20 @@ fun ScriptsScreenContent(
     var addMenuOpen by remember { mutableStateOf(false) }
     var showImportUrlDialog by remember { mutableStateOf(false) }
     var showSubscriptionsDialog by remember { mutableStateOf(false) }
+    var editingTagsForScript by remember { mutableStateOf<Script?>(null) }
+
+    editingTagsForScript?.let { target ->
+        EditScriptTagsDialog(
+            scriptName = target.name,
+            initialTags = uiState.organization[target.id]?.tags.orEmpty(),
+            suggestedTags = uiState.availableTags,
+            onSave = { tags ->
+                onUpdateTags(target, tags)
+                editingTagsForScript = null
+            },
+            onDismiss = { editingTagsForScript = null },
+        )
+    }
 
     if (showImportUrlDialog) {
         ImportUrlDialog(
@@ -284,18 +323,38 @@ fun ScriptsScreenContent(
                 )
             }
 
-            if (uiState.scripts.isEmpty()) {
+            val hasAnyScripts = uiState.allScriptsCount > 0 || uiState.scripts.isNotEmpty()
+            if (!hasAnyScripts) {
                 EmptyState(uiState.scriptsPath, onShowExamples)
             } else {
-                LazyColumn(modifier = Modifier.fillMaxSize(), state = listState) {
-                    items(uiState.scripts, key = { it.id }) { script ->
-                        ScriptItem(
-                            script = script,
-                            session = uiState.sessions[script.id] ?: ScriptSessionState(),
-                            onClick = { onOpen(script) },
-                            onPlay = { onPlay(script) },
-                            onStop = { onStop(script) },
-                        )
+                ScriptSearchAndFilterBar(
+                    query = uiState.searchQuery,
+                    selectedTag = uiState.selectedTag,
+                    pinnedOnly = uiState.pinnedOnly,
+                    availableTags = uiState.availableTags,
+                    onQueryChange = onSearchQueryChange,
+                    onSelectTag = onSelectTag,
+                    onTogglePinnedOnly = onTogglePinnedOnly,
+                )
+                if (uiState.scripts.isEmpty()) {
+                    EmptyFilterState(onClearFilters = onClearFilters)
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize(), state = listState) {
+                        items(uiState.scripts, key = { it.id }) { script ->
+                            val org = uiState.organization[script.id] ?: ScriptOrganizationEntry()
+                            ScriptItem(
+                                script = script,
+                                session = uiState.sessions[script.id] ?: ScriptSessionState(),
+                                pinned = org.pinned,
+                                tags = org.tags,
+                                onClick = { onOpen(script) },
+                                onPlay = { onPlay(script) },
+                                onStop = { onStop(script) },
+                                onTogglePin = { onTogglePin(script) },
+                                onEditTags = { editingTagsForScript = script },
+                                onTagClick = { tag -> onSelectTag(tag) },
+                            )
+                        }
                     }
                 }
             }
@@ -400,13 +459,19 @@ private fun copyPath(context: Context, path: String) {
     Toast.makeText(context, R.string.scripts_path_copied, Toast.LENGTH_SHORT).show()
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScriptItem(
     script: Script,
     session: ScriptSessionState,
+    pinned: Boolean = false,
+    tags: List<String> = emptyList(),
     onClick: () -> Unit,
     onPlay: () -> Unit,
     onStop: () -> Unit,
+    onTogglePin: () -> Unit = {},
+    onEditTags: () -> Unit = {},
+    onTagClick: (String) -> Unit = {},
 ) {
     val isThisRunning = session.isRunning
 
@@ -445,6 +510,20 @@ fun ScriptItem(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (tags.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 6.dp),
+                    ) {
+                        tags.forEach { tag ->
+                            AssistChip(
+                                onClick = { onTagClick(tag) },
+                                label = { Text("#$tag", style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                    }
+                }
                 if (!isThisRunning) {
                     (session.startFailure ?: session.runState.summary())?.let {
                         Text(
@@ -456,6 +535,20 @@ fun ScriptItem(
                         )
                     }
                 }
+            }
+            IconButton(onClick = onTogglePin) {
+                Icon(
+                    imageVector = if (pinned) Icons.Default.Star else Icons.Outlined.StarBorder,
+                    contentDescription = if (pinned) "取消置顶" else "置顶收藏",
+                    tint = if (pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = onEditTags) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Label,
+                    contentDescription = "编辑标签",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             if (isThisRunning) {
                 IconButton(onClick = onStop) {
@@ -880,4 +973,183 @@ private fun AccessibilityRecoveryBanner(
             }
         }
     }
+}
+
+
+@Composable
+private fun ScriptSearchAndFilterBar(
+    query: String,
+    selectedTag: String?,
+    pinnedOnly: Boolean,
+    availableTags: List<String>,
+    onQueryChange: (String) -> Unit,
+    onSelectTag: (String?) -> Unit,
+    onTogglePinnedOnly: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("搜索脚本名称、ID 或标签...") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = "搜索") },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(Icons.Default.Clear, contentDescription = "清空搜索")
+                    }
+                }
+            },
+        )
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 2.dp),
+        ) {
+            item(key = "_all") {
+                FilterChip(
+                    selected = !pinnedOnly && selectedTag == null,
+                    onClick = {
+                        if (pinnedOnly) onTogglePinnedOnly()
+                        if (selectedTag != null) onSelectTag(null)
+                    },
+                    label = { Text("全部") },
+                )
+            }
+            item(key = "_pinned") {
+                FilterChip(
+                    selected = pinnedOnly,
+                    onClick = onTogglePinnedOnly,
+                    label = { Text("置顶收藏") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (pinnedOnly) Icons.Default.Star else Icons.Outlined.StarBorder,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                )
+            }
+            items(availableTags, key = { "tag_$it" }) { tag ->
+                FilterChip(
+                    selected = selectedTag.equals(tag, ignoreCase = true),
+                    onClick = { onSelectTag(tag) },
+                    label = { Text("#$tag") },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyFilterState(onClearFilters: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(text = "没有匹配当前条件的脚本", style = MaterialTheme.typography.titleMedium)
+        OutlinedButton(onClick = onClearFilters) {
+            Text("重置搜索与筛选")
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EditScriptTagsDialog(
+    scriptName: String,
+    initialTags: List<String>,
+    suggestedTags: List<String>,
+    onSave: (List<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var tags by remember(initialTags) { mutableStateOf(initialTags) }
+    var input by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑标签 · $scriptName") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        placeholder = { Text("输入分组标签（如：游戏、日常）") },
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            val parts = input.split(",", "，", ";", "；").map { it.trim() }.filter { it.isNotEmpty() }
+                            if (parts.isNotEmpty()) {
+                                tags = com.xaxaxax.moonclicker.script.ScriptOrganizationStore.normalizeTags(tags + parts)
+                                input = ""
+                            }
+                        },
+                        enabled = input.isNotBlank(),
+                    ) {
+                        Text("添加")
+                    }
+                }
+                if (tags.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        tags.forEach { tag ->
+                            InputChip(
+                                selected = true,
+                                onClick = { tags = tags.filterNot { it.equals(tag, ignoreCase = true) } },
+                                label = { Text("#$tag") },
+                                trailingIcon = {
+                                    Icon(Icons.Default.Clear, contentDescription = "移除标签", modifier = Modifier.size(16.dp))
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "暂无标签，可输入新增或点击下方已有标签快速复用",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                val candidates = suggestedTags.filter { s -> tags.none { it.equals(s, ignoreCase = true) } }
+                if (candidates.isNotEmpty()) {
+                    Text("已有标签", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        candidates.forEach { cand ->
+                            AssistChip(
+                                onClick = {
+                                    tags = com.xaxaxax.moonclicker.script.ScriptOrganizationStore.normalizeTags(tags + cand)
+                                },
+                                label = { Text("+#$cand") },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(tags) }) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+        },
+    )
 }

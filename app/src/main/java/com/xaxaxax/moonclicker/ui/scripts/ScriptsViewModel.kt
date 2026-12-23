@@ -14,6 +14,8 @@ import com.xaxaxax.moonclicker.script.BundledExamples
 import com.xaxaxax.moonclicker.script.RemoteZipItem
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.ScriptArchive
+import com.xaxaxax.moonclicker.script.ScriptOrganizationEntry
+import com.xaxaxax.moonclicker.script.ScriptOrganizationStore
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.script.ScriptSessionState
 import com.xaxaxax.moonclicker.script.ScriptStore
@@ -46,6 +48,12 @@ data class RemoteZipPickerState(
 
 data class ScriptsUiState(
     val scripts: List<Script> = emptyList(),
+    val allScriptsCount: Int = 0,
+    val searchQuery: String = "",
+    val selectedTag: String? = null,
+    val pinnedOnly: Boolean = false,
+    val availableTags: List<String> = emptyList(),
+    val organization: Map<String, ScriptOrganizationEntry> = emptyMap(),
     /** 以脚本 id 为键；不在里面的脚本没执行过。 */
     val sessions: Map<String, ScriptSessionState> = emptyMap(),
     val shizukuStatus: ShizukuConnectionStatus = ShizukuConnectionStatus.NOT_RUNNING,
@@ -75,6 +83,7 @@ class ScriptsViewModel @Inject constructor(
     private val bundledExamples: BundledExamples,
     private val subscriptionManager: ScriptSubscriptionManager,
     private val appSettings: AppSettings,
+    private val organizationStore: ScriptOrganizationStore,
 ) : ViewModel() {
 
     /** 导入结果之类的一次性讯息。 */
@@ -109,20 +118,60 @@ class ScriptsViewModel @Inject constructor(
         mode to AccessibilityHealthMonitor.inspectCurrentHealth(context)
     }
 
+    private val _searchQuery = MutableStateFlow("")
+    private val _selectedTag = MutableStateFlow<String?>(null)
+    private val _pinnedOnly = MutableStateFlow(false)
+
+    private data class OrganizationFilterState(
+        val entries: Map<String, ScriptOrganizationEntry>,
+        val query: String,
+        val selectedTag: String?,
+        val pinnedOnly: Boolean,
+    )
+
+    private val organizationFilterState = combine(
+        organizationStore.entries,
+        _searchQuery,
+        _selectedTag,
+        _pinnedOnly,
+    ) { entries, query, tag, pinnedOnly ->
+        OrganizationFilterState(entries, query, tag, pinnedOnly)
+    }
+
+    private val scriptListState = combine(store.scripts, organizationFilterState) { scripts, orgFilter ->
+        scripts to orgFilter
+    }
+
     private val dialogState = combine(_importConflict, _examples, subscriptionState) { pending, examples, subs ->
         Triple(pending, examples, subs)
     }
 
     val uiState: StateFlow<ScriptsUiState> = combine(
-        store.scripts,
+        scriptListState,
         session.states,
         shizukuManager.statusFlow,
         accessibilityHealthFlow,
         dialogState,
-    ) { scripts, sessionState, shizuku, (mode, a11yHealth), (pending, examples, subTriple) ->
+    ) { (scripts, orgFilter), sessionState, shizuku, (mode, a11yHealth), (pending, examples, subTriple) ->
         val installedIds = scripts.mapNotNullTo(HashSet()) { it.uniqueId }
-        ScriptsUiState(
+        val existingScriptIds = scripts.mapTo(HashSet()) { it.id }
+        val availableTags = ScriptOrganizationStore.collectAvailableTags(orgFilter.entries, existingScriptIds)
+        val effectiveTag = orgFilter.selectedTag?.takeIf { tag -> availableTags.any { it.equals(tag, ignoreCase = true) } }
+        val filteredScripts = ScriptOrganizationStore.filterAndSort(
             scripts = scripts,
+            entries = orgFilter.entries,
+            query = orgFilter.query,
+            selectedTag = effectiveTag,
+            pinnedOnly = orgFilter.pinnedOnly,
+        )
+        ScriptsUiState(
+            scripts = filteredScripts,
+            allScriptsCount = scripts.size,
+            searchQuery = orgFilter.query,
+            selectedTag = effectiveTag,
+            pinnedOnly = orgFilter.pinnedOnly,
+            availableTags = availableTags,
+            organization = orgFilter.entries,
             sessions = sessionState,
             shizukuStatus = shizuku,
             workMode = mode,
@@ -145,6 +194,34 @@ class ScriptsViewModel @Inject constructor(
     fun refresh() {
         store.refresh()
         _healthRefreshTick.value += 1
+    }
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun selectTag(tag: String?) {
+        _selectedTag.value = if (_selectedTag.value.equals(tag, ignoreCase = true)) null else tag
+    }
+
+    fun togglePinnedOnly() {
+        _pinnedOnly.value = !_pinnedOnly.value
+    }
+
+    fun clearFilters() {
+        _searchQuery.value = ""
+        _selectedTag.value = null
+        _pinnedOnly.value = false
+    }
+
+    fun togglePin(script: Script) {
+        val pinned = organizationStore.togglePin(script.id)
+        _message.value = if (pinned) "已置顶收藏「${script.name}」" else "已取消置顶「${script.name}」"
+    }
+
+    fun updateTags(script: Script, tags: List<String>) {
+        organizationStore.setTags(script.id, tags)
+        _message.value = "已更新「${script.name}」标签"
     }
 
     fun run(script: Script, target: ScriptTarget? = null) {
