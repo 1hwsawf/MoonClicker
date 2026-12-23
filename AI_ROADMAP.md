@@ -82,7 +82,7 @@
 - [x] **M7-1 [P1] Gradle `-Pabi` 动态多 ABI 构建参数**：支持通过 `-Pabi=arm64-v8a` / `-Pabi=x86` / `-Pabi=arm64-v8a,x86` 一键切换构建架构，默认保持 `arm64-v8a`。
 - [ ] **M7-2 [P1] `x86_64` 原生 ABI 完整适配**：补齐 `x86_64` 的 `libpikafish.so` 与 OpenCV 5 静态库支持，兼容 64 位 WSA 与现代模拟器。
 - [ ] **M7-3 [P1] `WorkbenchServer` 局域网扫码配对与 Web 调试面板**：二维码携带 IP + 一次性 Token，支持浏览器实时投屏、取色与 REPL。
-- [ ] **M7-4 [P1] `WorkbenchMcpRoutes` MCP 工具集扩展**：支持远程拉取崩溃日志、在线验证多点找色、热推并运行脚本。
+- [x] **M7-4 [P1] `WorkbenchMcpRoutes` MCP 工具集扩展**（远程崩溃日志已于 AUD-C3 闭环；v1.1.58 补齐 `MultiColorVerifier` 与 MCP `verify_multi_color` / `read_script_source` / `push_and_run_script`、审计落盘与 Schema 契约快照）：支持远程拉取崩溃日志、在线验证多点找色、热推并运行脚本。
 - [ ] **M7-5 [P1] Native C++ GoogleTest 单元测试套件**：覆盖 `VisionMatcher` 颜色通道/ROI/找色、`HumanTouch` 轨迹边界与 `TextMatch`。
 
 ## M8 极致稳定性、保活与安全

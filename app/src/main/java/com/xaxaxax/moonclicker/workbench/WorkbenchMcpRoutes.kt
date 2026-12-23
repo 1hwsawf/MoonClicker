@@ -19,9 +19,13 @@ import com.xaxaxax.moonclicker.script.ScheduleController
 import com.xaxaxax.moonclicker.script.ScheduleConflictPolicy
 import com.xaxaxax.moonclicker.script.ScheduleMode
 import com.xaxaxax.moonclicker.script.PngCropper
+import com.xaxaxax.moonclicker.script.SafePath
+import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.ScriptAssetRepository
 import com.xaxaxax.moonclicker.script.TemplateRoi
 import com.xaxaxax.moonclicker.vision.DisplayCoordinateGeometry
+import com.xaxaxax.moonclicker.vision.MultiColorVerifier
+import java.util.UUID
 import com.xaxaxax.moonclicker.vision.DisplayGeometrySnapshot
 import com.xaxaxax.moonclicker.vision.MultiScalePlanHelper
 import com.xaxaxax.moonclicker.script.ScriptSchedule
@@ -158,6 +162,7 @@ private val MCP_INSTRUCTIONS = """
     Use list_script_assets, get_script_asset, save_script_template, crop_script_template, delete_script_template, and cleanup_orphan_templates to inspect, crop from live display, save, delete, or clean up orphan script templates (supports script://<scriptId>/<path> URIs and templates.json ROIs).
     Use script_logs to read persisted script logs (with optional keyword filter), get_script_schedule / set_script_schedule / remove_script_schedule to manage symmetric scheduled start/stop/maxDuration rules, and get_script_variables / set_script_variable / remove_script_variable to inspect and tune script @var parameters.
     Call get_health_status before remote automation to inspect active work mode, Shizuku/Root/Accessibility channel readiness, permissions, and battery/thermal protection state.
+    Use verify_multi_color to test multi-point color specs against a live display screenshot or script:// asset, preflight_display to verify display/mirror/Surface readiness, and read_script_source / push_and_run_script to inspect or hot-push and run Lua scripts.
 """.trimIndent()
 
 private fun rpcResult(id: JsonElement, result: JsonElement) = buildJsonObject {
@@ -376,6 +381,186 @@ private class McpTools(
             val scriptId = args.string("scriptId")
             scriptRunner.resume(scriptId)
             text(if (scriptId == null) "Resumed all paused scripts" else "Resumed $scriptId")
+        }
+
+        tool(
+            "read_script_source",
+            "Read UTF-8 source text of a script file (default main.lua). Path is sandboxed via SafePath.",
+            {
+                string("scriptId", "Script id from list_scripts.", required = true)
+                string("path", "Relative file path inside the script directory (default 'main.lua').")
+            },
+        ) { args ->
+            val scriptId = args.requireString("scriptId").trim().takeIf { it.isNotEmpty() && "/" !in it && "\\" !in it && it != "." && it != ".." && !it.contains("..") }
+                ?: throw ToolError("Invalid scriptId (path traversal or illegal characters)")
+            val relPath = args.string("path")?.trim()?.ifBlank { Script.MAIN_FILE } ?: Script.MAIN_FILE
+            val scriptDir = File(scriptsRoot, scriptId)
+            if (!scriptDir.isDirectory) throw ToolError("Script not found: $scriptId")
+            val target = SafePath.resolve(scriptDir, relPath)
+                ?: throw ToolError("Invalid relative path (path traversal blocked): $relPath")
+            if (!target.isFile) throw ToolError("File not found: $scriptId/$relPath")
+            if (target.length() > MAX_SCRIPT_SOURCE_BYTES) {
+                throw ToolError("File too large to read as source (${target.length()}B > ${MAX_SCRIPT_SOURCE_BYTES}B)")
+            }
+            text(target.readText(Charsets.UTF_8))
+        }
+
+        tool(
+            "push_and_run_script",
+            "Hot-push Lua source code to a script's main.lua (creating script.json if new) and optionally restart & run it immediately.",
+            {
+                string("scriptId", "Target script directory id (no slashes or '..').", required = true)
+                string("code", "Complete Lua source code to write to main.lua.", required = true)
+                string("name", "Display name for script.json when creating a new script (defaults to scriptId).")
+                bool("run", "Start the script immediately after pushing (default true).")
+                bool("restartIfRunning", "If script is already running and run=true, stop it first before restarting (default true).")
+            },
+        ) { args ->
+            val scriptId = args.requireString("scriptId").trim().takeIf { it.isNotEmpty() && "/" !in it && "\\" !in it && it != "." && it != ".." && !it.contains("..") }
+                ?: throw ToolError("Invalid scriptId (path traversal or illegal characters)")
+            val code = args.requireString("code")
+            if (code.toByteArray(Charsets.UTF_8).size > MAX_SCRIPT_SOURCE_BYTES) {
+                throw ToolError("Lua source exceeds limit (${MAX_SCRIPT_SOURCE_BYTES}B)")
+            }
+            val displayName = args.string("name")?.trim()?.ifBlank { scriptId } ?: scriptId
+            val shouldRun = args.bool("run") ?: true
+            val restartIfRunning = args.bool("restartIfRunning") ?: true
+
+            scriptsRoot.mkdirs()
+            val scriptDir = SafePath.resolve(scriptsRoot, scriptId)
+                ?: throw ToolError("Invalid scriptId path: $scriptId")
+            val createdNew = !scriptDir.isDirectory
+            scriptDir.mkdirs()
+
+            val manifestFile = File(scriptDir, "script.json")
+            if (!manifestFile.isFile) {
+                val manifest = buildJsonObject {
+                    put("uniqueId", UUID.randomUUID().toString())
+                    put("name", displayName)
+                }
+                manifestFile.writeText(manifest.toString() + "\n", Charsets.UTF_8)
+            }
+
+            val mainFile = File(scriptDir, Script.MAIN_FILE)
+            val tmpFile = File(scriptDir, "${Script.MAIN_FILE}.tmp")
+            tmpFile.writeText(code, Charsets.UTF_8)
+            if (!tmpFile.renameTo(mainFile)) {
+                mainFile.writeText(code, Charsets.UTF_8)
+                tmpFile.delete()
+            }
+            onScriptSourceChanged(scriptId)
+            logStore?.appendSystem(
+                scriptId,
+                "HOT_PUSH",
+                "MCP 热推脚本 main.lua (${code.length} chars, createdNew=$createdNew, run=$shouldRun)",
+            )
+
+            if (!shouldRun) {
+                return@tool text("Pushed $scriptId/main.lua (${code.length} chars, createdNew=$createdNew, run=false)")
+            }
+
+            val script = ScriptStore.scan(scriptsRoot).find { it.id == scriptId }
+                ?: throw ToolError("Failed to reload script after push: $scriptId")
+            var restarted = false
+            if (scriptRunner.isRunning(scriptId)) {
+                if (!restartIfRunning) {
+                    throw ToolError("$scriptId is already running (pass restartIfRunning=true to restart)")
+                }
+                scriptRunner.stop(scriptId)
+                restarted = true
+            }
+            when (val outcome = scriptRunner.start(script)) {
+                ScriptStartOutcome.Started ->
+                    text("Pushed and started $scriptId (${code.length} chars, createdNew=$createdNew, restarted=$restarted)")
+                ScriptStartOutcome.AlreadyRunning ->
+                    throw ToolError("$scriptId is still running after stop request")
+                is ScriptStartOutcome.DisplayBusy ->
+                    throw ToolError("Display ${outcome.displayId} is running ${outcome.scriptId}")
+                is ScriptStartOutcome.Failed ->
+                    throw ToolError("Pushed $scriptId/main.lua but start failed: ${outcome.message}")
+            }
+        }
+
+        tool(
+            "verify_multi_color",
+            "Verify a multi-point color spec (Damoyun/Anjian syntax) against a live display screenshot or a script:// asset PNG.",
+            {
+                string("firstColor", "Base color hex or bias spec, e.g. '0xFF3300' or '#FF3300-#101010'.", required = true)
+                string("offsets", "Optional multi-point offsets: 'dx|dy|0xRRGGBB,dx2|dy2|#RRGGBB-#101010|tol'.")
+                int("displayId", "Live display id to capture (default 0; ignored when uri is provided).")
+                string("uri", "Optional script asset URI (script://<scriptId>/<path>) to verify offline instead of live display.")
+                int("tolerance", "Default per-channel tolerance 0..255 (default 16).")
+                int("x", "Optional logical ROI left X.")
+                int("y", "Optional logical ROI top Y.")
+                int("w", "Optional logical ROI width (>0).")
+                int("h", "Optional logical ROI height (>0).")
+            },
+        ) { args ->
+            val firstColor = args.requireString("firstColor")
+            val offsets = args.string("offsets")
+            val tolerance = (args.int("tolerance") ?: 16).coerceIn(0, 255)
+            val rx = args.int("x")
+            val ry = args.int("y")
+            val rw = args.int("w")
+            val rh = args.int("h")
+            val roi = if (rx != null || ry != null || rw != null || rh != null) {
+                if (rx == null || ry == null || rw == null || rh == null) {
+                    throw ToolError("ROI requires all four parameters: x, y, w, h")
+                }
+                TemplateRoi(rx, ry, rw, rh)
+            } else {
+                null
+            }
+
+            val uri = args.string("uri")?.takeIf { it.isNotBlank() }
+            val pngBytes: ByteArray
+            val logicalW: Int?
+            val logicalH: Int?
+            val sourceLabel: String
+            if (uri != null) {
+                val (scriptId, relPath) = ScriptAssetRepository.parseUri(uri)
+                    ?: throw ToolError("Invalid script asset URI: $uri")
+                val asset = ScriptAssetRepository.readAsset(scriptsRoot, scriptId, relPath).toolResult()
+                pngBytes = asset.bytes
+                logicalW = null
+                logicalH = null
+                sourceLabel = asset.info.uri
+            } else {
+                val displayId = args.int("displayId") ?: 0
+                val shot = displaySource.screenshot(displayId, SCREENSHOT_MAX_EDGE).toolResult()
+                pngBytes = shot.png
+                logicalW = shot.width
+                logicalH = shot.height
+                sourceLabel = "display#$displayId"
+            }
+
+            val res = MultiColorVerifier.verifyPng(
+                pngBytes = pngBytes,
+                firstColorRaw = firstColor,
+                offsetsRaw = offsets,
+                tolerance = tolerance,
+                logicalWidth = logicalW,
+                logicalHeight = logicalH,
+                roi = roi,
+            ).toolResult()
+
+            val report = buildString {
+                appendLine("source=$sourceLabel")
+                appendLine("found=${res.found}")
+                if (res.found) {
+                    appendLine("matched=(${res.matchedX},${res.matchedY})")
+                    appendLine("maxChannelDelta=${res.maxChannelDelta}")
+                }
+                appendLine("logicalSize=${res.logicalWidth}x${res.logicalHeight} imageSize=${res.imageWidth}x${res.imageHeight} elapsedMs=${res.elapsedMs}")
+                if (res.samples.isNotEmpty()) {
+                    appendLine("samples:")
+                    res.samples.forEach { sample ->
+                        appendLine("  (${sample.dx},${sample.dy}) expected=${sample.expectedHex} actual=${sample.actualHex} delta=${sample.delta}")
+                    }
+                }
+                append("lua=${res.luaSnippet}")
+            }
+            text(report)
         }
 
         if (floatingScreenshots != null) {
@@ -1407,6 +1592,7 @@ private fun formatVariableSummary(v: ScriptVariable): String = buildString {
     companion object {
         const val MAX_LOG_LINES = 500
         const val SCREENSHOT_MAX_EDGE = 1280
+        const val MAX_SCRIPT_SOURCE_BYTES = 512 * 1024
         const val MCP_CLIENT = "mcp"
         const val LOG_GRACE_MS = 100L
     }

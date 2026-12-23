@@ -232,6 +232,7 @@ class McpSchemaContractTest {
             // 2. 全生命周期成对对称性门禁
             val requiredPairs = listOf(
                 "start_script" to "stop_script",
+                "read_script_source" to "push_and_run_script",
                 "pause_script" to "resume_script",
                 "set_script_schedule" to "remove_script_schedule",
                 "set_script_variable" to "remove_script_variable",

@@ -208,6 +208,7 @@ class McpAuditStore private constructor(
             "stop_script",
             "pause_script",
             "resume_script",
+            "push_and_run_script",
             "repl_eval",
             "repl_reset",
             "tap",
@@ -233,7 +234,7 @@ class McpAuditStore private constructor(
             failed || toolName in AUDITED_WRITE_TOOLS
 
         fun categoryOf(toolName: String): String = when {
-            toolName.contains("script") && (toolName.startsWith("start") || toolName.startsWith("stop") || toolName.startsWith("pause") || toolName.startsWith("resume")) -> "SCRIPT_RUN"
+            toolName.contains("script") && (toolName.startsWith("start") || toolName.startsWith("stop") || toolName.startsWith("pause") || toolName.startsWith("resume") || toolName.startsWith("push_and_run")) -> "SCRIPT_RUN"
             toolName.startsWith("repl_") -> "REPL"
             toolName.contains("schedule") -> "SCHEDULE"
             toolName.contains("template") || toolName.contains("asset") -> "TEMPLATE"

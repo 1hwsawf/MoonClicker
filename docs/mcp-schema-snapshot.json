@@ -1,6 +1,6 @@
 {
     "schemaVersion": 1,
-    "toolCount": 43,
+    "toolCount": 46,
     "tools": [
         {
             "name": "cleanup_orphan_templates",
@@ -204,6 +204,30 @@
                 "requireVision": "boolean"
             },
             "required": []
+        },
+        {
+            "name": "push_and_run_script",
+            "properties": {
+                "code": "string",
+                "name": "string",
+                "restartIfRunning": "boolean",
+                "run": "boolean",
+                "scriptId": "string"
+            },
+            "required": [
+                "code",
+                "scriptId"
+            ]
+        },
+        {
+            "name": "read_script_source",
+            "properties": {
+                "path": "string",
+                "scriptId": "string"
+            },
+            "required": [
+                "scriptId"
+            ]
         },
         {
             "name": "reclaim_orphan_displays",
@@ -420,6 +444,23 @@
             },
             "required": [
                 "displayId"
+            ]
+        },
+        {
+            "name": "verify_multi_color",
+            "properties": {
+                "displayId": "integer",
+                "firstColor": "string",
+                "h": "integer",
+                "offsets": "string",
+                "tolerance": "integer",
+                "uri": "string",
+                "w": "integer",
+                "x": "integer",
+                "y": "integer"
+            },
+            "required": [
+                "firstColor"
             ]
         },
         {

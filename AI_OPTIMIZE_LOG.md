@@ -763,3 +763,11 @@
 - **新增 `DisplayPreflightChecker.kt`**：抽象 `DisplayPreflightPort` / `ServiceDisplayPreflightPort`，启动前依次校验目标显示器存在性（`DISPLAY_NOT_FOUND`）、主屏镜像激活与申请（`MIRROR_UNAVAILABLE`）及 Surface 有效帧尺寸短轮询（`SURFACE_NOT_READY`）；若新申请镜像后 Surface 持续 0x0 立即对称释放镜像，避免租约泄漏与空帧死等。
 - **接入 `ScriptSession.kt`**：在 `launchRun` 进入 `ScriptEngine.start` 前执行预检并落盘 `PersistentLogStore`（`PREFLIGHT` 标签）与 `ScriptRunHistoryStore`；同步修复 `DisplayBusy`/`Failed` 分支未释放新建主屏镜像租约的对称缺口；新增无副作用 `preflightDisplay(...)` 供诊断调用。
 - **MCP 对齐与契约单测**：在 `WorkbenchServer` 与 `WorkbenchMcpRoutes` 注册只读工具 `preflight_display` 并更新 `docs/mcp-schema-snapshot.json`（43 个工具），新增 `DisplayPreflightCheckerTest` 6 项单测；四道门禁全量通过。
+
+## 2026-12-23 · v1.1.58（版本码 60）— M7-4 [P1] 上线：Workbench MCP 在线多点找色验证与远程热推运行闭环
+- **新增 `MultiColorVerifier.kt`**：复用 `ColorSyntaxHelper` 解析多点特征串与 `#RRGGBB-#DRDGDB` 偏色，支持 Android `BitmapFactory` 与 JVM `ImageIO` 双解码，提供 ROI 区域扫描、逻辑坐标缩放映射（`logicalWidth`/`logicalHeight`）、每点偏差诊断与可直接粘贴的 `color.find(...)` Lua 片段输出。
+- **扩展 `WorkbenchMcpRoutes.kt` 核心工具集（共 46 项）**：
+  - `verify_multi_color`（只读）：支持基于实时显示器截图（`displayId`）或离线脚本资源（`script://<scriptId>/<path>`）在线验证多点找色并返回命中坐标与偏移。
+  - `read_script_source`（只读）：通过 `SafePath.resolve` 安全读取脚本目录下 UTF-8 源码（默认 `main.lua`，512 KB 上限）。
+  - `push_and_run_script`（写操作 + 审计落盘）：原子写入 `main.lua`（新脚本自动补齐含 UUID `uniqueId` 的 `script.json`），触发 `onScriptSourceChanged`、记录 `HOT_PUSH` 持久化日志，并支持运行中热重启（`restartIfRunning=true`）与即时启动（`run=true`）。
+- **审计、契约快照与门禁**：将 `push_and_run_script` 纳入 `McpAuditStore.AUDITED_WRITE_TOOLS`（自动截断 `code` 参数），在 `McpSchemaContractTest` 增加 `read_script_source`/`push_and_run_script` 读写对称校验并更新 `docs/mcp-schema-snapshot.json`，新增 `McpVisionAndHotPushTest` 覆盖找色/热推/路径穿越拦截；四道质量门禁全量通过。
