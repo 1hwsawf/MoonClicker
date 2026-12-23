@@ -1,5 +1,6 @@
 package com.xaxaxax.moonclicker.vision
 
+import com.xaxaxax.moonclicker.script.TemplateRoi
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -104,5 +105,87 @@ object MultiScalePlanHelper {
         if (w < MIN_TEMPLATE_SIDE_PX || h < MIN_TEMPLATE_SIDE_PX) return null
         if (w > targetWidth || h > targetHeight) return null
         return w to h
+    }
+
+    data class RotationAwarePlan(
+        val targetWidth: Int,
+        val targetHeight: Int,
+        val deltaQuarterTurns: Int,
+        val orientationFlipped: Boolean,
+        val rawRoiValidation: RoiValidationResult?,
+        val projectedRoi: TemplateRoi?,
+        val candidateScales: List<Double>,
+        val scaledTemplateSizes: List<Pair<Double, Pair<Int, Int>>>,
+    )
+
+    /**
+     * 结合基准分辨率/旋转角与目标显示几何，生成旋转感知的多尺度候选列表与投影 ROI，
+     * 用于端到端校验 `VirtualDisplays` 旋转或多分辨率切换后模板匹配与坐标偏移一致性。
+     */
+    fun buildRotationAwarePlan(
+        baseWidth: Int,
+        baseHeight: Int,
+        baseRotation: Int,
+        target: DisplayGeometrySnapshot,
+        templateRoi: TemplateRoi? = null,
+        templateWidth: Int = 0,
+        templateHeight: Int = 0,
+    ): RotationAwarePlan {
+        val normBase = DisplayCoordinateGeometry.normalizeQuarterTurns(baseRotation)
+        val delta = DisplayCoordinateGeometry.normalizeQuarterTurns(target.normalizedRotation - normBase)
+        val flipped = (delta == 1 || delta == 3)
+        val alignedBaseW = if (flipped) baseHeight else baseWidth
+        val alignedBaseH = if (flipped) baseWidth else baseHeight
+
+        val rawValidation = templateRoi?.let {
+            DisplayCoordinateGeometry.validateRoiForDisplay(it, target.logicalWidth, target.logicalHeight)
+        }
+        val projected = if (templateRoi != null && baseWidth > 0 && baseHeight > 0) {
+            val rotated = if (delta == 0) {
+                templateRoi
+            } else {
+                DisplayCoordinateGeometry.rotateRoi(templateRoi, baseWidth, baseHeight, delta)
+            }
+            DisplayCoordinateGeometry.scaleRoi(
+                roi = rotated,
+                fromWidth = alignedBaseW,
+                fromHeight = alignedBaseH,
+                toWidth = target.logicalWidth,
+                toHeight = target.logicalHeight,
+            )
+        } else {
+            templateRoi?.let {
+                DisplayCoordinateGeometry.clampRoi(it, target.logicalWidth, target.logicalHeight)
+            }
+        }
+
+        val scales = buildCandidateScales(
+            PlanConfig(
+                frameWidth = target.logicalWidth,
+                frameHeight = target.logicalHeight,
+                baseWidth = alignedBaseW,
+                baseHeight = alignedBaseH,
+            )
+        )
+        val roiW = projected?.w ?: target.logicalWidth
+        val roiH = projected?.h ?: target.logicalHeight
+        val validScaledSizes = if (templateWidth > 0 && templateHeight > 0) {
+            scales.mapNotNull { s ->
+                scaledTemplateSizeOrNull(templateWidth, templateHeight, roiW, roiH, s)?.let { s to it }
+            }
+        } else {
+            emptyList()
+        }
+
+        return RotationAwarePlan(
+            targetWidth = target.logicalWidth,
+            targetHeight = target.logicalHeight,
+            deltaQuarterTurns = delta,
+            orientationFlipped = flipped,
+            rawRoiValidation = rawValidation,
+            projectedRoi = projected,
+            candidateScales = scales,
+            scaledTemplateSizes = validScaledSizes,
+        )
     }
 }

@@ -29,5 +29,5 @@
 ## D. 容错、安全与契约测试覆盖缺口
 - [x] **AUD-D1 [P0] 定时任务并发冲突策略补全**：当定时启动触发时若目标显示器被其他脚本占用或本脚本已在运行，支持可配置策略（跳过 / 重启 / 排队）并落盘告警日志。
 - [x] **AUD-D2 [P1] Workbench 未配对/Token 失效友好降级与路由回归覆盖**：补全 `WorkbenchServer` 各路由（`/scripts`、`/vision`、`/repl`、`/mcp`）在异常输入、路径穿越与空目录时的契约测试。
-- [ ] **AUD-D3 [P1] 多分辨率/旋转后模板匹配与坐标偏移端到端校验**：校验 `VirtualDisplays` 旋转后 `vision.*` 与 `input.*` 逻辑坐标一致性。
+- [x] **AUD-D3 [P1] 多分辨率/旋转后模板匹配与坐标偏移端到端校验**：校验 `VirtualDisplays` 旋转后 `vision.*` 与 `input.*` 逻辑坐标一致性。
 - [ ] **AUD-D4 [P2] 自动化门禁脚本持续扩展**：在 `scripts/verify_gates.sh` 中逐步接入静态检查（Detekt/Lint）与 MCP Schema 契约快照校验。

@@ -21,6 +21,9 @@ import com.xaxaxax.moonclicker.script.ScheduleMode
 import com.xaxaxax.moonclicker.script.PngCropper
 import com.xaxaxax.moonclicker.script.ScriptAssetRepository
 import com.xaxaxax.moonclicker.script.TemplateRoi
+import com.xaxaxax.moonclicker.vision.DisplayCoordinateGeometry
+import com.xaxaxax.moonclicker.vision.DisplayGeometrySnapshot
+import com.xaxaxax.moonclicker.vision.MultiScalePlanHelper
 import com.xaxaxax.moonclicker.script.ScriptSchedule
 import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.script.ScriptSubscriptionManager
@@ -1022,6 +1025,94 @@ private class McpTools(
                     text("Cleared $removed crash report(s)")
                 }
             }
+        }
+
+        tool(
+            "verify_display_coordinates",
+            "Verify vision.* and input.* logical coordinate consistency for a display, checking ROI/point bounds, rotation mismatch, and multi-resolution projected ROI/scale anchors.",
+            {
+                int("displayId", "Target display ID.", required = true)
+                int("x", "Optional logical X coordinate (or ROI left).")
+                int("y", "Optional logical Y coordinate (or ROI top).")
+                int("w", "Optional ROI width (must be > 0 when validating an ROI).")
+                int("h", "Optional ROI height (must be > 0 when validating an ROI).")
+                int("baseWidth", "Optional source logical width where template/ROI was captured.")
+                int("baseHeight", "Optional source logical height where template/ROI was captured.")
+                int("baseRotation", "Optional source rotation quarter-turns (0..3, default 0).")
+                int("targetRotation", "Optional target rotation quarter-turns (0..3, default 0).")
+            },
+        ) { args ->
+            val displayId = args.requireInt("displayId")
+            val displays = displaySource.getDisplays()
+                ?: throw ToolError("Display service unavailable")
+            val display = displays.find { it.id == displayId }
+                ?: throw ToolError("Display not found: $displayId")
+
+            val x = args.int("x")
+            val y = args.int("y")
+            val w = args.int("w")
+            val h = args.int("h")
+            val baseW = args.int("baseWidth") ?: 0
+            val baseH = args.int("baseHeight") ?: 0
+            val baseRot = args.int("baseRotation") ?: 0
+            val targetRot = args.int("targetRotation") ?: 0
+
+            val sb = StringBuilder()
+            sb.appendLine("displayId=${display.id} name=${display.name} logical=${display.width}x${display.height} virtual=${display.isVirtual}")
+
+            if (x != null && y != null && w != null && h != null) {
+                val roi = TemplateRoi(x, y, w, h)
+                val validation = DisplayCoordinateGeometry.validateRoiForDisplay(roi, display.width, display.height)
+                sb.appendLine("roiValid=${validation.valid} outOfBounds=${validation.outOfBounds} orientationMismatchLikely=${validation.orientationMismatchLikely}")
+                sb.appendLine("reason=${validation.reason}")
+                validation.clippedRoi?.let { c ->
+                    sb.appendLine("clippedRoi=${c.x},${c.y},${c.w},${c.h}")
+                }
+                if (!validation.valid) {
+                    logStore?.append(
+                        "_system_vision",
+                        "[COORD] ROI mismatch on display#${display.id} (${display.width}x${display.height}): ${validation.reason}",
+                    )
+                }
+                val alignment = DisplayCoordinateGeometry.mapVisionMatchToInputPoint(
+                    matchX = x,
+                    matchY = y,
+                    matchW = w,
+                    matchH = h,
+                    logicalWidth = display.width,
+                    logicalHeight = display.height,
+                )
+                sb.appendLine("inputCenter=${alignment.inputX},${alignment.inputY} inBounds=${alignment.inBounds} clamped=${alignment.clamped}")
+
+                if (baseW > 0 && baseH > 0) {
+                    val normTargetRot = DisplayCoordinateGeometry.normalizeQuarterTurns(targetRot)
+                    val surfW = if (normTargetRot == 1 || normTargetRot == 3) display.height else display.width
+                    val surfH = if (normTargetRot == 1 || normTargetRot == 3) display.width else display.height
+                    val plan = MultiScalePlanHelper.buildRotationAwarePlan(
+                        baseWidth = baseW,
+                        baseHeight = baseH,
+                        baseRotation = baseRot,
+                        target = DisplayGeometrySnapshot(surfW, surfH, normTargetRot),
+                        templateRoi = roi,
+                    )
+                    plan.projectedRoi?.let { p ->
+                        sb.appendLine("projectedRoi=${p.x},${p.y},${p.w},${p.h} deltaQuarterTurns=${plan.deltaQuarterTurns} orientationFlipped=${plan.orientationFlipped}")
+                    }
+                    sb.appendLine("topScales=${plan.candidateScales.take(5).joinToString(",") { "%.3f".format(java.util.Locale.US, it) }}")
+                }
+            } else if (x != null && y != null) {
+                val inBounds = x in 0 until display.width && y in 0 until display.height
+                val clampedX = x.coerceIn(0, (display.width - 1).coerceAtLeast(0))
+                val clampedY = y.coerceIn(0, (display.height - 1).coerceAtLeast(0))
+                sb.appendLine("point=${x},${y} inBounds=$inBounds clamped=${clampedX},${clampedY}")
+                if (!inBounds) {
+                    logStore?.append(
+                        "_system_vision",
+                        "[COORD] Point ($x,$y) out of bounds on display#${display.id} (${display.width}x${display.height})",
+                    )
+                }
+            }
+            text(sb.toString().trimEnd())
         }
     }
 

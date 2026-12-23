@@ -711,3 +711,9 @@
 - `WorkbenchServer.kt`：鉴权拦截器升级为结构化 JSON 错误（区分 `NOT_PAIRED`/`TOKEN_MISSING`/`TOKEN_INVALID` 并附带 `paired`/`pairingActive`/`hint` 与 `WWW-Authenticate` 头），新增免鉴权 `GET /auth/status` 探针，鉴权失败与配对事件自动落盘到 `PersistentLogStore`（`_system_workbench`）。
 - `WorkbenchVisionRoutes.kt` / `WorkbenchReplRoutes.kt`：修复 `/vision-test` 图像路径穿越漏洞（拦截绝对路径与 `..`/`\` 并收口到 `SafePath.resolve`）、校验正整数 ROI，加固 `/templates` 与 `/repl/open` 的 `scriptId`/模板名校验。
 - `WorkbenchRouteResilienceContractTest.kt`：新增未配对/缺 Token/吊销 Token 降级与 `/scripts`/`/vision`/`/repl`/`/mcp` 路径穿越、空目录、异常入参回归契约测试；324/324 单测通过。
+
+### 2026-12-23 13:23 (+09:00) — v1.1.49 (AUD-D3 [P1] 多分辨率/旋转后模板匹配与坐标偏移端到端校验)
+- `DisplayCoordinateGeometry.kt`：新增零 Framework 依赖的逻辑几何与坐标一致校验引擎，实现 0°/90°/180°/270° 点与 ROI 严格可逆旋转、跨分辨率 ROI 投影与裁剪、旋转错配自动识别、截图缩放反算与 `vision.*`→`input.*` 零漂移映射。
+- `MultiScalePlanHelper.kt`：新增 `buildRotationAwarePlan`，结合基准分辨率/旋转角与目标显示几何生成旋转感知多尺度锚点与投影 ROI。
+- `WorkbenchMcpRoutes.kt`：新增 MCP 诊断工具 `verify_display_coordinates`，实时校验显示 ROI/点击坐标边界与旋转错配，异常自动落盘至 `PersistentLogStore`（`_system_vision`）。
+- `DisplayCoordinateConsistencyContractTest.kt` / `WorkbenchMcpRoutesTest.kt`：补齐 4 方向旋转、Viewport 镜像触摸、截图缩放反算、多分辨率旋转投影及 MCP 端到端契约测试；329/329 单测与 Debug 构建通过。
