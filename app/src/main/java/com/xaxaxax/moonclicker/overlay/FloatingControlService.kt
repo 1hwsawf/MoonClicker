@@ -90,6 +90,7 @@ class FloatingControlService : Service() {
     @Inject lateinit var overlayCoordinator: OverlayMirrorCoordinator
     @Inject lateinit var logStore: PersistentLogStore
     @Inject lateinit var positionStore: FloatingPositionStore
+    @Inject lateinit var skinStore: FloatingSkinStore
 
     private lateinit var logController: FloatingLogConsoleController
     private val colorPickerController = FloatingColorPickerController(maxSamples = 8)
@@ -106,6 +107,10 @@ class FloatingControlService : Service() {
     // 收起态：极简磨砂胶囊
     private var collapsedCapsule: LinearLayout? = null
     private var collapsedStatusDot: View? = null
+    private var collapsedTriggerIcon: MinimalVectorIconView? = null
+    private var breathingAnimator: ValueAnimator? = null
+    private var lastScriptActiveRunning: Boolean = false
+    private var currentDockedEdge: DockEdge = DockEdge.LEFT
 
     // 展开态：多屏预览 / 实时日志 / 实时取色 + 四键极简卡片
     private var expandedCard: LinearLayout? = null
@@ -190,6 +195,7 @@ class FloatingControlService : Service() {
         createOverlay()
         overlayCoordinator.onFloatingServiceStateChanged(running = true, expanded = false)
         observeSession()
+        observeSkinConfig()
         observeCoordinatorState()
         observeStaticAutoScreenshot()
     }
@@ -216,6 +222,7 @@ class FloatingControlService : Service() {
 
     override fun onDestroy() {
         cancelIdleDim()
+        stopBreathingIndicator()
         stopPreviewLoop()
         stopLogStreamLoop()
         autoShotJob?.cancel()
@@ -270,13 +277,16 @@ class FloatingControlService : Service() {
                     refreshLogConsole()
                 }
 
+                val activeRunning = running && !paused && !a11yDisconnected
+                lastScriptActiveRunning = activeRunning
                 val dotColor = when {
                     a11yDisconnected -> 0xFFEF4444.toInt()    // 无障碍断连：警示红
-                    running && !paused -> 0xFF34D399.toInt()  // 运行中：翡翠绿
+                    running && !paused -> skinStore.config.value.theme.runningDotColor
                     running && paused -> 0xFFFBBF24.toInt()   // 已暂停：琥珀黄
                     else -> 0xFF94A3B8.toInt()                // 空闲：柔和灰
                 }
                 (collapsedStatusDot?.background as? GradientDrawable)?.setColor(dotColor)
+                updateBreathingIndicator(activeRunning)
                 a11yRecoveryBanner?.visibility = if (a11yDisconnected) View.VISIBLE else View.GONE
 
                 playBtn?.setActiveTint(if (!running || paused) 0xFF6EE7B7.toInt() else 0x88FFFFFF.toInt())
@@ -291,6 +301,74 @@ class FloatingControlService : Service() {
      * 当差异 <= 设定阈值且连续静止达到设定秒数时，自动保存一次高清截图；
      * 画面重新变化后才会再次进入下一次静止计时，避免同一静止画面反复刷屏截图。
      */
+    private fun observeSkinConfig() {
+        scope.launch {
+            skinStore.config.collect { cfg ->
+                applySkinConfig(cfg)
+            }
+        }
+    }
+
+    private fun applySkinConfig(cfg: FloatingSkinConfig) {
+        val theme = cfg.theme
+        collapsedCapsule?.background = GradientDrawable().apply {
+            setColor(theme.capsuleColor)
+            cornerRadius = dp(theme.cornerRadiusDp).toFloat()
+            setStroke(dp(1), theme.strokeColor)
+        }
+        collapsedTriggerIcon?.setTint(theme.iconTint)
+        expandedCard?.background = GradientDrawable().apply {
+            setColor(theme.cardColor)
+            cornerRadius = dp((theme.cornerRadiusDp - 4).coerceAtLeast(12)).toFloat()
+            setStroke(dp(1), theme.strokeColor)
+        }
+        if (lastScriptActiveRunning) {
+            (collapsedStatusDot?.background as? GradientDrawable)?.setColor(theme.runningDotColor)
+        }
+        updateBreathingIndicator(lastScriptActiveRunning)
+        if (expanded) {
+            rootView?.alpha = FloatingSkinStore.computeActiveAlpha(cfg)
+            rootView?.translationX = 0f
+        } else {
+            wakeCapsule()
+            scheduleIdleDim()
+        }
+    }
+
+    private fun updateBreathingIndicator(activeRunning: Boolean) {
+        val dot = collapsedStatusDot ?: return
+        val shouldBreathe = activeRunning && skinStore.config.value.breathingIndicatorEnabled
+        if (!shouldBreathe) {
+            stopBreathingIndicator()
+            return
+        }
+        if (breathingAnimator?.isRunning == true) return
+        stopBreathingIndicator()
+        breathingAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 900L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            addUpdateListener { anim ->
+                val v = anim.animatedValue as Float
+                dot.alpha = 0.35f + 0.65f * v
+                val scale = 0.92f + 0.32f * v
+                dot.scaleX = scale
+                dot.scaleY = scale
+            }
+            start()
+        }
+    }
+
+    private fun stopBreathingIndicator() {
+        breathingAnimator?.cancel()
+        breathingAnimator = null
+        collapsedStatusDot?.apply {
+            alpha = 1f
+            scaleX = 1f
+            scaleY = 1f
+        }
+    }
+
     private fun observeCoordinatorState() {
         scope.launch {
             overlayCoordinator.state.collect { state ->
@@ -898,6 +976,7 @@ class FloatingControlService : Service() {
 
         collapsedCapsule = capsule
         collapsedStatusDot = statusDot
+        collapsedTriggerIcon = previewTriggerIcon
         expandedCard = card
         screenTabsScroll = tabsScroll
         screenTabsRow = tabsRow
@@ -953,6 +1032,7 @@ class FloatingControlService : Service() {
                 topInsetPx = dp(24),
                 bottomInsetPx = dp(96),
             )
+            currentDockedEdge = resolved.edge
             x = resolved.x
             y = resolved.y
         }
@@ -964,6 +1044,7 @@ class FloatingControlService : Service() {
             windowManager.addView(container, params)
             rootView = container
             layoutParams = params
+            applySkinConfig(skinStore.config.value)
             scheduleIdleDim()
         }.onFailure {
             Timber.e(it, "Failed to add FloatingControlService view")
@@ -1649,6 +1730,7 @@ class FloatingControlService : Service() {
             topInsetPx = dp(24),
             bottomInsetPx = dp(96),
         )
+        currentDockedEdge = resolved.edge
         params.y = resolved.y
         if (!animate || params.x == resolved.x) {
             params.x = resolved.x
@@ -1698,6 +1780,7 @@ class FloatingControlService : Service() {
             topInsetPx = topInset,
             bottomInsetPx = bottomInset,
         )
+        currentDockedEdge = resolved.edge
         params.y = resolved.y
         val startX = params.x
         if (startX == resolved.x) {
@@ -1719,7 +1802,11 @@ class FloatingControlService : Service() {
 
     private fun wakeCapsule() {
         cancelIdleDim()
-        rootView?.alpha = 1.0f
+        val activeAlpha = FloatingSkinStore.computeActiveAlpha(skinStore.config.value)
+        rootView?.apply {
+            alpha = activeAlpha
+            animate().translationX(0f).setDuration(180L).start()
+        }
     }
 
     private fun scheduleIdleDim() {
@@ -1727,7 +1814,18 @@ class FloatingControlService : Service() {
         if (expanded) return
         val task = Runnable {
             if (!expanded) {
-                rootView?.animate()?.alpha(0.62f)?.setDuration(280L)?.start()
+                val cfg = skinStore.config.value
+                val targetAlpha = FloatingSkinStore.computeIdleAlpha(cfg)
+                val targetTx = FloatingSkinStore.computeEdgePeekTranslationX(
+                    config = cfg,
+                    edge = currentDockedEdge,
+                    viewWidthPx = rootView?.width?.takeIf { it > 0 } ?: dp(56),
+                )
+                rootView?.animate()
+                    ?.alpha(targetAlpha)
+                    ?.translationX(targetTx)
+                    ?.setDuration(280L)
+                    ?.start()
             }
         }
         dimRunnable = task

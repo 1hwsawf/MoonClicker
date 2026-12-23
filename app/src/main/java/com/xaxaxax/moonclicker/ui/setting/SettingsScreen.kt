@@ -71,6 +71,8 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.TopLevelDestination
 import com.xaxaxax.moonclicker.backend.WorkMode
+import com.xaxaxax.moonclicker.overlay.FloatingSkinConfig
+import com.xaxaxax.moonclicker.overlay.FloatingThemePreset
 import com.xaxaxax.moonclicker.overlay.VolumeKeyShortcutAction
 import com.xaxaxax.moonclicker.shizuku.ShizukuConnectionStatus
 import com.xaxaxax.moonclicker.ui.component.PermissionRationaleDialog
@@ -441,6 +443,12 @@ fun SettingsCategoryScreen(
         onRequestOverlayPermission = { activityResultLauncher.launch(viewModel.getOverlayPermissionIntent()) },
         onFloatingControlEnabledChange = viewModel::setFloatingControlEnabled,
         onResetFloatingPosition = viewModel::resetFloatingPosition,
+        onFloatingThemeChange = viewModel::setFloatingTheme,
+        onFloatingOpacityChange = viewModel::setFloatingOpacityPercent,
+        onFloatingIdleOpacityChange = viewModel::setFloatingIdleOpacityPercent,
+        onFloatingEdgePeekChange = viewModel::setFloatingEdgePeekEnabled,
+        onFloatingBreathingChange = viewModel::setFloatingBreathingIndicatorEnabled,
+        onResetFloatingSkin = viewModel::resetFloatingSkin,
         onVolumeDownShortcutActionChange = viewModel::setVolumeDownShortcutAction,
         onDeviceProtectionChange = viewModel::setDeviceProtectionEnabled,
         onLowBatteryPausePercentChange = viewModel::setLowBatteryPausePercent,
@@ -478,6 +486,12 @@ private fun SettingsCategoryContent(
     onRequestOverlayPermission: () -> Unit = {},
     onFloatingControlEnabledChange: (Boolean) -> Unit = {},
     onResetFloatingPosition: () -> Unit = {},
+    onFloatingThemeChange: (FloatingThemePreset) -> Unit = {},
+    onFloatingOpacityChange: (Int) -> Unit = {},
+    onFloatingIdleOpacityChange: (Int) -> Unit = {},
+    onFloatingEdgePeekChange: (Boolean) -> Unit = {},
+    onFloatingBreathingChange: (Boolean) -> Unit = {},
+    onResetFloatingSkin: () -> Unit = {},
     onVolumeDownShortcutActionChange: (VolumeKeyShortcutAction) -> Unit = {},
     onDeviceProtectionChange: (Boolean) -> Unit = {},
     onLowBatteryPausePercentChange: (Int) -> Unit = {},
@@ -622,6 +636,75 @@ private fun SettingsCategoryContent(
                                             Text("重置停靠位置")
                                         }
                                     }
+                                }
+                            }
+                        }
+                        item {
+                            Section(name = "悬浮窗样式皮肤") {
+                                Text(
+                                    text = "主题样式（实时生效，无需重启悬浮窗）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    FloatingThemePreset.entries.forEach { preset ->
+                                        FilterChip(
+                                            selected = uiState.floatingSkin.theme == preset,
+                                            onClick = { onFloatingThemeChange(preset) },
+                                            label = { Text(preset.displayName) },
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                                Text(
+                                    text = "工作态不透明度：${uiState.floatingSkin.opacityPercent}%",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Slider(
+                                    value = uiState.floatingSkin.opacityPercent
+                                        .coerceIn(FloatingSkinConfig.MIN_OPACITY_PERCENT, FloatingSkinConfig.MAX_OPACITY_PERCENT)
+                                        .toFloat(),
+                                    onValueChange = { onFloatingOpacityChange(it.toInt()) },
+                                    valueRange = FloatingSkinConfig.MIN_OPACITY_PERCENT.toFloat()..FloatingSkinConfig.MAX_OPACITY_PERCENT.toFloat(),
+                                )
+
+                                Text(
+                                    text = "空闲态不透明度：${uiState.floatingSkin.idleOpacityPercent}%",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Slider(
+                                    value = uiState.floatingSkin.idleOpacityPercent
+                                        .coerceIn(FloatingSkinConfig.MIN_IDLE_OPACITY_PERCENT, FloatingSkinConfig.MAX_IDLE_OPACITY_PERCENT)
+                                        .toFloat(),
+                                    onValueChange = { onFloatingIdleOpacityChange(it.toInt()) },
+                                    valueRange = FloatingSkinConfig.MIN_IDLE_OPACITY_PERCENT.toFloat()..FloatingSkinConfig.MAX_IDLE_OPACITY_PERCENT.toFloat(),
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                                ToggleSettingItem(
+                                    name = "贴边半隐藏",
+                                    description = "悬浮球静止 3 秒后自动向停靠边缘收进半身，减少画面遮挡",
+                                    checked = uiState.floatingSkin.edgePeekEnabled,
+                                    onCheckedChange = onFloatingEdgePeekChange,
+                                )
+                                ToggleSettingItem(
+                                    name = "运行态呼吸状态灯",
+                                    description = "脚本运行期间在状态点上启用柔和呼吸动效，一眼辨识运行状态",
+                                    checked = uiState.floatingSkin.breathingIndicatorEnabled,
+                                    onCheckedChange = onFloatingBreathingChange,
+                                )
+                                OutlinedButton(
+                                    onClick = onResetFloatingSkin,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                ) {
+                                    Text("恢复默认皮肤")
                                 }
                             }
                         }

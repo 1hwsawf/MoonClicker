@@ -20,6 +20,9 @@ import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.overlay.FloatingControlService
 import com.xaxaxax.moonclicker.overlay.FloatingPositionStore
+import com.xaxaxax.moonclicker.overlay.FloatingSkinConfig
+import com.xaxaxax.moonclicker.overlay.FloatingSkinStore
+import com.xaxaxax.moonclicker.overlay.FloatingThemePreset
 import com.xaxaxax.moonclicker.overlay.OverlayMirrorCoordinator
 import com.xaxaxax.moonclicker.overlay.ScreenOffAfkManager
 import com.xaxaxax.moonclicker.overlay.VolumeKeyShortcutAction
@@ -77,6 +80,7 @@ data class SettingsUiState(
     val virtualDeviceBusy: Boolean = false,
     val workMode: WorkMode = WorkMode.SHIZUKU,
     val floatingControlEnabled: Boolean = true,
+    val floatingSkin: FloatingSkinConfig = FloatingSkinConfig(),
     val volumeDownShortcutAction: VolumeKeyShortcutAction = VolumeKeyShortcutAction.STOP,
     val deviceProtectionEnabled: Boolean = true,
     val lowBatteryPausePercent: Int = 15,
@@ -111,6 +115,7 @@ class SettingsViewModel @Inject constructor(
     private val workbenchServer: WorkbenchServer,
     private val screenOffAfkManager: ScreenOffAfkManager,
     private val floatingPositionStore: FloatingPositionStore,
+    private val floatingSkinStore: FloatingSkinStore,
     private val overlayCoordinator: OverlayMirrorCoordinator,
     val authStore: WorkbenchAuthStore,
 ) : ViewModel() {
@@ -175,18 +180,21 @@ class SettingsViewModel @Inject constructor(
         GeneralSettingsStateHolder(autoOpenFullscreen, defaultStartPage, appLanguage, developerOptionsUnlocked, showExternalDisplays)
     }
 
-    private val protectionState = combine(
+    private val protectionAndSkinState = combine(
         appSettings.deviceProtectionEnabled,
         appSettings.lowBatteryPausePercent,
         appSettings.overheatPauseTempC,
-    ) { enabled, batteryPct, tempC -> Triple(enabled, batteryPct, tempC) }
+        floatingSkinStore.config,
+    ) { enabled, batteryPct, tempC, skin ->
+        ProtectionAndSkinHolder(enabled, batteryPct, tempC, skin)
+    }
 
     private val extraModeState = combine(
         appSettings.workMode,
         appSettings.floatingControlEnabled,
         appSettings.screenOffHardwareBacklight,
         hasOverlayPermission,
-        combine(screenOffAfkManager.isActive, appSettings.volumeDownShortcutAction, protectionState) { afk, vol, prot ->
+        combine(screenOffAfkManager.isActive, appSettings.volumeDownShortcutAction, protectionAndSkinState) { afk, vol, prot ->
             Triple(afk, vol, prot)
         },
     ) { mode, floating, backlight, overlayPerm, (afk, vol, prot) ->
@@ -197,9 +205,10 @@ class SettingsViewModel @Inject constructor(
             hasOverlayPermission = overlayPerm,
             isAfkActive = afk,
             volumeDownShortcutAction = vol,
-            deviceProtectionEnabled = prot.first,
-            lowBatteryPausePercent = prot.second,
-            overheatPauseTempC = prot.third,
+            deviceProtectionEnabled = prot.deviceProtectionEnabled,
+            lowBatteryPausePercent = prot.lowBatteryPausePercent,
+            overheatPauseTempC = prot.overheatPauseTempC,
+            floatingSkin = prot.floatingSkin,
         )
     }
 
@@ -255,6 +264,7 @@ class SettingsViewModel @Inject constructor(
             virtualDeviceBusy = local.busy,
             workMode = local.extra.workMode,
             floatingControlEnabled = local.extra.floatingControlEnabled,
+            floatingSkin = local.extra.floatingSkin,
             volumeDownShortcutAction = local.extra.volumeDownShortcutAction,
             deviceProtectionEnabled = local.extra.deviceProtectionEnabled,
             lowBatteryPausePercent = local.extra.lowBatteryPausePercent,
@@ -442,6 +452,22 @@ class SettingsViewModel @Inject constructor(
         Toast.makeText(context, "已重置悬浮窗横竖屏停靠位置", Toast.LENGTH_SHORT).show()
     }
 
+    fun setFloatingTheme(theme: FloatingThemePreset) = floatingSkinStore.setTheme(theme)
+
+    fun setFloatingOpacityPercent(percent: Int) = floatingSkinStore.setOpacityPercent(percent)
+
+    fun setFloatingIdleOpacityPercent(percent: Int) = floatingSkinStore.setIdleOpacityPercent(percent)
+
+    fun setFloatingEdgePeekEnabled(enabled: Boolean) = floatingSkinStore.setEdgePeekEnabled(enabled)
+
+    fun setFloatingBreathingIndicatorEnabled(enabled: Boolean) =
+        floatingSkinStore.setBreathingIndicatorEnabled(enabled)
+
+    fun resetFloatingSkin() {
+        floatingSkinStore.resetToDefault()
+        Toast.makeText(context, "已恢复默认悬浮窗皮肤", Toast.LENGTH_SHORT).show()
+    }
+
     fun setVolumeDownShortcutAction(action: VolumeKeyShortcutAction) {
         appSettings.setVolumeDownShortcutAction(action)
     }
@@ -517,6 +543,13 @@ class SettingsViewModel @Inject constructor(
     }
 }
 
+private data class ProtectionAndSkinHolder(
+    val deviceProtectionEnabled: Boolean,
+    val lowBatteryPausePercent: Int,
+    val overheatPauseTempC: Int,
+    val floatingSkin: FloatingSkinConfig,
+)
+
 private data class ExtraModeStateHolder(
     val workMode: WorkMode,
     val floatingControlEnabled: Boolean,
@@ -527,6 +560,7 @@ private data class ExtraModeStateHolder(
     val deviceProtectionEnabled: Boolean,
     val lowBatteryPausePercent: Int,
     val overheatPauseTempC: Int,
+    val floatingSkin: FloatingSkinConfig,
 )
 
 private data class AutoShotAndEmulatorHolder(

@@ -859,3 +859,9 @@
 - **修改文件清单**：`ScriptVersionSnapshotStore.kt`, `ScriptSubscriptionManager.kt`, `ScriptsViewModel.kt`, `ScriptsScreen.kt`, `ScriptSubscriptionIncrementalTest.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
 - **验证结果**：`scripts/verify_gates.sh` 四道门禁（392/392 单测与契约测试 + 静态卫生检查 + Debug APK 全量编译）全部通过。
 - **下一轮接力计划**：推进 **M4-8 [P2] 悬浮控制样式皮肤系统**（或 **M4-9 [P2] 悬浮窗 FPS 与脚本耗时 HUD 浮标**）。
+
+## 2026-12-24 08:31 (v1.1.69 / VERSION_CODE=71) — M4-8 [P2] 悬浮控制样式皮肤系统
+- **新增 `FloatingSkinStore.kt`**：提供 4 套内置视觉主题（曜石磨砂 / 冰川玻璃 / 赛博霓虹 / 琥珀极简）、工作态/空闲态不透明度（35%~100% / 20%~90%）、贴边半隐藏与运行态呼吸状态灯开关，原子落盘至 `floating_skin.json` 并支持异常 JSON 回退与对称重置。
+- **实时联动 `FloatingControlService.kt`**：订阅 `FloatingSkinStore.config` 动态刷新胶囊与展开卡片配色/描边/圆角/图标着色；空闲 3 秒后按停靠边缘执行贴边半隐藏位移，运行态启用状态点呼吸动效并在 `onDestroy()` 中释放动画器。
+- **接入设置中心 (`SettingsViewModel.kt` / `SettingsScreen.kt`)**：在「悬浮窗与息屏挂机」新增「悬浮窗样式皮肤」分区，支持主题芯片切换、双透明度滑块、贴边半隐藏/呼吸灯开关及「恢复默认皮肤」。
+- **质量门禁**：全量四道门禁 PASS（JVM 单元测试 397/397 通过，新增 `FloatingSkinStoreTest` 5 项测试；Debug APK 构建通过）。
