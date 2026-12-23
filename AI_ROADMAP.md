@@ -63,7 +63,7 @@
 - [ ] **M4-10 [P2] 悬浮窗横竖屏独立位置记忆**：自动记忆横竖屏停靠坐标并在旋转时贴边防遮挡。
 
 ## M5 脚本管理、编辑器与定时调度
-- [ ] **M5-1 [P1] 内置轻量级 Lua 代码编辑器**：支持语法高亮、行号、自动缩进、常用 API 快捷补全栏与撤销/重做。
+- [x] **M5-1 [P1] 内置轻量级 Lua 代码编辑器**（v1.1.62 已上线：新增 `LuaEditorEngine` 与 `LuaCodeEditor`/`LuaHighlightedCodeViewer` 并接入 `ScriptDetailScreen`，支持暗/亮色语法高亮、同步行号、回车自动缩进、60 步撤销/重做与 MoonClicker API 快捷补全栏）：支持语法高亮、行号、自动缩进、常用 API 快捷补全栏与撤销/重做。
 - [ ] **M5-2 [P1] 脚本导入前静态语法预检**：通过 `luaL_loadbuffer` 预检语法错误并标注行号，提前拦截坏脚本。
 - [x] **M5-3 [P1] 脚本运行历史与统计看板**：记录每次运行时长、触发方式、退出原因、成功率与历史日志归档。
 - [x] **M5-4 [P1] `ScriptScheduler` 定时任务条件增强**（v1.1.56 已上线：支持 `requireCharging`/`requireWifi` 环境条件约束、`maxRetryCount`/`retryDelaySeconds` 失败自动重试与 AlarmManager 唤醒、以及 `notifyOnResult` 系统结果通知，并在详情页 UI 与 MCP `set_script_schedule`/`get_script_schedule` 三端对齐）：支持充电/Wi-Fi 条件约束、失败自动重试次数与执行结果通知。

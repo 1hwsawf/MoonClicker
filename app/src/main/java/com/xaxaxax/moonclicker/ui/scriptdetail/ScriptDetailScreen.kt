@@ -94,6 +94,8 @@ import com.xaxaxax.moonclicker.script.ScriptVariable
 import com.xaxaxax.moonclicker.script.ScriptVariableRule
 import com.xaxaxax.moonclicker.script.VarRuleType
 import com.xaxaxax.moonclicker.ui.component.Section
+import com.xaxaxax.moonclicker.ui.editor.LuaCodeEditor
+import com.xaxaxax.moonclicker.ui.editor.LuaHighlightedCodeViewer
 import com.xaxaxax.moonclicker.ui.scripts.TargetPicker
 import com.xaxaxax.moonclicker.ui.theme.MonoFontFamily
 import java.text.SimpleDateFormat
@@ -916,25 +918,27 @@ fun ScriptDetailScreen(
                             }
                         }
                         if (isEditingSource) {
-                            OutlinedTextField(
+                            LuaCodeEditor(
                                 value = sourceDraft,
                                 onValueChange = { sourceDraft = it },
-                                textStyle = TextStyle(fontFamily = MonoFontFamily),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 240.dp, max = 520.dp),
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         } else {
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = uiState.source
-                                        ?: stringResource(R.string.script_detail_missing_source),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = MonoFontFamily,
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(12.dp),
+                            val src = uiState.source
+                            if (src != null) {
+                                LuaHighlightedCodeViewer(
+                                    code = src,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
+                            } else {
+                                Card(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = stringResource(R.string.script_detail_missing_source),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = MonoFontFamily,
+                                        modifier = Modifier.padding(12.dp),
+                                    )
+                                }
                             }
                         }
                     }
