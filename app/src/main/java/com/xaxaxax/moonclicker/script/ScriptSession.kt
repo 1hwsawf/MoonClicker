@@ -251,6 +251,23 @@ class ScriptSession @Inject constructor(
         runs.map { it[scriptId]?.engine }.distinctUntilChanged()
             .flatMapLatest { it?.sharedData ?: flowOf(emptyMap()) }
 
+    /** 只读预检目标显示器的存在性、镜像激活状态与 Surface 有效尺寸（无副作用，供 MCP 与排障调用）。 */
+    suspend fun preflightDisplay(displayId: Int = 0, requireVision: Boolean = true): DisplayPreflightResult {
+        val result = shizukuManager.withService { service ->
+            DisplayPreflightChecker(ServiceDisplayPreflightPort(service))
+                .inspect(displayId = displayId, requireVision = requireVision)
+        }
+        return result.getOrElse {
+            DisplayPreflightResult(
+                ready = false,
+                displayId = displayId,
+                hasVision = false,
+                failureCode = PreflightFailureCode.SERVICE_UNAVAILABLE,
+                message = "底层注入/截屏服务未连接，无法执行画面预检",
+            )
+        }
+    }
+
     /** `script.json` 說了就照它；模擬器適配模式或非 Shizuku 模式一律改跑本機實體螢幕。 */
     fun defaultTargetFor(script: Script): ScriptTarget {
         if (settings.emulatorAdaptMode.value || settings.workMode.value != WorkMode.SHIZUKU) {
@@ -303,16 +320,28 @@ class ScriptSession @Inject constructor(
             val displayId = resolveDisplay(service, target)
                 ?: return@withService ScriptStartOutcome.Failed("Target display not found")
 
-            var hasVision = target.hasVision
-            if (displayId == 0) {
-                val mirrorAlready = runCatching { service.isDisplayMirrorActive(0) }.getOrDefault(false)
-                val acquired = if (mirrorAlready) true else runCatching { service.acquireDisplayMirror(0) }.getOrDefault(false)
-                if (acquired) {
-                    if (!mirrorAlready) {
-                        physicalMirrorHeldForScript = true
-                        displayReclaimer.recordMirrorLease(0, script.id)
-                    }
-                    hasVision = true
+            val preflight = DisplayPreflightChecker(ServiceDisplayPreflightPort(service))
+                .checkAndPrepare(displayId = displayId, requireVision = target.hasVision)
+            if (!preflight.ready) {
+                logStore.appendSystem(
+                    script.id,
+                    "PREFLIGHT",
+                    "ERROR 启动前画面预检失败 (${preflight.failureCode?.name ?: "UNKNOWN"}): ${preflight.message}",
+                )
+                runHistoryStore.recordStartFailure(script.id, script.name, displayId, triggerSource, preflight.message)
+                return@withService ScriptStartOutcome.Failed(preflight.message)
+            }
+            if (preflight.acquiredNewMirror) {
+                physicalMirrorHeldForScript = true
+                displayReclaimer.recordMirrorLease(0, script.id)
+            }
+            logStore.appendSystem(script.id, "PREFLIGHT", preflight.message)
+
+            fun releaseNewMirrorOnAbort() {
+                if (preflight.acquiredNewMirror) {
+                    physicalMirrorHeldForScript = false
+                    runCatching { service.releaseDisplayMirror(0) }
+                    displayReclaimer.releaseMirrorLease(0)
                 }
             }
 
@@ -323,7 +352,7 @@ class ScriptSession @Inject constructor(
                     scriptId = script.id,
                     scriptDir = script.dir,
                     displayId = displayId,
-                    hasVision = hasVision,
+                    hasVision = preflight.hasVision,
                     ocr = ocrManager.runtime(),
                 ),
                 onNotify = { title, text -> notifier.showScriptMessage(title, text) },
@@ -344,10 +373,13 @@ class ScriptSession @Inject constructor(
                     runs.update { it + (script.id to Run(script, displayId, started.engine)) }
                 }
 
-                is ScriptStartResult.DisplayBusy ->
+                is ScriptStartResult.DisplayBusy -> {
+                    releaseNewMirrorOnAbort()
                     return@withService ScriptStartOutcome.DisplayBusy(started.displayId, started.scriptId)
+                }
 
                 is ScriptStartResult.Failed -> {
+                    releaseNewMirrorOnAbort()
                     runHistoryStore.recordStartFailure(script.id, script.name, displayId, triggerSource, started.message)
                     return@withService ScriptStartOutcome.Failed(started.message)
                 }

@@ -1,6 +1,6 @@
 {
     "schemaVersion": 1,
-    "toolCount": 42,
+    "toolCount": 43,
     "tools": [
         {
             "name": "cleanup_orphan_templates",
@@ -194,6 +194,14 @@
             "name": "pause_script",
             "properties": {
                 "scriptId": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "preflight_display",
+            "properties": {
+                "displayId": "integer",
+                "requireVision": "boolean"
             },
             "required": []
         },

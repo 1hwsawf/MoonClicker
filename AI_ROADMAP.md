@@ -29,7 +29,7 @@
 - [x] **M2-3 [P0] Root 常驻交互式 Shell 通道复用**：重构 `RootMoonClickerService`，复用持久 `su` 会话消除每次点击/截屏反复拉起进程的 50~150ms 延迟。
 - [ ] **M2-4 [P1] Root `screencap` 原始帧直读加速**：跳过 PNG 编解码，将 Root 截屏耗时从 ~300ms 压低至 ~40ms。
 - [ ] **M2-5 [P1] 虚拟屏旋转/分辨率变更坐标自校准**：`VirtualDisplays` 旋转或变更尺寸后自动同步逻辑坐标并通知运行中脚本。
-- [ ] **M2-6 [P1] `ScriptRuntime` 启动前画面与镜像预检**：启动脚本前校验目标显示器的镜像与 Surface 状态，避免空帧死等超时。
+- [x] **M2-6 [P1] `ScriptRuntime` 启动前画面与镜像预检**（v1.1.57 已上线：新增 `DisplayPreflightChecker` 校验目标显示器存在性、主屏镜像激活与 Surface 有效帧尺寸，并在 Surface 未就绪或引擎启动失败时对称释放镜像租约，同步开放 MCP 只读 `preflight_display` 工具与 `DisplayPreflightCheckerTest`）：启动脚本前校验目标显示器的镜像与 Surface 状态，避免空帧死等超时。
 - [ ] **M2-7 [P2] 多点触控手势支持 (`input.pinch` / `input.multi_touch`)**：支持双指缩放与多指并发触控轨迹注入。
 
 ## M3 实战级 Lua 自动化生态

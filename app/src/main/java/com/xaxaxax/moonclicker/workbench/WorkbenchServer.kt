@@ -15,6 +15,7 @@ import com.xaxaxax.moonclicker.permission.SystemHealthService
 import com.xaxaxax.moonclicker.permission.SystemHealthSnapshot
 import com.xaxaxax.moonclicker.script.ReplManager
 import com.xaxaxax.moonclicker.script.Script
+import com.xaxaxax.moonclicker.script.DisplayPreflightResult
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.RunExitReason
 import com.xaxaxax.moonclicker.script.RunTriggerSource
@@ -153,6 +154,11 @@ interface ScriptRunHistoryController {
     fun listRuns(scriptId: String, limit: Int = 50, exitReason: RunExitReason? = null): List<ScriptRunRecord>
     fun computeStats(scriptId: String): ScriptRunStats
     fun clear(scriptId: String): Boolean
+}
+
+/** 启动前显示器、镜像与 Surface 画面预检控制器（供 MCP `preflight_display` 与测试复用）。 */
+interface DisplayPreflightController {
+    suspend fun preflightDisplay(displayId: Int = 0, requireVision: Boolean = true): DisplayPreflightResult
 }
 
 /** 崩溃日志与 Lua 异常诊断报告统一查询/清理控制器（供 MCP 与测试复用）。 */
@@ -369,6 +375,10 @@ class WorkbenchServer @Inject constructor(
                                 overlayCoordinator.forceClearBlackOverlay(reason)
                         },
                         systemHealthController = systemHealthService,
+                        displayPreflightController = object : DisplayPreflightController {
+                            override suspend fun preflightDisplay(displayId: Int, requireVision: Boolean): DisplayPreflightResult =
+                                scriptSession.preflightDisplay(displayId = displayId, requireVision = requireVision)
+                        },
                         runHistoryController = object : ScriptRunHistoryController {
                             override fun listRuns(scriptId: String, limit: Int, exitReason: RunExitReason?): List<ScriptRunRecord> =
                                 runHistoryStore.listRuns(scriptId, limit, exitReason)
@@ -620,6 +630,7 @@ fun Application.workbenchModule(
     systemHealthController: SystemHealthController? = null,
     runHistoryController: ScriptRunHistoryController? = null,
     crashReportController: CrashReportController? = null,
+    displayPreflightController: DisplayPreflightController? = null,
     auditStore: McpAuditStore? = null,
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
@@ -825,6 +836,7 @@ fun Application.workbenchModule(
             systemHealthController,
             runHistoryController,
             crashReportController,
+            displayPreflightController,
             auditStore,
             onScriptSourceChanged = { id ->
                 fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))

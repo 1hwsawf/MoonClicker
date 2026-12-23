@@ -758,3 +758,8 @@
 - **调度模型与协调器增强（`ScriptScheduler.kt` / `ScheduleConflictCoordinator.kt`）**：`ScriptSchedule` 向下兼容新增 `requireCharging`、`requireWifi`、`maxRetryCount`（0~5）、`retryDelaySeconds`（10~1800s）、`notifyOnResult` 及持久化重试状态（`pendingRetryCount`/`nextRetryAtMs`），接入 `earliestPendingAlarmMs()` 与 `evaluateTick()` 实现精准唤醒重试及重启清理。
 - **结果通知与环境检测（`ScriptStatusNotifier.kt` / `ScriptScheduler.kt`）**：新增 `showScheduleResult` 汇报定时启动成功、条件不满足跳过、重试耗尽失败与定时/超时停止，通过 `ACTION_BATTERY_CHANGED` 与 `NetworkCapabilities.TRANSPORT_WIFI` 安全读取设备环境。
 - **三端对齐与契约单测**：同步更新 `ScriptDetailViewModel`/`ScriptDetailScreen`（`FlowRow` + `FilterChip` 自适应排版）与 `WorkbenchMcpRoutes`（`set_script_schedule`/`get_script_schedule` 及 `docs/mcp-schema-snapshot.json`），新增 `ScheduleConditionsAndRetryTest`；全部 4 道门禁通过。
+
+## 2026-12-23 · v1.1.57（版本码 59）— M2-6 [P1] 上线：脚本启动前画面与镜像预检及对称租约回滚
+- **新增 `DisplayPreflightChecker.kt`**：抽象 `DisplayPreflightPort` / `ServiceDisplayPreflightPort`，启动前依次校验目标显示器存在性（`DISPLAY_NOT_FOUND`）、主屏镜像激活与申请（`MIRROR_UNAVAILABLE`）及 Surface 有效帧尺寸短轮询（`SURFACE_NOT_READY`）；若新申请镜像后 Surface 持续 0x0 立即对称释放镜像，避免租约泄漏与空帧死等。
+- **接入 `ScriptSession.kt`**：在 `launchRun` 进入 `ScriptEngine.start` 前执行预检并落盘 `PersistentLogStore`（`PREFLIGHT` 标签）与 `ScriptRunHistoryStore`；同步修复 `DisplayBusy`/`Failed` 分支未释放新建主屏镜像租约的对称缺口；新增无副作用 `preflightDisplay(...)` 供诊断调用。
+- **MCP 对齐与契约单测**：在 `WorkbenchServer` 与 `WorkbenchMcpRoutes` 注册只读工具 `preflight_display` 并更新 `docs/mcp-schema-snapshot.json`（43 个工具），新增 `DisplayPreflightCheckerTest` 6 项单测；四道门禁全量通过。

@@ -90,11 +90,12 @@ fun Route.mcpRoutes(
     systemHealthController: SystemHealthController? = null,
     runHistoryController: ScriptRunHistoryController? = null,
     crashReportController: CrashReportController? = null,
+    displayPreflightController: DisplayPreflightController? = null,
     auditStore: McpAuditStore? = null,
     onScriptSourceChanged: (String) -> Unit = {},
     onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, runHistoryController, crashReportController, auditStore, onScriptSourceChanged, onTemplateChanged)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, runHistoryController, crashReportController, displayPreflightController, auditStore, onScriptSourceChanged, onTemplateChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -198,6 +199,7 @@ private class McpTools(
     private val systemHealthController: SystemHealthController? = null,
     private val runHistoryController: ScriptRunHistoryController? = null,
     private val crashReportController: CrashReportController? = null,
+    private val displayPreflightController: DisplayPreflightController? = null,
     private val auditStore: McpAuditStore? = null,
     private val onScriptSourceChanged: (String) -> Unit = {},
     private val onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
@@ -1186,6 +1188,31 @@ private class McpTools(
                 }
             }
             text(sb.toString().trimEnd())
+        }
+
+        if (displayPreflightController != null) {
+            tool(
+                "preflight_display",
+                "Read-only preflight check for display existence, mirror readiness, and Surface frame dimensions before starting a script.",
+                {
+                    int("displayId", "Target display id to inspect (default 0 for physical display).")
+                    bool("requireVision", "Whether script requires screen capture/vision (default true).")
+                },
+            ) { args ->
+                val displayId = args.int("displayId") ?: 0
+                val requireVision = args.bool("requireVision") ?: true
+                val r = displayPreflightController.preflightDisplay(displayId = displayId, requireVision = requireVision)
+                val summary = buildString {
+                    appendLine("ready=${r.ready}")
+                    appendLine("displayId=${r.displayId}")
+                    appendLine("hasVision=${r.hasVision}")
+                    appendLine("surface=${r.surfaceWidth}x${r.surfaceHeight}")
+                    appendLine("mirrorActive=${r.mirrorActive}")
+                    if (r.failureCode != null) appendLine("failureCode=${r.failureCode.name}")
+                    append("message=${r.message}")
+                }
+                text(summary)
+            }
         }
 
         if (auditStore != null) {

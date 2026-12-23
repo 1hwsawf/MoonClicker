@@ -10,6 +10,7 @@ import com.xaxaxax.moonclicker.core.CrashReportKind
 import com.xaxaxax.moonclicker.engine.ReplResult
 import com.xaxaxax.moonclicker.engine.ReplStatus
 import com.xaxaxax.moonclicker.overlay.OverlayMirrorState
+import com.xaxaxax.moonclicker.script.DisplayPreflightResult
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.ReplChunk
 import com.xaxaxax.moonclicker.script.ReplInfo
@@ -158,7 +159,19 @@ class McpSchemaContractTest {
                     systemHealthController = systemHealthController,
                     runHistoryController = runHistoryController,
                     crashReportController = crashReportController,
-                    auditStore = auditStore,
+                    displayPreflightController = object : DisplayPreflightController {
+                    override suspend fun preflightDisplay(displayId: Int, requireVision: Boolean) =
+                        DisplayPreflightResult(
+                            ready = true,
+                            displayId = displayId,
+                            hasVision = requireVision,
+                            surfaceWidth = 1080,
+                            surfaceHeight = 2400,
+                            mirrorActive = true,
+                            message = "ready",
+                        )
+                },
+                auditStore = auditStore,
                 )
             }
 
