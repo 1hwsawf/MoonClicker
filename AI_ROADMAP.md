@@ -57,7 +57,7 @@
 - [x] **M4-4 [P0] 悬浮窗实时取色与取坐标工具**（v1.1.52 已上线：`FIT_CENTER` 坐标精准映射到逻辑分辨率、多点采色/撤销/清空、一键复制 `color.find(...)` Lua 代码）：拖拽十字准星配合放大镜实时显示 `(x, y)` 与 RGB/HEX 色值，一键复制多点找色代码片段。
 - [x] **M4-5 [P0] 音量键快捷急停/暂停脚本**：支持按音量下键立即暂停或急停脚本，防止误触失控无法点停悬浮球。
 - [x] **M4-6 [P1] 悬浮窗区域框选截图与模板裁剪**（v1.1.60 已上线：悬浮窗新增「框选」模式与 `CropSelectionOverlayView` / `FloatingRegionCropController`，支持拖动框选高清裁剪经 `ScriptAssetRepository.writeTemplate` 同步落盘 PNG 与 `templates.json`，一键复制 Lua ROI 表与 `vision.find` 片段并落盘日志）：直接框选屏幕保存模板 PNG 并一键复制 ROI 坐标表。
-- [ ] **M4-7 [P1] 悬浮窗无障碍节点树实时拾取器**：点选屏幕元素高亮边框并展示 `id`/`text`/`desc`/`bounds`，一键复制 `node.*` 代码。
+- [x] **M4-7 [P1] 悬浮窗无障碍节点树实时拾取器**（v1.1.61 已上线：悬浮窗新增「节点」模式与 `NodeHighlightOverlayView` / `FloatingNodePickerController`，双源拉取无障碍/Shizuku 节点树，支持叶节点命中与父节点步进、高亮边框、`id`/`text`/`desc`/`bounds` 展示及一键复制 Native `node.*` 链式 Lua 代码）：点选屏幕元素高亮边框并展示 `id`/`text`/`desc`/`bounds`，一键复制 `node.*` 代码。
 - [ ] **M4-8 [P2] 悬浮控制样式皮肤系统**：提供多套悬浮球与展开条视觉主题、透明度、贴边半隐藏与呼吸运行态指示。
 - [ ] **M4-9 [P2] 悬浮窗 FPS 与脚本耗时 HUD 浮标**：实时展示帧率、单次找图/OCR 耗时与运行计时。
 - [ ] **M4-10 [P2] 悬浮窗横竖屏独立位置记忆**：自动记忆横竖屏停靠坐标并在旋转时贴边防遮挡。

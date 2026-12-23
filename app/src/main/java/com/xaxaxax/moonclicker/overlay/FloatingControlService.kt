@@ -92,6 +92,7 @@ class FloatingControlService : Service() {
     private lateinit var logController: FloatingLogConsoleController
     private val colorPickerController = FloatingColorPickerController(maxSamples = 8)
     private val cropController = FloatingRegionCropController()
+    private val nodePickerController = FloatingNodePickerController()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -118,6 +119,9 @@ class FloatingControlService : Service() {
     private var cropOverlayView: CropSelectionOverlayView? = null
     private var cropActionBar: LinearLayout? = null
     private var cropStatusText: TextView? = null
+    private var nodeOverlayView: NodeHighlightOverlayView? = null
+    private var nodeActionBar: LinearLayout? = null
+    private var nodeStatusText: TextView? = null
     private var logPanel: LinearLayout? = null
     private var logFilterBtn: TextView? = null
     private var logPauseBtn: TextView? = null
@@ -476,8 +480,16 @@ class FloatingControlService : Service() {
             )
             visibility = View.GONE
         }
+        val nodeOverlay = NodeHighlightOverlayView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            visibility = View.GONE
+        }
         previewBox.addView(previewImg)
         previewBox.addView(cropOverlay)
+        previewBox.addView(nodeOverlay)
         previewBox.addView(placeholder)
 
         // 底部：极简四键控制栏（运行 / 暂停 / 停止 / 隐藏）
@@ -715,6 +727,70 @@ class FloatingControlService : Service() {
             addView(cropBtnRow)
         }
 
+        // 无障碍节点树实时拾取器操作栏（仅在节点模式显示）
+        val nodeStatus = TextView(this).apply {
+            text = "点画面拾取节点 · 自动拉取无障碍树"
+            setTextColor(0xFFE2E8F0.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = Typeface.MONOSPACE
+            maxLines = 2
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(4) }
+        }
+        val nodeBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(buildMiniPill("刷新树", 0x33FFFFFF) {
+                wakeCapsule()
+                refreshNodeTreeFromActiveSource(notifyUser = true)
+            })
+            addView(buildMiniPill("父节点", 0x33FFFFFF) {
+                wakeCapsule()
+                val parent = nodePickerController.selectParent()
+                if (parent == null) {
+                    Toast.makeText(this@FloatingControlService, "请先点击画面选中节点", Toast.LENGTH_SHORT).show()
+                } else {
+                    updateNodePickerUi()
+                }
+            })
+            addView(buildMiniPill("复制node", 0xFF0EA5E9.toInt()) {
+                wakeCapsule()
+                val snippet = nodePickerController.buildNodeLuaSnippet(withClick = true)
+                if (snippet == null) {
+                    Toast.makeText(this@FloatingControlService, "请先点击画面选中节点", Toast.LENGTH_SHORT).show()
+                } else {
+                    copyToClipboard("MoonClicker Node Lua", snippet)
+                    selectedScriptId?.let { sid ->
+                        logStore.appendSystem(sid, "NODE_PICKER", "复制节点代码：${nodePickerController.selectedNode?.boundsText.orEmpty()}")
+                    }
+                    Toast.makeText(this@FloatingControlService, "已复制 node.* 链式代码", Toast.LENGTH_SHORT).show()
+                }
+            })
+            addView(buildMiniPill("清空", 0x33FFFFFF) {
+                wakeCapsule()
+                nodePickerController.clear()
+                updateNodePickerUi()
+            })
+        }
+        val nodeBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                setColor(0xFF0F172A.toInt())
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), 0x26FFFFFF)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(8) }
+            addView(nodeStatus)
+            addView(nodeBtnRow)
+        }
+
         // 实时日志控制台面板（仅在日志模式显示）
         val filterBtn = buildMiniPill(logController.filter.label, 0x33FFFFFF) {
             wakeCapsule()
@@ -799,6 +875,7 @@ class FloatingControlService : Service() {
         card.addView(previewBox)
         card.addView(colorBar)
         card.addView(cropBar)
+        card.addView(nodeBar)
         card.addView(logBox)
         card.addView(controlBar)
 
@@ -819,6 +896,9 @@ class FloatingControlService : Service() {
         cropOverlayView = cropOverlay
         cropActionBar = cropBar
         cropStatusText = cropStatus
+        nodeOverlayView = nodeOverlay
+        nodeActionBar = nodeBar
+        nodeStatusText = nodeStatus
         logPanel = logBox
         logFilterBtn = filterBtn
         logPauseBtn = pauseLogBtn
@@ -1074,12 +1154,15 @@ class FloatingControlService : Service() {
     private fun applyPanelModeState() {
         val showPreview = panelMode == FloatingPanelMode.PREVIEW ||
             panelMode == FloatingPanelMode.COLOR_PICKER ||
-            panelMode == FloatingPanelMode.REGION_CROP
+            panelMode == FloatingPanelMode.REGION_CROP ||
+            panelMode == FloatingPanelMode.NODE_PICKER
         screenTabsScroll?.visibility = if (showPreview) View.VISIBLE else View.GONE
         previewContainer?.visibility = if (showPreview) View.VISIBLE else View.GONE
         colorPickerBar?.visibility = if (panelMode == FloatingPanelMode.COLOR_PICKER) View.VISIBLE else View.GONE
         cropOverlayView?.visibility = if (panelMode == FloatingPanelMode.REGION_CROP) View.VISIBLE else View.GONE
         cropActionBar?.visibility = if (panelMode == FloatingPanelMode.REGION_CROP) View.VISIBLE else View.GONE
+        nodeOverlayView?.visibility = if (panelMode == FloatingPanelMode.NODE_PICKER) View.VISIBLE else View.GONE
+        nodeActionBar?.visibility = if (panelMode == FloatingPanelMode.NODE_PICKER) View.VISIBLE else View.GONE
         logPanel?.visibility = if (panelMode == FloatingPanelMode.LOGS) View.VISIBLE else View.GONE
 
         if (!expanded) return
@@ -1088,6 +1171,12 @@ class FloatingControlService : Service() {
             if (previewJob == null) startPreviewLoop()
             if (panelMode == FloatingPanelMode.COLOR_PICKER) updateColorPickerUi()
             if (panelMode == FloatingPanelMode.REGION_CROP) updateRegionCropUi()
+            if (panelMode == FloatingPanelMode.NODE_PICKER) {
+                updateNodePickerUi()
+                if (nodePickerController.nodeCount == 0) {
+                    refreshNodeTreeFromActiveSource(notifyUser = false)
+                }
+            }
         } else {
             stopPreviewLoop()
             startLogStreamLoop()
@@ -1192,8 +1281,12 @@ class FloatingControlService : Service() {
                         true
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (!moved && panelMode == FloatingPanelMode.COLOR_PICKER) {
-                            sampleColorAtPreviewPoint(event.x, event.y)
+                        if (!moved) {
+                            when (panelMode) {
+                                FloatingPanelMode.COLOR_PICKER -> sampleColorAtPreviewPoint(event.x, event.y)
+                                FloatingPanelMode.NODE_PICKER -> pickNodeAtPreviewPoint(event.x, event.y)
+                                else -> Unit
+                            }
                         }
                         scheduleIdleDim()
                         true
@@ -1318,6 +1411,95 @@ class FloatingControlService : Service() {
                 ).show()
             }
         }
+    }
+
+    private fun refreshNodeTreeFromActiveSource(
+        notifyUser: Boolean,
+        onLoaded: (() -> Unit)? = null,
+    ) {
+        val targetDisplay = selectedDisplayId
+        scope.launch {
+            val treeJson = withContext(Dispatchers.IO) {
+                val a11y = MoonClickerAccessibilityService.instanceFlow.value
+                if (targetDisplay == 0 && a11y != null) {
+                    runCatching { a11y.dumpViewTreeJson() }.getOrNull()
+                } else {
+                    shizukuManager.withService { svc ->
+                        svc.getViewTree(targetDisplay)
+                    }.getOrNull() ?: a11y?.let { runCatching { it.dumpViewTreeJson() }.getOrNull() }
+                }
+            }
+            if (treeJson.isNullOrBlank()) {
+                nodeStatusText?.text = "无法读取节点树（请开启无障碍或 Shizuku）"
+                if (notifyUser) {
+                    Toast.makeText(this@FloatingControlService, "未获取到节点树，请检查无障碍服务或 Shizuku", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+            val count = nodePickerController.loadFromViewTreeJson(treeJson)
+            updateNodePickerUi()
+            if (notifyUser) {
+                Toast.makeText(this@FloatingControlService, "已刷新无障碍节点树（共 $count 节点）", Toast.LENGTH_SHORT).show()
+            }
+            onLoaded?.invoke()
+        }
+    }
+
+    private fun pickNodeAtPreviewPoint(touchX: Float, touchY: Float) {
+        val bmp = currentPreviewBitmap
+        val imgView = previewImageView
+        if (bmp == null || bmp.isRecycled || imgView == null) {
+            Toast.makeText(this, "等待画面加载后再拾取节点", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val logicalW = currentPreviewLogicalW.takeIf { it > 0 } ?: bmp.width
+        val logicalH = currentPreviewLogicalH.takeIf { it > 0 } ?: bmp.height
+        val mapped = FloatingColorPickerController.mapFitCenterTouchToPixel(
+            touchX = touchX,
+            touchY = touchY,
+            viewWidth = imgView.width,
+            viewHeight = imgView.height,
+            bitmapWidth = bmp.width,
+            bitmapHeight = bmp.height,
+            logicalFrameWidth = logicalW,
+            logicalFrameHeight = logicalH,
+        ) ?: return
+        val (_, frameCoord) = mapped
+        val performPick = {
+            val hit = nodePickerController.pickAt(frameCoord.first, frameCoord.second)
+            updateNodePickerUi()
+            if (hit == null) {
+                Toast.makeText(this, "该坐标 (${frameCoord.first},${frameCoord.second}) 未命中节点，可点刷新树", Toast.LENGTH_SHORT).show()
+            }
+        }
+        if (nodePickerController.nodeCount == 0) {
+            refreshNodeTreeFromActiveSource(notifyUser = false, onLoaded = performPick)
+        } else {
+            performPick()
+        }
+    }
+
+    private fun updateNodePickerUi() {
+        val node = nodePickerController.selectedNode
+        nodeStatusText?.text = nodePickerController.formatInspectSummary()
+        val bmp = currentPreviewBitmap
+        val imgView = previewImageView
+        if (node == null || bmp == null || bmp.isRecycled || imgView == null) {
+            nodeOverlayView?.updateHighlight(null, null)
+            return
+        }
+        val logicalW = currentPreviewLogicalW.takeIf { it > 0 } ?: bmp.width
+        val logicalH = currentPreviewLogicalH.takeIf { it > 0 } ?: bmp.height
+        val rect = FloatingNodePickerController.mapNodeToViewRect(
+            node = node,
+            viewWidth = imgView.width,
+            viewHeight = imgView.height,
+            bitmapWidth = bmp.width,
+            bitmapHeight = bmp.height,
+            logicalFrameWidth = logicalW,
+            logicalFrameHeight = logicalH,
+        )
+        nodeOverlayView?.updateHighlight(rect, node.shortClassName)
     }
 
     private fun buildMiniPill(label: String, bgColor: Int, onClick: () -> Unit): TextView =
@@ -1609,6 +1791,61 @@ class FloatingControlService : Service() {
                 canvas.drawLine(r, b, r - tick, b, cornerPaint)
                 canvas.drawLine(r, b, r, b - tick, cornerPaint)
             }
+        }
+    }
+
+    /** 悬浮窗预览区上的无障碍节点高亮视图（高亮命中元素边框与类名徽标）。 */
+    private class NodeHighlightOverlayView(context: Context) : View(context) {
+        private var rect: FloatArray? = null
+        private var label: String? = null
+        private val density = context.resources.displayMetrics.density
+        private val fillPaint = Paint().apply {
+            color = 0x33F59E0B
+            style = Paint.Style.FILL
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFF59E0B.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = 2f * density
+        }
+        private val tagBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xDDF59E0B.toInt()
+            style = Paint.Style.FILL
+        }
+        private val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF0F172A.toInt()
+            textSize = 9f * density
+            typeface = Typeface.MONOSPACE
+        }
+
+        fun updateHighlight(nextRect: FloatArray?, nextLabel: String?) {
+            rect = nextRect
+            label = nextLabel
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val r = rect ?: return
+            if (r.size < 4) return
+            canvas.drawRect(r[0], r[1], r[2], r[3], fillPaint)
+            canvas.drawRect(r[0], r[1], r[2], r[3], borderPaint)
+            val tag = label?.takeIf { it.isNotBlank() } ?: return
+            val tw = tagTextPaint.measureText(tag)
+            val th = 12f * density
+            val pad = 3f * density
+            val tagTop = (r[1] - th - pad).coerceAtLeast(0f)
+            val tagLeft = r[0].coerceIn(0f, (width - tw - pad * 2).coerceAtLeast(0f))
+            canvas.drawRoundRect(
+                tagLeft,
+                tagTop,
+                tagLeft + tw + pad * 2,
+                tagTop + th + pad,
+                3f * density,
+                3f * density,
+                tagBgPaint,
+            )
+            canvas.drawText(tag, tagLeft + pad, tagTop + th - 1f * density, tagTextPaint)
         }
     }
 

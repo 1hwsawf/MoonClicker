@@ -234,4 +234,105 @@ class FloatingDebugToolsControllerTest {
         assertNull(cropper.lastSavedTemplateName)
         assertTrue(ScriptAssetRepository.deleteTemplate(scriptsRoot, scriptId, fileName).isSuccess)
     }
+
+    @Test
+    fun nodePicker_parsesTreePicksInnermostStepsToParentAndGeneratesLua() {
+        val sampleTree = """
+            [
+              {
+                "type": "application",
+                "package": "com.example.game",
+                "root": {
+                  "class": "android.widget.FrameLayout",
+                  "x": 0, "y": 0, "w": 1080, "h": 1920,
+                  "clickable": false, "visible": true,
+                  "children": [
+                    {
+                      "class": "android.widget.LinearLayout",
+                      "id": "com.example.game:id/action_bar",
+                      "x": 100, "y": 400, "w": 400, "h": 160,
+                      "clickable": true, "visible": true,
+                      "children": [
+                        {
+                          "class": "android.widget.TextView",
+                          "id": "com.example.game:id/btn_ok",
+                          "text": "确定",
+                          "x": 120, "y": 420, "w": 160, "h": 80,
+                          "clickable": true, "visible": true,
+                          "children": []
+                        },
+                        {
+                          "class": "android.widget.ImageButton",
+                          "desc": "关闭\"弹窗\"",
+                          "x": 320, "y": 420, "w": 80, "h": 80,
+                          "clickable": true, "visible": true,
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "class": "android.view.View",
+                      "x": 600, "y": 800, "w": 200, "h": 100,
+                      "clickable": false, "visible": true,
+                      "children": []
+                    }
+                  ]
+                }
+              }
+            ]
+        """.trimIndent()
+
+        val picker = FloatingNodePickerController()
+        assertEquals(5, picker.loadFromViewTreeJson(sampleTree))
+
+        // 点中按钮内部坐标 (150, 450) -> 命中面积最小的叶节点 btn_ok
+        val hit = picker.pickAt(150, 450)
+        assertNotNull(hit)
+        assertEquals("com.example.game:id/btn_ok", hit!!.id)
+        assertEquals("确定", hit.text)
+        assertTrue(picker.formatInspectSummary().contains("id=btn_ok"))
+        assertTrue(picker.formatInspectSummary().contains("bounds=[120,420][280,500]"))
+
+        val luaClick = picker.buildNodeLuaSnippet(withClick = true, timeoutMs = 5000)!!
+        assertEquals(
+            "local n = node.id(\"com.example.game:id/btn_ok\"):text(\"确定\"):clickable(true):waitFor(5000)\nif n then n:click() end",
+            luaClick,
+        )
+
+        // 向上步进选中父容器 action_bar
+        val parent = picker.selectParent()!!
+        assertEquals("com.example.game:id/action_bar", parent.id)
+
+        // 命中仅含 desc 且包含引号的节点 -> 正确转义 Lua 字符串
+        val descHit = picker.pickAt(350, 450)!!
+        assertEquals("关闭\"弹窗\"", descHit.desc)
+        val descLua = picker.buildNodeLuaSnippet(withClick = false)!!
+        assertEquals("node.desc(\"关闭\\\"弹窗\\\"\"):clickable(true):find()", descLua)
+
+        // 命中无 id/text/desc 的纯 View -> 回退到 className + boundsInside
+        val anonHit = picker.pickAt(650, 850)!!
+        assertEquals("android.view.View", anonHit.className)
+        val anonLua = picker.buildNodeLuaSnippet(withClick = false)!!
+        assertEquals("node.className(\"android.view.View\"):boundsInside(600, 800, 800, 900):find()", anonLua)
+
+        // 验证节点反向投影到 FIT_CENTER 预览视图坐标
+        val viewRect = FloatingNodePickerController.mapNodeToViewRect(
+            node = hit,
+            viewWidth = 200,
+            viewHeight = 400,
+            bitmapWidth = 100,
+            bitmapHeight = 100,
+            logicalFrameWidth = 1000,
+            logicalFrameHeight = 1000,
+        )!!
+        assertEquals(24f, viewRect[0], 0.5f)
+        assertEquals(184f, viewRect[1], 0.5f)
+        assertEquals(56f, viewRect[2], 0.5f)
+        assertEquals(200f, viewRect[3], 0.5f)
+
+        // 对称清空
+        picker.clear()
+        assertNull(picker.selectedNode)
+        assertNull(picker.buildNodeLuaSnippet())
+    }
 }

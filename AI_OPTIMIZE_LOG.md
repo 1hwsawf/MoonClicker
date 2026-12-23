@@ -781,3 +781,8 @@
 - **扩展 `FloatingDebugToolsController.kt`**：新增 `FloatingPanelMode.REGION_CROP`（「框选」）模式与纯 JVM 可测的 `FloatingRegionCropController`，支持 `FIT_CENTER` 留白黑边钳位与反向拖动框选、逻辑分辨率到高清位图裁剪区换算（`computeBitmapCropForLogicalRoi`）、标准 Lua ROI 表及与 Native `lua_vision_find` 对齐的 `vision.find(...)` 代码片段生成，并统一经 `ScriptAssetRepository.writeTemplate` 落盘 PNG 与 `templates.json`（UI / Lua `script://` / MCP 三端同步）。
 - **升级 `FloatingControlService.kt`**：在预览区叠加 `CropSelectionOverlayView`（选区外暗化遮罩 + 青色边框与四角标线），框选模式下支持直接拖动画面划定选区，优先抓取高清原图裁剪保存模板并记录 `CROP_TEMPLATE` 持久化日志，提供「保存模板 / 复制ROI / 复制Lua / 清空」四键闭环。
 - **契约单测与门禁**：在 `FloatingDebugToolsControllerTest` 补齐反向拖动、黑边钳位、高清缩放映射、三端 `script://` 回读与对称删除校验，四道质量门禁全量通过。
+
+## 2026-12-23 · v1.1.61（版本码 63）— M4-7 [P1] 上线：悬浮窗无障碍节点树实时拾取器
+- **扩展 `FloatingDebugToolsController.kt`**：新增 `FloatingPanelMode.NODE_PICKER`（「节点」）模式与纯 JVM 可测的 `FloatingNodePickerController`，兼容解析 `MoonClickerAccessibilityService.dumpViewTreeJson()` / `IMoonClickerService.getViewTree()` 标准 JSON，按最小面积与最深层级命中元素，支持向上步进父容器、反向投影 `FIT_CENTER` 预览框坐标，并一键生成与 Native `NodeModule.h` (`node.*`) 完全对齐的链式 Lua 代码（含字符串转义与无属性节点的 `className + boundsInside` 回退）。
+- **升级 `FloatingControlService.kt`**：在预览区叠加 `NodeHighlightOverlayView`（琥珀色高亮边框 + 类名徽标），支持无障碍服务与 Shizuku/Root 虚拟屏双源拉取节点树，提供「刷新树 / 父节点 / 复制node / 清空」四键闭环并将复制记录落盘至 `PersistentLogStore`。
+- **契约单测与门禁**：在 `FloatingDebugToolsControllerTest` 补齐多层节点树解析、叶节点精准命中、父容器步进、引号转义、`boundsInside` 回退与反向投影校验，四道质量门禁全量通过。

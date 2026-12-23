@@ -7,6 +7,13 @@ import com.xaxaxax.moonclicker.script.ScriptLogExporter
 import com.xaxaxax.moonclicker.script.TemplateRoi
 import com.xaxaxax.moonclicker.vision.ColorSyntaxHelper
 import com.xaxaxax.moonclicker.vision.ParsedRgb
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -15,12 +22,13 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** 悬浮窗展开面板模式：多屏画面预览 / 实时日志控制台 / 实时取色器 / 区域框选裁剪。 */
+/** 悬浮窗展开面板模式：多屏画面预览 / 实时日志控制台 / 实时取色器 / 区域框选裁剪 / 节点拾取器。 */
 enum class FloatingPanelMode(val label: String) {
     PREVIEW("画面"),
     LOGS("日志"),
     COLOR_PICKER("取色"),
     REGION_CROP("框选"),
+    NODE_PICKER("节点"),
 }
 
 /** 悬浮窗日志面板快捷过滤级别。 */
@@ -54,6 +62,29 @@ data class FloatingCropSelection(
     val bitmapRect: FloatingCropRect,
     val roi: TemplateRoi,
 )
+
+/** 从无障碍/Shizuku 视窗树 JSON 解析出的单个 UI 节点。 */
+data class FloatingUiNode(
+    val id: String,
+    val text: String,
+    val desc: String,
+    val className: String,
+    val packageName: String,
+    val x: Int,
+    val y: Int,
+    val w: Int,
+    val h: Int,
+    val clickable: Boolean,
+    val enabled: Boolean,
+    val visible: Boolean,
+    val depth: Int,
+) {
+    val right: Int get() = x + w
+    val bottom: Int get() = y + h
+    val area: Long get() = w.toLong() * h.toLong()
+    val shortClassName: String get() = className.substringAfterLast('.').ifBlank { "View" }
+    val boundsText: String get() = "[$x,$y][$right,$bottom] (${w}×${h})"
+}
 
 /**
  * 悬浮窗实时日志控制台状态管理器：
@@ -406,6 +437,221 @@ class FloatingRegionCropController(
             val w = (roi.w * scaleX).roundToInt().coerceIn(1, sourceBitmapWidth - x)
             val h = (roi.h * scaleY).roundToInt().coerceIn(1, sourceBitmapHeight - y)
             return FloatingCropRect(x = x, y = y, w = w, h = h)
+        }
+    }
+}
+
+/**
+ * 悬浮窗无障碍节点树实时拾取器（M4-7）：
+ * - 直接解析 `MoonClickerAccessibilityService.dumpViewTreeJson()` / `svc.viewTree()` 标准 JSON；
+ * - 按“最小包围面积优先 → 最深层级优先”命中点选屏幕元素，并支持向上步进切换父容器；
+ * - 将命中节点反向投影至 `FIT_CENTER` 预览框绘制高亮边框，并一键生成与 Native `node.*` 100% 对齐的链式 Lua 代码。
+ */
+class FloatingNodePickerController {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private var nodes: List<FloatingUiNode> = emptyList()
+    private var matchingStack: List<FloatingUiNode> = emptyList()
+    private var stackCursor: Int = 0
+
+    val nodeCount: Int get() = nodes.size
+
+    var selectedNode: FloatingUiNode? = null
+        private set
+
+    /** 解析标准视窗树 JSON 并缓存所有可见有效节点，返回加载节点总数。 */
+    fun loadFromViewTreeJson(treeJson: String): Int {
+        val parsed = runCatching { json.parseToJsonElement(treeJson) }.getOrNull()
+        val out = mutableListOf<FloatingUiNode>()
+        when (parsed) {
+            is JsonArray -> {
+                for (winEl in parsed) {
+                    val winObj = winEl as? JsonObject ?: continue
+                    val pkg = winObj["package"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val root = winObj["root"] as? JsonObject
+                    if (root != null) {
+                        collectNode(root, pkg, depth = 0, out = out)
+                    } else if (winObj.containsKey("x") && winObj.containsKey("w")) {
+                        collectNode(winObj, pkg, depth = 0, out = out)
+                    }
+                }
+            }
+            is JsonObject -> {
+                val pkg = parsed["package"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val root = parsed["root"] as? JsonObject ?: parsed
+                collectNode(root, pkg, depth = 0, out = out)
+            }
+            else -> {
+                nodes = emptyList()
+                return 0
+            }
+        }
+        nodes = out
+        return out.size
+    }
+
+    /** 命中指定逻辑屏幕坐标下的最精确节点，并记录从内到外的父节点栈。 */
+    fun pickAt(frameX: Int, frameY: Int): FloatingUiNode? {
+        val hits = nodes.filter { n ->
+            n.visible && frameX >= n.x && frameX < n.right && frameY >= n.y && frameY < n.bottom
+        }.sortedWith(
+            compareBy<FloatingUiNode> { it.area }
+                .thenByDescending { it.depth }
+                .thenByDescending { if (it.id.isNotBlank() || it.text.isNotBlank() || it.desc.isNotBlank()) 1 else 0 }
+                .thenByDescending { if (it.clickable) 1 else 0 },
+        )
+        matchingStack = hits
+        stackCursor = 0
+        selectedNode = hits.firstOrNull()
+        return selectedNode
+    }
+
+    /** 向上步进选中当前命中点的外层父容器（到达最外层后回到最内层）。 */
+    fun selectParent(): FloatingUiNode? {
+        if (matchingStack.isEmpty()) return null
+        stackCursor = (stackCursor + 1) % matchingStack.size
+        selectedNode = matchingStack[stackCursor]
+        return selectedNode
+    }
+
+    fun clear() {
+        selectedNode = null
+        matchingStack = emptyList()
+        stackCursor = 0
+    }
+
+    fun resetAll() {
+        clear()
+        nodes = emptyList()
+    }
+
+    /** 展示 `id` / `text` / `desc` / `bounds` 紧凑摘要。 */
+    fun formatInspectSummary(): String {
+        val n = selectedNode ?: return "点画面拾取节点 · 已加载 ${nodes.size} 节点"
+        val parts = mutableListOf<String>()
+        if (n.id.isNotBlank()) parts += "id=${n.id.substringAfterLast('/')}"
+        if (n.text.isNotBlank()) parts += "text=\"${n.text.take(18)}\""
+        if (n.desc.isNotBlank()) parts += "desc=\"${n.desc.take(18)}\""
+        if (parts.isEmpty()) parts += n.shortClassName
+        val stackHint = if (matchingStack.size > 1) " [${stackCursor + 1}/${matchingStack.size}]" else ""
+        return "${parts.joinToString(" · ")}$stackHint\nbounds=${n.boundsText}"
+    }
+
+    /**
+     * 生成与 Native `NodeModule.h` (`node.*`) 100% 兼容的链式 Lua 代码片段；未选中节点返回 null。
+     */
+    fun buildNodeLuaSnippet(withClick: Boolean = true, timeoutMs: Int = 5000): String? {
+        val n = selectedNode ?: return null
+        val chain = StringBuilder("node")
+        var hasPrimarySelector = false
+
+        if (n.id.isNotBlank()) {
+            chain.append(".id(\"${escapeLuaString(n.id)}\")")
+            hasPrimarySelector = true
+        }
+        if (n.text.isNotBlank()) {
+            val prefix = if (hasPrimarySelector) ":" else "."
+            chain.append("${prefix}text(\"${escapeLuaString(n.text)}\")")
+            hasPrimarySelector = true
+        }
+        if (!hasPrimarySelector && n.desc.isNotBlank()) {
+            chain.append(".desc(\"${escapeLuaString(n.desc)}\")")
+            hasPrimarySelector = true
+        }
+        if (!hasPrimarySelector) {
+            if (n.className.isNotBlank()) {
+                chain.append(".className(\"${escapeLuaString(n.className)}\")")
+                chain.append(":boundsInside(${n.x}, ${n.y}, ${n.right}, ${n.bottom})")
+            } else {
+                chain.append(".boundsInside(${n.x}, ${n.y}, ${n.right}, ${n.bottom})")
+            }
+        }
+        if (n.clickable) {
+            chain.append(":clickable(true)")
+        }
+
+        return if (withClick) {
+            "local n = $chain:waitFor($timeoutMs)\nif n then n:click() end"
+        } else {
+            "$chain:find()"
+        }
+    }
+
+    private fun collectNode(
+        obj: JsonObject,
+        packageName: String,
+        depth: Int,
+        out: MutableList<FloatingUiNode>,
+    ) {
+        val x = obj["x"]?.jsonPrimitive?.intOrNull ?: 0
+        val y = obj["y"]?.jsonPrimitive?.intOrNull ?: 0
+        val w = obj["w"]?.jsonPrimitive?.intOrNull ?: 0
+        val h = obj["h"]?.jsonPrimitive?.intOrNull ?: 0
+        val visible = obj["visible"]?.jsonPrimitive?.booleanOrNull ?: true
+        if (w > 0 && h > 0) {
+            out += FloatingUiNode(
+                id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                desc = obj["desc"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                className = obj["class"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                packageName = packageName,
+                x = x,
+                y = y,
+                w = w,
+                h = h,
+                clickable = obj["clickable"]?.jsonPrimitive?.booleanOrNull ?: false,
+                enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: true,
+                visible = visible,
+                depth = depth,
+            )
+        }
+        val children = obj["children"] as? JsonArray ?: return
+        for (child in children) {
+            val childObj = child as? JsonObject ?: continue
+            collectNode(childObj, packageName, depth + 1, out)
+        }
+    }
+
+    companion object {
+        fun escapeLuaString(raw: String): String = raw
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\r", "\\r")
+            .replace("\n", "\\n")
+
+        /**
+         * 将节点逻辑屏幕坐标 `(x, y, w, h)` 反向映射到 `FIT_CENTER` 预览 View 坐标 `[left, top, right, bottom]`。
+         */
+        fun mapNodeToViewRect(
+            node: FloatingUiNode,
+            viewWidth: Int,
+            viewHeight: Int,
+            bitmapWidth: Int,
+            bitmapHeight: Int,
+            logicalFrameWidth: Int,
+            logicalFrameHeight: Int,
+        ): FloatArray? {
+            if (viewWidth <= 0 || viewHeight <= 0 || bitmapWidth <= 0 || bitmapHeight <= 0 ||
+                logicalFrameWidth <= 0 || logicalFrameHeight <= 0
+            ) {
+                return null
+            }
+            val scale = min(viewWidth.toFloat() / bitmapWidth, viewHeight.toFloat() / bitmapHeight)
+            val drawnW = bitmapWidth * scale
+            val drawnH = bitmapHeight * scale
+            val offsetX = (viewWidth - drawnW) / 2f
+            val offsetY = (viewHeight - drawnH) / 2f
+
+            val l = offsetX + (node.x.toFloat() / logicalFrameWidth) * drawnW
+            val t = offsetY + (node.y.toFloat() / logicalFrameHeight) * drawnH
+            val r = offsetX + (node.right.toFloat() / logicalFrameWidth) * drawnW
+            val b = offsetY + (node.bottom.toFloat() / logicalFrameHeight) * drawnH
+            return floatArrayOf(
+                l.coerceIn(offsetX, offsetX + drawnW),
+                t.coerceIn(offsetY, offsetY + drawnH),
+                r.coerceIn(offsetX, offsetX + drawnW),
+                b.coerceIn(offsetY, offsetY + drawnH),
+            )
         }
     }
 }
