@@ -1,5 +1,11 @@
 package com.xaxaxax.moonclicker.notification
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import javax.inject.Inject
+import javax.inject.Singleton
+
 /**
  * 低电量与过热自动保护状态机（带回差滞后，避免阈值附近频繁抖动）。
  *
@@ -44,6 +50,20 @@ data class BatteryThermalSample(
     val isCharging: Boolean,
     /** Android BatteryManager.EXTRA_TEMPERATURE，单位 0.1°C（例如 450 = 45.0°C），<0 表示未知。 */
     val tempTenthsC: Int,
+) {
+    val temperatureC: Double?
+        get() = if (tempTenthsC > 0) tempTenthsC / 10.0 else null
+}
+
+/**
+ * 最近一次电量与温控保护评估快照（供 UI、Service 与 MCP 统一读取）。
+ */
+data class BatteryThermalSnapshot(
+    val sample: BatteryThermalSample = BatteryThermalSample(-1, false, -1),
+    val config: GuardConfig = GuardConfig(),
+    val autoPausedReason: ProtectionReason? = null,
+    val lastUpdatedAtMs: Long = 0L,
+    val lastDecisionSummary: String? = null,
 )
 
 sealed interface GuardDecision {
@@ -52,10 +72,17 @@ sealed interface GuardDecision {
     data class AutoResume(val summary: String) : GuardDecision
 }
 
-class BatteryThermalGuard {
+@Singleton
+class BatteryThermalGuard @Inject constructor() {
     @Volatile
     var autoPausedReason: ProtectionReason? = null
         private set
+
+    private val _stateFlow = MutableStateFlow(BatteryThermalSnapshot())
+    val stateFlow: StateFlow<BatteryThermalSnapshot> = _stateFlow.asStateFlow()
+
+    val latestSnapshot: BatteryThermalSnapshot
+        get() = _stateFlow.value
 
     val isAutoPaused: Boolean
         get() = autoPausedReason != null
@@ -63,6 +90,22 @@ class BatteryThermalGuard {
     @Synchronized
     fun clear() {
         autoPausedReason = null
+        _stateFlow.value = _stateFlow.value.copy(autoPausedReason = null)
+    }
+
+    /** 仅更新最新采样与阈值配置，不改变自动暂停状态（供健康查询即时补采）。 */
+    @Synchronized
+    fun recordObservation(
+        config: GuardConfig,
+        sample: BatteryThermalSample,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        _stateFlow.value = _stateFlow.value.copy(
+            sample = sample,
+            config = config,
+            autoPausedReason = autoPausedReason,
+            lastUpdatedAtMs = nowMs,
+        )
     }
 
     @Synchronized
@@ -72,8 +115,15 @@ class BatteryThermalGuard {
         isAnyScriptRunning: Boolean,
         isAnyScriptPaused: Boolean,
     ): GuardDecision {
+        val nowMs = System.currentTimeMillis()
         if (!config.enabled || !isAnyScriptRunning) {
             autoPausedReason = null
+            _stateFlow.value = _stateFlow.value.copy(
+                sample = sample,
+                config = config,
+                autoPausedReason = null,
+                lastUpdatedAtMs = nowMs,
+            )
             return GuardDecision.None
         }
 
@@ -96,6 +146,12 @@ class BatteryThermalGuard {
             }
             if (autoPausedReason != null || isAnyScriptPaused) {
                 // 已经暂停，不重复触发
+                _stateFlow.value = _stateFlow.value.copy(
+                    sample = sample,
+                    config = config,
+                    autoPausedReason = autoPausedReason,
+                    lastUpdatedAtMs = nowMs,
+                )
                 return GuardDecision.None
             }
             autoPausedReason = reason
@@ -103,7 +159,15 @@ class BatteryThermalGuard {
                 if (isLowBattery) add("电量 ${sample.batteryPercent}%（≤${config.safeBatteryPercent}%）")
                 if (isOverheat) add("温度 ${formatTemp(sample.tempTenthsC)}（≥${config.overheatTempC}°C）")
             }.joinToString("，")
-            return GuardDecision.AutoPause(reason, "${reason.label}：$details，已自动暂停脚本")
+            val summary = "${reason.label}：$details，已自动暂停脚本"
+            _stateFlow.value = BatteryThermalSnapshot(
+                sample = sample,
+                config = config,
+                autoPausedReason = reason,
+                lastUpdatedAtMs = nowMs,
+                lastDecisionSummary = summary,
+            )
+            return GuardDecision.AutoPause(reason, summary)
         }
 
         // 检查滞后恢复条件（仅恢复由本保护机制触发的暂停）
@@ -119,10 +183,24 @@ class BatteryThermalGuard {
                     if (batteryKnown) add("电量 ${sample.batteryPercent}%${if (sample.isCharging) "(充电中)" else ""}")
                     if (tempKnown) add("温度 ${formatTemp(sample.tempTenthsC)}")
                 }.joinToString("，")
-                return GuardDecision.AutoResume("设备已恢复安全范围（$parts），脚本自动继续运行")
+                val summary = "设备已恢复安全范围（$parts），脚本自动继续运行"
+                _stateFlow.value = BatteryThermalSnapshot(
+                    sample = sample,
+                    config = config,
+                    autoPausedReason = null,
+                    lastUpdatedAtMs = nowMs,
+                    lastDecisionSummary = summary,
+                )
+                return GuardDecision.AutoResume(summary)
             }
         }
 
+        _stateFlow.value = _stateFlow.value.copy(
+            sample = sample,
+            config = config,
+            autoPausedReason = autoPausedReason,
+            lastUpdatedAtMs = nowMs,
+        )
         return GuardDecision.None
     }
 

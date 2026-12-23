@@ -8,6 +8,8 @@ import com.xaxaxax.moonclicker.core.OcrManager
 import com.xaxaxax.moonclicker.overlay.FloatingScreenshotStore
 import com.xaxaxax.moonclicker.overlay.OverlayMirrorCoordinator
 import com.xaxaxax.moonclicker.overlay.OverlayMirrorState
+import com.xaxaxax.moonclicker.permission.SystemHealthService
+import com.xaxaxax.moonclicker.permission.SystemHealthSnapshot
 import com.xaxaxax.moonclicker.script.ReplManager
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.PersistentLogStore
@@ -130,6 +132,11 @@ interface OverlayStateController {
     fun clearBlackOverlay(reason: String = "mcp"): OverlayMirrorState
 }
 
+/** 注入通道、权限与电量温控综合健康查询控制器（供 MCP `get_health_status` 与测试复用）。 */
+interface SystemHealthController {
+    suspend fun inspect(refresh: Boolean = false): SystemHealthSnapshot
+}
+
 interface ScriptStream {
     val logLines: Flow<ScriptLogLine>
     /** 每支執行過的腳本最後的 data，以腳本 id 為鍵；訂閱時要先送出目前的值。 */
@@ -191,6 +198,7 @@ class WorkbenchServer @Inject constructor(
     private val displayReclaimer: VirtualDisplayReclaimer,
     private val subscriptionManager: ScriptSubscriptionManager,
     private val overlayCoordinator: OverlayMirrorCoordinator,
+    private val systemHealthService: SystemHealthService,
     val authStore: WorkbenchAuthStore,
 ) {
     private val replRunner = object : ReplRunner {
@@ -329,6 +337,7 @@ class WorkbenchServer @Inject constructor(
                             override fun clearBlackOverlay(reason: String): OverlayMirrorState =
                                 overlayCoordinator.forceClearBlackOverlay(reason)
                         },
+                        systemHealthController = systemHealthService,
                         onScriptSourceChanged = { scriptStore.notifySourceChanged() },
                     )
                 },
@@ -490,6 +499,7 @@ fun Application.workbenchModule(
     displayReclaimController: DisplayReclaimController? = null,
     subscriptionController: SubscriptionController? = null,
     overlayStateController: OverlayStateController? = null,
+    systemHealthController: SystemHealthController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
     install(WebSockets)
@@ -647,6 +657,7 @@ fun Application.workbenchModule(
             displayReclaimController,
             subscriptionController,
             overlayStateController,
+            systemHealthController,
             onScriptSourceChanged = { id ->
                 fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))
                 onScriptSourceChanged(id)

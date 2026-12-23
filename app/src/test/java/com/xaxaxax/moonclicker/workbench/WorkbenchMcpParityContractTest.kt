@@ -4,7 +4,17 @@ import com.xaxaxax.moonclicker.backend.ChannelFailoverController
 import com.xaxaxax.moonclicker.backend.ChannelHealthSnapshot
 import com.xaxaxax.moonclicker.backend.ChannelProbePort
 import com.xaxaxax.moonclicker.backend.ChannelRecoveryResult
+import com.xaxaxax.moonclicker.backend.AccessibilityHealthState
+import com.xaxaxax.moonclicker.backend.ChannelProbeState
 import com.xaxaxax.moonclicker.backend.WorkMode
+import com.xaxaxax.moonclicker.notification.ProtectionReason
+import com.xaxaxax.moonclicker.permission.DevicePowerThermalStatus
+import com.xaxaxax.moonclicker.permission.HealthSnapshot
+import com.xaxaxax.moonclicker.permission.SystemHealthEvaluator
+import com.xaxaxax.moonclicker.permission.SystemHealthInput
+import com.xaxaxax.moonclicker.permission.SystemHealthService
+import com.xaxaxax.moonclicker.permission.SystemHealthSnapshot
+import com.xaxaxax.moonclicker.shizuku.ShizukuConnectionStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -554,5 +564,111 @@ class WorkbenchMcpParityContractTest {
         val logs = logStore.readLines("boss")
         assertTrue(logs.any { it.contains("TEMPLATE_CROP") })
         assertTrue(logs.any { it.contains("TEMPLATE_DELETE") })
+    }
+
+    @Test
+    fun `mcp get_health_status returns work mode channels permissions thermal telemetry and persisted logs`() = testApplication {
+        val scriptsRoot = temp.newFolder("scripts_health_mcp")
+        val logStore = PersistentLogStore.forDirectory(temp.newFolder("health_mcp_logs"))
+        logStore.appendSystem(SystemHealthService.HEALTH_LOG_ID, "THERMAL", "过热保护：温度 46.0°C，已自动暂停脚本")
+
+        var refreshCalls = 0
+        val controller = object : SystemHealthController {
+            override suspend fun inspect(refresh: Boolean): SystemHealthSnapshot {
+                if (refresh) refreshCalls++
+                return SystemHealthEvaluator.evaluate(
+                    SystemHealthInput(
+                        permissionSnapshot = HealthSnapshot(
+                            workMode = WorkMode.SHIZUKU,
+                            shizukuStatus = ShizukuConnectionStatus.CONNECTED,
+                            rootAvailable = true,
+                            accessibilityConnected = true,
+                            hasOverlayPermission = true,
+                            hasNotificationPermission = true,
+                            isIgnoringBatteryOptimizations = false,
+                        ),
+                        channelHealth = ChannelHealthSnapshot(
+                            preferredMode = WorkMode.SHIZUKU,
+                            activeMode = WorkMode.SHIZUKU,
+                            isDegraded = false,
+                            heartbeatRunning = true,
+                            consecutiveFailures = 0,
+                            failoverCount = 0,
+                            recoveryCount = 1,
+                            lastProbeAtMs = 1_700_000_000_000L,
+                            lastEvent = "healthy:SHIZUKU",
+                            channelStates = mapOf(
+                                WorkMode.SHIZUKU to ChannelProbeState(WorkMode.SHIZUKU, true, "ok", 1_700_000_000_000L),
+                                WorkMode.ROOT to ChannelProbeState(WorkMode.ROOT, true, "ok", 1_700_000_000_000L),
+                                WorkMode.ACCESSIBILITY to ChannelProbeState(WorkMode.ACCESSIBILITY, true, "ok", 1_700_000_000_000L),
+                            ),
+                        ),
+                        accessibilityState = AccessibilityHealthState.CONNECTED,
+                        powerThermal = DevicePowerThermalStatus(
+                            batteryPercent = 58,
+                            isCharging = false,
+                            temperatureC = 46.0,
+                            protectionEnabled = true,
+                            lowBatteryThresholdPercent = 15,
+                            overheatThresholdC = 45,
+                            autoPausedReason = ProtectionReason.OVERHEAT,
+                            lastUpdatedAtMs = 1_700_000_000_000L,
+                        ),
+                        collectedAtMs = 1_700_000_000_000L,
+                    ),
+                )
+            }
+        }
+
+        application {
+            workbenchModule(
+                scriptsRoot = scriptsRoot,
+                scriptRunner = NoopScriptRunner,
+                scriptStream = NoopScriptRunner,
+                logStore = logStore,
+                systemHealthController = controller,
+            )
+        }
+
+        // 1. tools/list 暴露 get_health_status
+        val listResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":80,"method":"tools/list","params":{}}""")
+        }
+        val toolNames = Json.parseToJsonElement(listResp.bodyAsText()).jsonObject["result"]!!.jsonObject["tools"]!!.jsonArray
+            .map { it.jsonObject["name"]!!.jsonPrimitive.content }
+        assertTrue("get_health_status" in toolNames)
+
+        // 2. 文本格式 + refresh=true
+        val textResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":81,"method":"tools/call","params":{"name":"get_health_status","arguments":{"refresh":true,"format":"text"}}}""")
+        }
+        val textBody = Json.parseToJsonElement(textResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertEquals(1, refreshCalls)
+        assertTrue(textBody.contains("canExecuteScripts=false"))
+        assertTrue(textBody.contains("preferredMode=SHIZUKU"))
+        assertTrue(textBody.contains("shizuku=CONNECTED"))
+        assertTrue(textBody.contains("root=AVAILABLE"))
+        assertTrue(textBody.contains("accessibility=CONNECTED"))
+        assertTrue(textBody.contains("battery=58%"))
+        assertTrue(textBody.contains("temp=46.0C"))
+        assertTrue(textBody.contains("autoPausedReason=OVERHEAT"))
+        assertTrue(textBody.contains("过热保护"))
+
+        // 3. 结构化 JSON 格式
+        val jsonResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":82,"method":"tools/call","params":{"name":"get_health_status","arguments":{"format":"json"}}}""")
+        }
+        val jsonText = Json.parseToJsonElement(jsonResp.bodyAsText()).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        val parsed = Json.parseToJsonElement(jsonText).jsonObject
+        assertEquals("false", parsed["canExecuteScripts"]!!.jsonPrimitive.content)
+        assertEquals("SHIZUKU", parsed["activeMode"]!!.jsonPrimitive.content)
+        assertEquals("OVERHEAT", parsed["powerThermal"]!!.jsonObject["autoPausedReason"]!!.jsonPrimitive.content)
+        assertTrue(parsed["recentLogs"]!!.jsonArray.isNotEmpty())
+
+        // 4. 非法 format 返回工具级 isError
+        val errResp = client.post("/mcp") {
+            setBody("""{"jsonrpc":"2.0","id":83,"method":"tools/call","params":{"name":"get_health_status","arguments":{"format":"xml"}}}""")
+        }
+        assertEquals("true", Json.parseToJsonElement(errResp.bodyAsText()).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.content)
     }
 }

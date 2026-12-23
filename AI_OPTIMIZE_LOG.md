@@ -639,3 +639,23 @@
   - `AUDIT_BACKLOG.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
 - **验证结果**：静态占位检查通过；`:app:testDebugUnitTest`（309/309）与 `:app:assembleDebug`（复用已编译原生库）全部通过。
 - **下一轮接力计划**：继续 P1 存量缺口清零，推进 **AUD-B6 [P1] MCP 注入通道与权限健康状态查询**（或 **AUD-C2 [P1] 脚本运行历史统计与退出原因持久化**）。
+
+### 2026-12-23 09:25 (+09:00)
+- **【时间】** 2026-12-23 09:25 (+09:00)
+- **【优先级】** AUD-B6 [P1] MCP 注入通道与权限健康状态查询
+- **【改动摘要】** 将 `BatteryThermalGuard` 升级为 Hilt 单例并暴露 `stateFlow`/`latestSnapshot` 供全局复用，自动暂停/恢复事件落盘至 `PersistentLogStore`（`_system_health`）；新增统一健康检查服务 `SystemHealthService`、`SystemHealthEvaluator` 与 `SystemHealthFormatter`，聚合工作模式、Shizuku/Root/无障碍通道、权限体检分及电量温控保护状态并输出可执行性结论与阻塞项；在 `WorkbenchServer` / `WorkbenchMcpRoutes` 暴露 `get_health_status` MCP 工具（支持 `refresh` 重探、`text`/`json` 双格式及持久化日志附带）。版本号递增至 `1.1.45` (`VERSION_CODE=47`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/notification/BatteryThermalGuard.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/MoonClickerApplication.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/permission/SystemHealthService.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchServer.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpRoutes.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/permission/SystemHealthEvaluatorTest.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpParityContractTest.kt`
+  - `AUDIT_BACKLOG.md`
+  - `version.properties`
+  - `AI_OPTIMIZE_LOG.md`
+- **【验证结果】**
+  - 治理文档与静态占位检查通过；`:app:testDebugUnitTest`（315/315 全量通过）与 `:app:assembleDebug` 全部通过。
+- **【遗留/下一步建议】**
+  - **P1**：推进 `AUD-C2 [P1]` 脚本运行历史统计与退出原因持久化（记录开始/结束时间、耗时、触发来源与退出原因，UI 与 MCP 统一可查）。

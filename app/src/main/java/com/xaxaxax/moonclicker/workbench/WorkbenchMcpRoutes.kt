@@ -6,6 +6,8 @@ import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
 import com.xaxaxax.moonclicker.engine.ReplStatus
 import com.xaxaxax.moonclicker.overlay.FloatingScreenshotStore
 import com.xaxaxax.moonclicker.overlay.OverlayMirrorCoordinator
+import com.xaxaxax.moonclicker.permission.SystemHealthFormatter
+import com.xaxaxax.moonclicker.permission.SystemHealthService
 import com.xaxaxax.moonclicker.script.ScriptStartOutcome
 import com.xaxaxax.moonclicker.script.CronExpression
 import com.xaxaxax.moonclicker.script.PersistentLogStore
@@ -78,10 +80,11 @@ fun Route.mcpRoutes(
     displayReclaimController: DisplayReclaimController? = null,
     subscriptionController: SubscriptionController? = null,
     overlayStateController: OverlayStateController? = null,
+    systemHealthController: SystemHealthController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
     onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, onScriptSourceChanged, onTemplateChanged)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, onScriptSourceChanged, onTemplateChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -143,6 +146,7 @@ private val MCP_INSTRUCTIONS = """
     repl_eval runs Lua with the MoonClicker script API (input, vision, ocr, ui, app, data, log); see https://github.com/kuomartin/MoonClicker/blob/master/docs/lua-api.md.
     Use list_script_assets, get_script_asset, save_script_template, crop_script_template, and delete_script_template to inspect, crop from live display, save, or delete script templates (supports script://<scriptId>/<path> URIs and templates.json ROIs).
     Use script_logs to read persisted script logs (with optional keyword filter), get_script_schedule / set_script_schedule / remove_script_schedule to manage symmetric scheduled start/stop/maxDuration rules, and get_script_variables / set_script_variable / remove_script_variable to inspect and tune script @var parameters.
+    Call get_health_status before remote automation to inspect active work mode, Shizuku/Root/Accessibility channel readiness, permissions, and battery/thermal protection state.
 """.trimIndent()
 
 private fun rpcResult(id: JsonElement, result: JsonElement) = buildJsonObject {
@@ -181,6 +185,7 @@ private class McpTools(
     private val displayReclaimController: DisplayReclaimController? = null,
     private val subscriptionController: SubscriptionController? = null,
     private val overlayStateController: OverlayStateController? = null,
+    private val systemHealthController: SystemHealthController? = null,
     private val onScriptSourceChanged: (String) -> Unit = {},
     private val onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
@@ -860,6 +865,33 @@ private class McpTools(
                 val reason = args.string("reason")?.takeIf { it.isNotBlank() } ?: "mcp_clear"
                 val st = overlayStateController.clearBlackOverlay(reason)
                 text("screenOffAfkActive=${st.screenOffAfkActive} lastReason=${st.lastTransitionReason}")
+            }
+        }
+
+        if (systemHealthController != null) {
+            tool(
+                "get_health_status",
+                "Inspect overall device automation health: preferred/active work mode, Shizuku/Root/Accessibility channel readiness, overlay/notification/battery-whitelist permissions, battery & thermal protection state, and preflight execution blockers.",
+                {
+                    bool("refresh", "Re-probe permissions, Shizuku/Root availability, and live battery/thermal telemetry before returning (default false).")
+                    string("format", "Output format: 'text' (compact summary, default) or 'json' (structured JSON snapshot).")
+                    int("logLines", "Maximum recent persisted health/protection log lines to include (default 10, max 100).")
+                },
+            ) { args ->
+                val refresh = args.bool("refresh") ?: false
+                val format = (args.string("format") ?: "text").trim().lowercase()
+                if (format != "text" && format != "json") {
+                    throw ToolError("Invalid format: $format (expected 'text' or 'json')")
+                }
+                val limit = (args.int("logLines") ?: 10).coerceIn(1, 100)
+                val snapshot = systemHealthController.inspect(refresh = refresh)
+                val recentLogs = logStore?.readLines(SystemHealthService.HEALTH_LOG_ID, limit = limit).orEmpty()
+                val body = if (format == "json") {
+                    SystemHealthFormatter.toJson(snapshot, recentLogs).toString()
+                } else {
+                    SystemHealthFormatter.formatText(snapshot, recentLogs)
+                }
+                text(body)
             }
         }
     }

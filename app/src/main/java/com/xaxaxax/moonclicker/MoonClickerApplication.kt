@@ -24,6 +24,8 @@ import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.overlay.VolumeKeyEmergencyStopper
 import com.xaxaxax.moonclicker.overlay.VolumeKeyTriggerResult
 import com.xaxaxax.moonclicker.core.CrashLogManager
+import com.xaxaxax.moonclicker.permission.SystemHealthService
+import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.ScriptScheduler
 import com.xaxaxax.moonclicker.script.UnicodeTextInputHelper
 import com.xaxaxax.moonclicker.script.ScriptSession
@@ -64,8 +66,13 @@ class MoonClickerApplication : Application() {
     @Inject
     lateinit var scriptStatusNotifier: ScriptStatusNotifier
 
+    @Inject
+    lateinit var batteryThermalGuard: BatteryThermalGuard
+
+    @Inject
+    lateinit var persistentLogStore: PersistentLogStore
+
     private val volumeKeyStopper = VolumeKeyEmergencyStopper()
-    private val batteryThermalGuard = BatteryThermalGuard()
 
     private fun handleVolumeDownShortcut(): Boolean {
         val result = volumeKeyStopper.onVolumeDownTriggered(
@@ -162,11 +169,13 @@ class MoonClickerApplication : Application() {
                     GuardDecision.None -> Unit
                     is GuardDecision.AutoPause -> {
                         Timber.w("Device protection auto-pause: %s", decision.summary)
+                        persistentLogStore.appendSystem(SystemHealthService.HEALTH_LOG_ID, "THERMAL", decision.summary)
                         scriptSession.pause()
                         scriptStatusNotifier.showProtectionAlert("设备保护已自动暂停脚本", decision.summary)
                     }
                     is GuardDecision.AutoResume -> {
                         Timber.i("Device protection auto-resume: %s", decision.summary)
+                        persistentLogStore.appendSystem(SystemHealthService.HEALTH_LOG_ID, "THERMAL", decision.summary)
                         scriptSession.resume()
                         scriptStatusNotifier.showProtectionAlert("设备状态恢复，脚本已继续", decision.summary)
                     }

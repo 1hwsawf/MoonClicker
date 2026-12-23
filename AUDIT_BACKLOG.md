@@ -18,7 +18,7 @@
 - [x] **AUD-B3 [P0] MCP 脚本配置变量读写对齐**：`ScriptVariableRule` 目前仅在 App 详情页可编辑，需在 MCP 中开放 `get_script_variables` / `set_script_variable` 以便外部 Agent 直接调参。
 - [x] **AUD-B4 [P1] MCP 模板裁剪与写入能力对齐**：MCP 仅能读脚本图片，尚未暴露与 `TemplateStore.write` / `delete` 对齐的模板创建与删除工具。
 - [ ] **AUD-B5 [P1] 悬浮窗实时日志控制台与取色工具对齐**：在悬浮球菜单中落地实时日志面板（复用 `PersistentLogStore`）与实时取色器（复用 `ColorSyntaxHelper`），与 App 端能力一致（同步覆盖 M4-3/M4-4）。
-- [ ] **AUD-B6 [P1] MCP 注入通道与权限健康状态查询**：在 MCP 暴露 `get_health_status`（返回当前工作模式、无障碍/Shizuku/Root/电量温控状态），避免远程调用盲目失败。
+- [x] **AUD-B6 [P1] MCP 注入通道与权限健康状态查询**：在 MCP 暴露 `get_health_status`（返回当前工作模式、无障碍/Shizuku/Root/电量温控状态），避免远程调用盲目失败。
 
 ## C. 可观测性与持久化底座缺口（黑盒运行 / 重启丢数据）
 - [x] **AUD-C1 [P0] 脚本运行日志默认自动落盘与跨重启可查**：新增 `PersistentLogStore`，`ScriptSession` 与 `ScriptScheduler` 自动落盘写入并滚动裁剪；App 详情页与 MCP `script_logs`（支持关键词过滤）统一读取持久化日志。
