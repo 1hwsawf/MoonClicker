@@ -25,7 +25,10 @@ import com.xaxaxax.moonclicker.script.ScriptSessionState
 import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.script.ScriptTarget
 import com.xaxaxax.moonclicker.script.ScriptVariable
+import com.xaxaxax.moonclicker.script.OrphanTemplateImage
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.script.SafePath
+import com.xaxaxax.moonclicker.script.TemplateStore
 import com.xaxaxax.moonclicker.script.ScriptRunHistoryStore
 import com.xaxaxax.moonclicker.script.ScriptRunRecord
 import com.xaxaxax.moonclicker.script.ScriptRunStats
@@ -53,6 +56,8 @@ data class ScriptDetailUiState(
     val variables: List<ScriptVariable> = emptyList(),
     val schedule: ScriptSchedule? = null,
     val templates: List<File> = emptyList(),
+    val orphanTemplates: List<OrphanTemplateImage> = emptyList(),
+    val staleTemplateEntries: List<String> = emptyList(),
     val sharedData: Map<String, Any> = emptyMap(),
     val session: ScriptSessionState = ScriptSessionState(),
     val virtualDisplays: List<DisplayInfo> = emptyList(),
@@ -77,14 +82,16 @@ class ScriptDetailViewModel @Inject constructor(
     private val scriptId: String = savedStateHandle.toRoute<ScriptDetailRoute>().id
 
     private val virtualDisplays = MutableStateFlow<List<DisplayInfo>>(emptyList())
+    private val templateRevision = MutableStateFlow(0)
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
     private val scriptContentFlow = combine(
         store.scripts,
         store.sourceRevision,
+        templateRevision,
         scheduler.scheduleOf(scriptId),
-    ) { scripts, _, schedule ->
+    ) { scripts, _, _, schedule ->
         val script = scripts.firstOrNull { it.id == scriptId }
         val source = script?.let(store::readSource)
         Triple(script, source, schedule)
@@ -107,12 +114,15 @@ class ScriptDetailViewModel @Inject constructor(
         virtualDisplays,
         runtimePairFlow,
     ) { (script, source, schedule), sessionState, sharedData, displays, (logs, history, stats) ->
+        val orphanReport = script?.let { TemplateStore.scanOrphans(it.dir).getOrNull() }
         ScriptDetailUiState(
             script = script,
             source = source,
             variables = source?.let(ScriptVariableRule::parse).orEmpty(),
             schedule = schedule,
             templates = script?.let(store::templates).orEmpty(),
+            orphanTemplates = orphanReport?.orphanFiles.orEmpty(),
+            staleTemplateEntries = orphanReport?.staleMetaEntries.orEmpty(),
             sharedData = sharedData,
             session = sessionState,
             virtualDisplays = displays,
@@ -337,6 +347,62 @@ class ScriptDetailViewModel @Inject constructor(
             } else {
                 "导出日志失败"
             }
+        }
+    }
+
+    fun deleteTemplateImage(file: File) {
+        val script = uiState.value.script ?: return
+        viewModelScope.launch {
+            val resultMsg = withContext(Dispatchers.IO) {
+                val rel = runCatching {
+                    script.dir.canonicalFile.toPath()
+                        .relativize(file.canonicalFile.toPath())
+                        .toString()
+                        .replace('\\', '/')
+                }.getOrNull() ?: return@withContext "无效的图片路径"
+                when (val res = TemplateStore.delete(script.dir, rel)) {
+                    is TemplateStore.DeleteResult.Deleted -> {
+                        logStore.appendSystem(scriptId, "TEMPLATE_DELETE", "删除模板图片 $rel")
+                        "已删除模板：$rel"
+                    }
+                    TemplateStore.DeleteResult.NotFound -> {
+                        val safe = SafePath.resolve(script.dir, rel)
+                        if (safe != null && safe.isFile && safe.delete()) {
+                            logStore.appendSystem(scriptId, "TEMPLATE_DELETE", "删除孤儿图片 $rel")
+                            "已删除图片：$rel"
+                        } else {
+                            "删除图片失败：$rel"
+                        }
+                    }
+                    is TemplateStore.DeleteResult.Failed -> "删除失败：${res.reason}"
+                }
+            }
+            templateRevision.value += 1
+            _message.value = resultMsg
+        }
+    }
+
+    fun cleanupOrphanTemplates() {
+        val script = uiState.value.script ?: return
+        viewModelScope.launch {
+            val reportRes = withContext(Dispatchers.IO) {
+                TemplateStore.cleanupOrphans(script.dir, dryRun = false, pruneStaleMeta = true)
+            }
+            templateRevision.value += 1
+            _message.value = reportRes.fold(
+                onSuccess = { r ->
+                    val kb = (r.reclaimedBytes / 1024L).coerceAtLeast(if (r.reclaimedBytes > 0) 1L else 0L)
+                    if (r.deletedFiles.isNotEmpty() || r.prunedStaleEntries.isNotEmpty()) {
+                        logStore.appendSystem(
+                            scriptId,
+                            "TEMPLATE_CLEANUP",
+                            "清理孤儿图片 ${r.deletedFiles.size} 个（释放 ${kb} KB），移除失效登记 ${r.prunedStaleEntries.size} 条",
+                        )
+                    }
+                    "已清理 ${r.deletedFiles.size} 个孤儿图片（释放 ${kb} KB），修剪 ${r.prunedStaleEntries.size} 条失效记录"
+                },
+                onFailure = { err -> "清理失败：${err.message ?: "未知错误"}" },
+            )
         }
     }
 

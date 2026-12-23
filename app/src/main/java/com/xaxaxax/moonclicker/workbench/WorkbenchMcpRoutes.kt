@@ -153,7 +153,7 @@ private val MCP_INSTRUCTIONS = """
     Controls an Android device running MoonClicker. Coordinates are display pixels in the display's logical space; ids come from list_displays (0 is the physical screen).
     Prefer view_tree to locate elements and tap their @x,y centers; use screenshot when the tree lacks the information.
     repl_eval runs Lua with the MoonClicker script API (input, vision, ocr, ui, app, data, log); see https://github.com/kuomartin/MoonClicker/blob/master/docs/lua-api.md.
-    Use list_script_assets, get_script_asset, save_script_template, crop_script_template, and delete_script_template to inspect, crop from live display, save, or delete script templates (supports script://<scriptId>/<path> URIs and templates.json ROIs).
+    Use list_script_assets, get_script_asset, save_script_template, crop_script_template, delete_script_template, and cleanup_orphan_templates to inspect, crop from live display, save, delete, or clean up orphan script templates (supports script://<scriptId>/<path> URIs and templates.json ROIs).
     Use script_logs to read persisted script logs (with optional keyword filter), get_script_schedule / set_script_schedule / remove_script_schedule to manage symmetric scheduled start/stop/maxDuration rules, and get_script_variables / set_script_variable / remove_script_variable to inspect and tune script @var parameters.
     Call get_health_status before remote automation to inspect active work mode, Shizuku/Root/Accessibility channel readiness, permissions, and battery/thermal protection state.
 """.trimIndent()
@@ -546,6 +546,51 @@ private class McpTools(
             onTemplateChanged(scriptId, name.trim(), ScriptFileChangeKind.DELETED)
             logStore?.appendSystem(scriptId, "TEMPLATE_DELETE", "删除模板 ${name.trim()}")
             text("Deleted template $deletedUri")
+        }
+
+        tool(
+            "cleanup_orphan_templates",
+            "Scan or clean up orphan image files (not registered in templates.json and not referenced in Lua sources) and stale templates.json entries for a script.",
+            {
+                string("scriptId", "Script id from list_scripts.", required = true)
+                bool("dryRun", "Preview orphans without deleting when true (default: true).")
+                bool("pruneStaleMeta", "Also remove templates.json entries whose image file is missing (default: true).")
+            },
+        ) { args ->
+            val scriptId = args.requireString("scriptId")
+            val dryRun = args.bool("dryRun") ?: true
+            val pruneStaleMeta = args.bool("pruneStaleMeta") ?: true
+            val report = ScriptAssetRepository.cleanupOrphanTemplates(
+                scriptsRoot = scriptsRoot,
+                scriptId = scriptId,
+                dryRun = dryRun,
+                pruneStaleMeta = pruneStaleMeta,
+            ).toolResult()
+            if (!dryRun) {
+                report.deletedFiles.forEach { fileName ->
+                    onTemplateChanged(scriptId, fileName, ScriptFileChangeKind.DELETED)
+                }
+                if (report.prunedStaleEntries.isNotEmpty() || report.deletedFiles.isNotEmpty()) {
+                    logStore?.appendSystem(
+                        scriptId,
+                        "TEMPLATE_CLEANUP",
+                        "清理孤儿图片 ${report.deletedFiles.size} 个（释放 ${report.reclaimedBytes} B），修剪失效模板项 ${report.prunedStaleEntries.size} 条",
+                    )
+                }
+            }
+            val summary = buildString {
+                append(if (dryRun) "[DRY RUN] " else "[CLEANED] ")
+                append("orphans=${report.orphanFiles.size}, deleted=${report.deletedFiles.size}, reclaimedBytes=${report.reclaimedBytes}, staleMeta=${report.staleMetaEntries.size}, prunedMeta=${report.prunedStaleEntries.size}")
+                if (report.orphanFiles.isNotEmpty()) {
+                    append("\nOrphan files: ")
+                    append(report.orphanFiles.joinToString(", ") { "${it.name} (${it.sizeBytes} B)" })
+                }
+                if (report.staleMetaEntries.isNotEmpty()) {
+                    append("\nStale templates.json entries: ")
+                    append(report.staleMetaEntries.joinToString(", "))
+                }
+            }
+            text(summary)
         }
 
         if (scheduleController != null) {

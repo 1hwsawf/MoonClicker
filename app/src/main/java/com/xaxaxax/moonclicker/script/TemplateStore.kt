@@ -13,6 +13,25 @@ data class TemplateRoi(val x: Int, val y: Int, val w: Int, val h: Int)
 @Serializable
 data class TemplateEntry(val roi: TemplateRoi)
 
+/** 扫描发现的孤儿图片（未在 `templates.json` 登记且未被任何 `.lua` 源码引用）。 */
+@Serializable
+data class OrphanTemplateImage(
+    val name: String,
+    val sizeBytes: Long,
+)
+
+/** 孤儿模板图片扫描与清理结果报告。 */
+@Serializable
+data class OrphanCleanupReport(
+    val orphanFiles: List<OrphanTemplateImage> = emptyList(),
+    val deletedFiles: List<String> = emptyList(),
+    val reclaimedBytes: Long = 0L,
+    val staleMetaEntries: List<String> = emptyList(),
+    val prunedStaleEntries: List<String> = emptyList(),
+    val failedFiles: List<String> = emptyList(),
+    val dryRun: Boolean = false,
+)
+
 /**
  * `templates.json` 的讀寫。見 #51 定案格式：`{ 模板檔名: { roi } }` 的 map，一個 script 一份，
  * 放在 script 資料夾根目錄、獨立於 `script.json`。純函式，吃 [File]，方便在 JVM 測試裡
@@ -22,6 +41,7 @@ object TemplateStore {
     const val META_FILE = "templates.json"
 
     private val json = Json { prettyPrint = true }
+    private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "bmp")
 
     sealed interface WriteResult {
         data class Written(val imageFile: File, val metaFile: File) : WriteResult
@@ -72,7 +92,7 @@ object TemplateStore {
     /**
      * 從 [scriptDir] 刪除模板 [name]：`templates.json` 裡的那一筆與圖片檔都刪。名稱不在
      * `templates.json` 裡回 [DeleteResult.NotFound]（圖片檔可能還在但沒有 meta 紀錄，
-     * 視為「這個模板不存在」，不去猜孤兒檔案要不要一併清掉）。
+     * 視為「這個模板不存在」，孤兒檔案請走 [cleanupOrphans] 顯式掃描與清理）。
      */
     fun delete(scriptDir: File, name: String): DeleteResult {
         val metaFile = File(scriptDir, META_FILE)
@@ -91,6 +111,118 @@ object TemplateStore {
         } catch (e: IOException) {
             DeleteResult.Failed(e.message ?: "Failed to delete template")
         }
+    }
+
+    /**
+     * 扫描 [scriptDir] 内的孤儿图片与失效 `templates.json` 登记项（只读，不修改磁盘）。
+     * - 孤儿图片：既不在 `templates.json` 中登记，又未被脚本目录下任何 `.lua` 源码引用的图片文件。
+     * - 失效登记项：`templates.json` 中存在记录，但磁盘上已找不到对应图片文件。
+     * - 若 `templates.json` 损坏则返回 failure，拒绝盲目判定并保护存量模板。
+     */
+    fun scanOrphans(scriptDir: File): Result<OrphanCleanupReport> {
+        if (!scriptDir.isDirectory) {
+            return Result.failure(IllegalArgumentException("Script directory not found: ${scriptDir.name}"))
+        }
+        val metaFile = File(scriptDir, META_FILE)
+        val existing = readExisting(metaFile)
+            ?: return Result.failure(IllegalStateException("Could not parse existing $META_FILE"))
+
+        val rootPath = scriptDir.canonicalFile.toPath()
+        val luaCombinedSource = buildString {
+            scriptDir.walkTopDown()
+                .filter { it.isFile && it.extension.equals("lua", ignoreCase = true) }
+                .forEach { luaFile ->
+                    runCatching { append(luaFile.readText(Charsets.UTF_8)).append('\n') }
+                }
+        }
+
+        val registeredKeys = existing.keys.map { it.replace('\\', '/').trimStart('/') }.toSet()
+        val orphans = scriptDir.walkTopDown()
+            .filter { it.isFile && it.extension.lowercase() in IMAGE_EXTENSIONS }
+            .mapNotNull { file ->
+                val rel = rootPath.relativize(file.canonicalFile.toPath()).toString().replace('\\', '/')
+                val inMeta = rel in registeredKeys || file.name in registeredKeys
+                if (inMeta) return@mapNotNull null
+                val referencedInLua = luaCombinedSource.contains(rel) || luaCombinedSource.contains(file.name)
+                if (referencedInLua) return@mapNotNull null
+                OrphanTemplateImage(name = rel, sizeBytes = file.length())
+            }
+            .sortedBy { it.name }
+            .toList()
+
+        val staleMeta = existing.keys
+            .filter { key ->
+                val resolved = SafePath.resolve(scriptDir, key)
+                resolved == null || !resolved.isFile
+            }
+            .sorted()
+
+        return Result.success(
+            OrphanCleanupReport(
+                orphanFiles = orphans,
+                staleMetaEntries = staleMeta,
+                dryRun = true,
+            ),
+        )
+    }
+
+    /**
+     * 清理 [scriptDir] 内的孤儿图片与可选失效 `templates.json` 登记项。
+     * - [dryRun] 为 true 时仅返回扫描报告，不修改磁盘；
+     * - [pruneStaleMeta] 为 true 时同步移除磁盘上已不存在文件的 `templates.json` 失效条目。
+     */
+    fun cleanupOrphans(
+        scriptDir: File,
+        dryRun: Boolean = false,
+        pruneStaleMeta: Boolean = true,
+    ): Result<OrphanCleanupReport> {
+        val scan = scanOrphans(scriptDir).getOrElse { return Result.failure(it) }
+        if (dryRun) return Result.success(scan)
+
+        val deleted = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        var reclaimed = 0L
+
+        for (orphan in scan.orphanFiles) {
+            val target = SafePath.resolve(scriptDir, orphan.name)
+            if (target == null || !target.isFile) {
+                failed.add(orphan.name)
+                continue
+            }
+            val size = target.length()
+            if (target.delete()) {
+                deleted.add(orphan.name)
+                reclaimed += size
+            } else {
+                failed.add(orphan.name)
+            }
+        }
+
+        val pruned = mutableListOf<String>()
+        if (pruneStaleMeta && scan.staleMetaEntries.isNotEmpty()) {
+            val metaFile = File(scriptDir, META_FILE)
+            val existing = readExisting(metaFile)
+                ?: return Result.failure(IllegalStateException("Could not parse existing $META_FILE"))
+            val updated = existing - scan.staleMetaEntries.toSet()
+            try {
+                metaFile.writeText(json.encodeToString(updated))
+                pruned.addAll(scan.staleMetaEntries)
+            } catch (e: IOException) {
+                return Result.failure(IllegalStateException(e.message ?: "Failed to prune stale metadata"))
+            }
+        }
+
+        return Result.success(
+            OrphanCleanupReport(
+                orphanFiles = scan.orphanFiles,
+                deletedFiles = deleted,
+                reclaimedBytes = reclaimed,
+                staleMetaEntries = scan.staleMetaEntries,
+                prunedStaleEntries = pruned,
+                failedFiles = failed,
+                dryRun = false,
+            ),
+        )
     }
 
     /** 沒有 `templates.json` 視為空 map（第一個模板），讀不動、解不動視為壞掉（回 null）。 */

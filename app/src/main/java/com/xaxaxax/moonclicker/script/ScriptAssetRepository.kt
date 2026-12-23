@@ -197,6 +197,25 @@ object ScriptAssetRepository {
         }
     }
 
+    /** 扫描脚本目录内的孤儿图片与失效 `templates.json` 登记项（只读预览）。 */
+    fun scanOrphanTemplates(scriptsRoot: File, scriptId: String): Result<OrphanCleanupReport> {
+        val scriptDir = resolveScriptDir(scriptsRoot, scriptId)
+            ?: return Result.failure(IllegalArgumentException("Script not found: $scriptId"))
+        return TemplateStore.scanOrphans(scriptDir)
+    }
+
+    /** 清理脚本目录内的孤儿图片与失效 `templates.json` 登记项（支持 dryRun 预览）。 */
+    fun cleanupOrphanTemplates(
+        scriptsRoot: File,
+        scriptId: String,
+        dryRun: Boolean = false,
+        pruneStaleMeta: Boolean = true,
+    ): Result<OrphanCleanupReport> {
+        val scriptDir = resolveScriptDir(scriptsRoot, scriptId)
+            ?: return Result.failure(IllegalArgumentException("Script not found: $scriptId"))
+        return TemplateStore.cleanupOrphans(scriptDir, dryRun = dryRun, pruneStaleMeta = pruneStaleMeta)
+    }
+
     private fun validateTemplateName(scriptDir: File, rawName: String): Result<String> {
         val cleanName = rawName.trim()
         if (cleanName.isBlank() || '/' in cleanName || '\\' in cleanName || cleanName.contains("..")) {

@@ -10,7 +10,7 @@
 - [x] **AUD-A3 [P1] 虚拟屏生命周期清理与孤儿显示回收**：脚本异常退出或 App 强杀后，遗留的虚拟屏镜像租约与 Surface 需支持自动检测与一键/自动回收。
 - [x] **AUD-A4 [P1] 脚本订阅更新失败回滚与断点校验**：`ScriptSubscriptionManager` 更新远程脚本若中途失败或包损坏，需原子回滚至上一可用版本并记录失败日志。
 - [x] **AUD-A5 [P1] 悬浮窗服务与全屏镜像双向状态同步**：熄屏挂机（`ScreenOffAfkManager`）与悬浮窗暂停/停止操作在边界切换时需保证状态机严格一致，防止残留黑屏遮罩。
-- [ ] **AUD-A6 [P2] 模板删除与孤儿图片清理闭环**：`TemplateStore.delete` 当前仅删除 `templates.json` 内登记项，需补充孤儿图片扫描与一键清理入口。
+- [x] **AUD-A6 [P2] 模板删除与孤儿图片清理闭环**（v1.1.53 已闭环：`TemplateStore` 与 `ScriptAssetRepository` 新增孤儿图片扫描/安全清理与失效 `templates.json` 修剪，自动保护 Lua 源码引用图，并在 App 详情页、Workbench HTTP 与 MCP `cleanup_orphan_templates` 三端对齐上线）：`TemplateStore.delete` 当前仅删除 `templates.json` 内登记项，需补充孤儿图片扫描与一键清理入口。
 
 ## B. UI / Lua / MCP 三端能力对齐缺口（信息孤岛与接口不对称）
 - [x] **AUD-B1 [P0] 脚本内部图片资源对 MCP 开放调用**：新增统一 `ScriptAssetRepository`（`script://<scriptId>/<path>`）并在 `WorkbenchMcpRoutes` 注册 `list_script_assets` 与 `get_script_asset`，自动携带 `templates.json` ROI。

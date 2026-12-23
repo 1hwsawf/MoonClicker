@@ -192,4 +192,37 @@ fun Route.visionRoutes(
                 call.respondText(result.reason, status = HttpStatusCode.BadRequest)
         }
     }
+
+    // 扫描或清理孤儿图片与失效 templates.json 条目
+    post("/scripts/{id}/templates/cleanup-orphans") {
+        val id = call.parameters["id"]
+        if (id.isNullOrBlank()) {
+            call.respondText("Invalid script id", status = HttpStatusCode.BadRequest)
+            return@post
+        }
+        val script = ScriptStore.scan(scriptsRoot).find { it.id == id }
+        if (script == null) {
+            call.respondText("Script not found", status = HttpStatusCode.NotFound)
+            return@post
+        }
+        val dryRun = call.request.queryParameters["dryRun"]?.toBooleanStrictOrNull() ?: false
+        val pruneStaleMeta = call.request.queryParameters["pruneStaleMeta"]?.toBooleanStrictOrNull() ?: true
+        val report = TemplateStore.cleanupOrphans(
+            scriptDir = script.dir,
+            dryRun = dryRun,
+            pruneStaleMeta = pruneStaleMeta,
+        ).getOrElse { err ->
+            call.respondText(err.message ?: "Cleanup failed", status = HttpStatusCode.BadRequest)
+            return@post
+        }
+        if (!dryRun) {
+            report.deletedFiles.forEach { fileName ->
+                fileChanges.tryEmit(ScriptFileChange(id, fileName, ScriptFileChangeKind.DELETED))
+            }
+            if (report.prunedStaleEntries.isNotEmpty()) {
+                fileChanges.tryEmit(ScriptFileChange(id, TemplateStore.META_FILE, ScriptFileChangeKind.CHANGED))
+            }
+        }
+        call.respondText(Json.encodeToString(report), ContentType.Application.Json)
+    }
 }

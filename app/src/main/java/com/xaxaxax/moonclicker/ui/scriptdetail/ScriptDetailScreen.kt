@@ -711,6 +711,29 @@ fun ScriptDetailScreen(
                                 },
                             ) { Text("复制路径") }
                         }
+                        if (uiState.orphanTemplates.isNotEmpty() || uiState.staleTemplateEntries.isNotEmpty()) {
+                            val orphanBytes = uiState.orphanTemplates.sumOf { it.sizeBytes }
+                            val orphanKb = (orphanBytes / 1024L).coerceAtLeast(if (orphanBytes > 0) 1L else 0L)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "发现 ${uiState.orphanTemplates.size} 个未引用孤儿图（${orphanKb} KB）、${uiState.staleTemplateEntries.size} 条失效登记",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = viewModel::cleanupOrphanTemplates) {
+                                    Text("一键清理")
+                                }
+                            }
+                        }
                         if (uiState.templates.isEmpty()) {
                             Text(
                                 text = stringResource(R.string.script_detail_no_templates),
@@ -756,6 +779,14 @@ fun ScriptDetailScreen(
                                         Icon(
                                             imageVector = Icons.Default.Share,
                                             contentDescription = "分享图片",
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.deleteTemplateImage(file) },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "删除图片",
                                         )
                                     }
                                 }

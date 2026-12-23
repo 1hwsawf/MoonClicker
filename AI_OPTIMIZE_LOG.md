@@ -735,3 +735,11 @@
 - **新增 `FloatingDebugToolsController.kt`**：提供 `FloatingLogConsoleController`（复用 `PersistentLogStore` + `ScriptLogExporter`，支持全部/仅错误/调度过滤、暂停滚动冻结快照、导出复制与对称清空）与 `FloatingColorPickerController`（精准处理 `FIT_CENTER` 留白黑边并映射到真实逻辑帧坐标，复用 `ColorSyntaxHelper.formatMultiColorLuaSnippet` 生成标准 `color.find(...)` 多点找色代码）。
 - **改造 `FloatingControlService.kt`**：展开卡片新增「画面 / 日志 / 取色」三模式切换栏，日志模式实时订阅 `PersistentLogStore.logUpdates` 并自动暂停画面拉流省电；取色模式点击实时预览帧即可采点、撤销、清空并一键复制 Lua 代码；收起或销毁时严格取消预览与日志协程。
 - **契约单测与门禁**：新增 `FloatingDebugToolsControllerTest`，覆盖日志过滤/冻结/对称清空与取色坐标映射/Lua 双向解析；静态占位检查、`:app:testDebugUnitTest` 与 `:app:assembleDebug` 全部通过。`AUDIT_BACKLOG.md` 所有 P0/P1 项至此全部清零。
+
+## 2026-12-23 · v1.1.53（版本码 55）— AUD-A6 [P2] 闭环：模板删除与孤儿图片扫描清理三端对齐
+- **底层存储闭环（`TemplateStore` / `ScriptAssetRepository`）**：新增 `scanOrphans` / `cleanupOrphans`（支持 `dryRun` 预览与 `pruneStaleMeta` 失效条目修剪），自动保护 `templates.json` 已登记项及 `.lua` 源码引用的图片，`templates.json` 损坏时拒绝误删并显式报错，路径严格过 `SafePath`。
+- **三端能力对齐**：
+  - App 详情页（`ScriptDetailViewModel` / `ScriptDetailScreen`）：新增孤儿图片/失效登记提示条、一键清理入口与单张模板/图片安全删除按钮，同步落盘 `PersistentLogStore`。
+  - MCP（`WorkbenchMcpRoutes`）：注册 `cleanup_orphan_templates` 工具（默认 `dryRun=true` 预览，`dryRun=false` 执行清理并写入系统日志与文件变更广播）。
+  - Workbench HTTP（`WorkbenchVisionRoutes`）：新增 `POST /scripts/{id}/templates/cleanup-orphans` 路由。
+- **契约测试与门禁**：新增 `TemplateOrphanCleanupTest` 并同步更新 `WorkbenchMcpRoutesTest`，全部 339 项单测与 `:app:assembleDebug` 通过。
