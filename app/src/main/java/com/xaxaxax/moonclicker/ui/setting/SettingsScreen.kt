@@ -440,6 +440,7 @@ fun SettingsCategoryScreen(
         },
         onRequestOverlayPermission = { activityResultLauncher.launch(viewModel.getOverlayPermissionIntent()) },
         onFloatingControlEnabledChange = viewModel::setFloatingControlEnabled,
+        onResetFloatingPosition = viewModel::resetFloatingPosition,
         onVolumeDownShortcutActionChange = viewModel::setVolumeDownShortcutAction,
         onDeviceProtectionChange = viewModel::setDeviceProtectionEnabled,
         onLowBatteryPausePercentChange = viewModel::setLowBatteryPausePercent,
@@ -476,6 +477,7 @@ private fun SettingsCategoryContent(
     onRequestWorkModeAuth: () -> Unit = {},
     onRequestOverlayPermission: () -> Unit = {},
     onFloatingControlEnabledChange: (Boolean) -> Unit = {},
+    onResetFloatingPosition: () -> Unit = {},
     onVolumeDownShortcutActionChange: (VolumeKeyShortcutAction) -> Unit = {},
     onDeviceProtectionChange: (Boolean) -> Unit = {},
     onLowBatteryPausePercentChange: (Int) -> Unit = {},
@@ -615,6 +617,9 @@ private fun SettingsCategoryContent(
                                         }
                                         OutlinedButton(onClick = onHideFloatingNow) {
                                             Text(stringResource(R.string.settings_floating_hide_now))
+                                        }
+                                        OutlinedButton(onClick = onResetFloatingPosition) {
+                                            Text("重置停靠位置")
                                         }
                                     }
                                 }

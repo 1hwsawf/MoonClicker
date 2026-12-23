@@ -19,6 +19,8 @@ import com.xaxaxax.moonclicker.backend.RootMoonClickerService
 import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.overlay.FloatingControlService
+import com.xaxaxax.moonclicker.overlay.FloatingPositionStore
+import com.xaxaxax.moonclicker.overlay.OverlayMirrorCoordinator
 import com.xaxaxax.moonclicker.overlay.ScreenOffAfkManager
 import com.xaxaxax.moonclicker.overlay.VolumeKeyShortcutAction
 import com.xaxaxax.moonclicker.permission.PermissionManager
@@ -108,6 +110,8 @@ class SettingsViewModel @Inject constructor(
     private val scriptSession: ScriptSession,
     private val workbenchServer: WorkbenchServer,
     private val screenOffAfkManager: ScreenOffAfkManager,
+    private val floatingPositionStore: FloatingPositionStore,
+    private val overlayCoordinator: OverlayMirrorCoordinator,
     val authStore: WorkbenchAuthStore,
 ) : ViewModel() {
     private val isRefreshing = MutableStateFlow(false)
@@ -429,6 +433,14 @@ class SettingsViewModel @Inject constructor(
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     fun setFloatingControlEnabled(enabled: Boolean) = appSettings.setFloatingControlEnabled(enabled)
+
+    fun resetFloatingPosition() {
+        floatingPositionStore.resetAll()
+        if (overlayCoordinator.state.value.floatingServiceRunning) {
+            FloatingControlService.resetPosition(context)
+        }
+        Toast.makeText(context, "已重置悬浮窗横竖屏停靠位置", Toast.LENGTH_SHORT).show()
+    }
 
     fun setVolumeDownShortcutAction(action: VolumeKeyShortcutAction) {
         appSettings.setVolumeDownShortcutAction(action)

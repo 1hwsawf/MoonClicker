@@ -837,3 +837,14 @@
 - **修改文件清单**：`FullBackupArchive.kt`, `ScriptOrganizationStore.kt`, `ScriptSubscriptionManager.kt`, `ScriptScheduler.kt`, `ScriptsViewModel.kt`, `ScriptsScreen.kt`, `FullBackupArchiveTest.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
 - **验证结果**：`scripts/verify_gates.sh` 四道门禁（386/386 单测与契约测试 + 静态卫生检查 + Debug APK 全量编译）全部通过。
 - **下一轮接力计划**：推进 **M4-10 [P2] 悬浮窗横竖屏独立位置记忆**（或 **M5-6 [P2] `ScriptSubscriptionManager` 增量更新与回滚**）。
+
+## 2026-12-24 06:59 (+09:00) — v1.1.67 (VERSION_CODE=69)
+- **本轮目标**：推进 `AI_ROADMAP.md` **M4-10 [P2] 悬浮窗横竖屏独立位置记忆**（`AUDIT_BACKLOG.md` 已 100% 清零，全部 Kotlin 层 P1 项已完成）。
+- **核心改动**：
+  1. 新增 `FloatingPositionStore`，以 `.tmp -> .json` 原子写入 `floating_positions.json` 独立保存横屏（`LANDSCAPE`）与竖屏（`PORTRAIT`）的收起态贴边侧/纵向比例及展开态坐标；首次旋转至未记录方向时自动继承另一方向贴边侧并按新屏幕安全区（状态栏与底部导航栏避让）裁剪，损坏 JSON 自动回退，并提供对称的 `resetAll()` 清零。
+  2. 升级 `FloatingControlService`：启动时自动恢复当前方向记忆坐标，收起吸附与展开拖拽松手后自动持久化对应方向坐标，新增 `onConfigurationChanged` 旋转实时贴边重排防遮挡，并支持 `ACTION_RESET_POSITION` 实时归位。
+  3. 在 `SettingsViewModel` 与 `SettingsScreen` 悬浮控制窗操作行新增「重置停靠位置」按钮，支持一键清零并同步归位运行中的悬浮窗。
+  4. 新增 `FloatingPositionStoreTest` 单元测试，覆盖横竖屏独立持久化与重载、首次旋转安全区裁剪、展开态防溢出、重置归位与损坏 JSON 自愈。
+- **修改文件清单**：`FloatingPositionStore.kt`, `FloatingControlService.kt`, `SettingsViewModel.kt`, `SettingsScreen.kt`, `FloatingPositionStoreTest.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
+- **验证结果**：`scripts/verify_gates.sh` 四道门禁（390/390 单测与契约测试 + 静态卫生检查 + Debug APK 全量编译）全部通过。
+- **下一轮接力计划**：推进 **M5-6 [P2] `ScriptSubscriptionManager` 增量更新与回滚**（或 **M4-8 [P2] 悬浮控制样式皮肤系统**）。

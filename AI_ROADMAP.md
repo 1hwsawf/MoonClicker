@@ -60,7 +60,7 @@
 - [x] **M4-7 [P1] 悬浮窗无障碍节点树实时拾取器**（v1.1.61 已上线：悬浮窗新增「节点」模式与 `NodeHighlightOverlayView` / `FloatingNodePickerController`，双源拉取无障碍/Shizuku 节点树，支持叶节点命中与父节点步进、高亮边框、`id`/`text`/`desc`/`bounds` 展示及一键复制 Native `node.*` 链式 Lua 代码）：点选屏幕元素高亮边框并展示 `id`/`text`/`desc`/`bounds`，一键复制 `node.*` 代码。
 - [ ] **M4-8 [P2] 悬浮控制样式皮肤系统**：提供多套悬浮球与展开条视觉主题、透明度、贴边半隐藏与呼吸运行态指示。
 - [ ] **M4-9 [P2] 悬浮窗 FPS 与脚本耗时 HUD 浮标**：实时展示帧率、单次找图/OCR 耗时与运行计时。
-- [ ] **M4-10 [P2] 悬浮窗横竖屏独立位置记忆**：自动记忆横竖屏停靠坐标并在旋转时贴边防遮挡。
+- [x] **M4-10 [P2] 悬浮窗横竖屏独立位置记忆**（v1.1.67 已上线：新增 `FloatingPositionStore` 独立原子持久化横/竖屏左右贴边与纵向比例及展开态坐标，`FloatingControlService` 接入 `onConfigurationChanged` 旋转实时贴边防遮挡与安全区裁剪，设置页新增「重置停靠位置」对称恢复入口）：自动记忆横竖屏停靠坐标并在旋转时贴边防遮挡。
 
 ## M5 脚本管理、编辑器与定时调度
 - [x] **M5-1 [P1] 内置轻量级 Lua 代码编辑器**（v1.1.62 已上线：新增 `LuaEditorEngine` 与 `LuaCodeEditor`/`LuaHighlightedCodeViewer` 并接入 `ScriptDetailScreen`，支持暗/亮色语法高亮、同步行号、回车自动缩进、60 步撤销/重做与 MoonClicker API 快捷补全栏）：支持语法高亮、行号、自动缩进、常用 API 快捷补全栏与撤销/重做。

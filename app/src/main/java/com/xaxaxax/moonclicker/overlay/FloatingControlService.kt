@@ -12,6 +12,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -88,6 +89,7 @@ class FloatingControlService : Service() {
     @Inject lateinit var appSettings: AppSettings
     @Inject lateinit var overlayCoordinator: OverlayMirrorCoordinator
     @Inject lateinit var logStore: PersistentLogStore
+    @Inject lateinit var positionStore: FloatingPositionStore
 
     private lateinit var logController: FloatingLogConsoleController
     private val colorPickerController = FloatingColorPickerController(maxSamples = 8)
@@ -193,11 +195,23 @@ class FloatingControlService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_HIDE) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_HIDE -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_RESET_POSITION -> {
+                positionStore.resetAll()
+                applyRememberedPosition(animate = false)
+            }
         }
         return START_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 横竖屏切换或分屏尺寸变更时，按新方向独立恢复停靠坐标并贴边防遮挡
+        mainHandler.post { applyRememberedPosition(animate = false) }
     }
 
     override fun onDestroy() {
@@ -926,8 +940,21 @@ class FloatingControlService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(8)
-            y = dp(180)
+            val orientation = currentOrientation()
+            val (screenW, screenH) = currentScreenBounds()
+            val resolved = positionStore.resolveTargetBounds(
+                orientation = orientation,
+                expanded = false,
+                screenWidthPx = screenW,
+                screenHeightPx = screenH,
+                viewWidthPx = dp(56),
+                viewHeightPx = dp(44),
+                edgeMarginPx = dp(6),
+                topInsetPx = dp(24),
+                bottomInsetPx = dp(96),
+            )
+            x = resolved.x
+            y = resolved.y
         }
 
         attachDragAndTapHandler(capsule, container, params, toggleOnTap = true)
@@ -991,6 +1018,8 @@ class FloatingControlService : Service() {
                         }
                     } else if (!expanded) {
                         snapToEdge(container, params)
+                    } else {
+                        persistCurrentExpandedPosition(container, params)
                     }
                     scheduleIdleDim()
                     true
@@ -1011,19 +1040,29 @@ class FloatingControlService : Service() {
         val params = layoutParams
         if (container != null && params != null) {
             if (expand) {
-                // 展开时确保不超出右侧屏幕边缘
-                val screenW = resources.displayMetrics.widthPixels
+                val (screenW, screenH) = currentScreenBounds()
                 val cardW = dp(EXPANDED_CARD_WIDTH_DP)
-                if (params.x + cardW > screenW - dp(8)) {
-                    params.x = (screenW - cardW - dp(8)).coerceAtLeast(dp(8))
-                }
+                val cardH = container.height.takeIf { it > dp(120) } ?: dp(260)
+                val resolved = positionStore.resolveTargetBounds(
+                    orientation = currentOrientation(),
+                    expanded = true,
+                    screenWidthPx = screenW,
+                    screenHeightPx = screenH,
+                    viewWidthPx = cardW,
+                    viewHeightPx = cardH,
+                    edgeMarginPx = dp(8),
+                    topInsetPx = dp(24),
+                    bottomInsetPx = dp(96),
+                )
+                params.x = resolved.x
+                params.y = resolved.y
                 runCatching { windowManager.updateViewLayout(container, params) }
                 wakeCapsule()
                 applyPanelModeState()
             } else {
                 stopPreviewLoop()
                 stopLogStreamLoop()
-                container.post { snapToEdge(container, params) }
+                container.post { applyRememberedPosition(animate = true) }
                 scheduleIdleDim()
             }
         }
@@ -1287,6 +1326,8 @@ class FloatingControlService : Service() {
                                 FloatingPanelMode.NODE_PICKER -> pickNodeAtPreviewPoint(event.x, event.y)
                                 else -> Unit
                             }
+                        } else {
+                            persistCurrentExpandedPosition(container, params)
                         }
                         scheduleIdleDim()
                         true
@@ -1563,15 +1604,108 @@ class FloatingControlService : Service() {
         }
     }
 
-    private fun snapToEdge(container: View, params: WindowManager.LayoutParams) {
-        val screenWidth = resources.displayMetrics.widthPixels
-        val viewWidth = container.width.takeIf { it > 0 } ?: dp(56)
-        val centerX = params.x + viewWidth / 2
-        val targetX = if (centerX < screenWidth / 2) dp(6) else (screenWidth - viewWidth - dp(6)).coerceAtLeast(0)
-        val startX = params.x
-        if (startX == targetX) return
+    private fun currentScreenBounds(): Pair<Int, Int> {
+        val dm = resources.displayMetrics
+        return dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+    }
 
-        ValueAnimator.ofInt(startX, targetX).apply {
+    private fun currentOrientation(): ScreenOrientationBucket {
+        val (w, h) = currentScreenBounds()
+        return FloatingPositionStore.orientationFor(w, h)
+    }
+
+    private fun persistCurrentExpandedPosition(container: View, params: WindowManager.LayoutParams) {
+        val (screenW, screenH) = currentScreenBounds()
+        val viewW = container.width.takeIf { it > 0 } ?: dp(EXPANDED_CARD_WIDTH_DP)
+        val viewH = container.height.takeIf { it > 0 } ?: dp(240)
+        positionStore.saveExpandedPosition(
+            orientation = currentOrientation(),
+            xPx = params.x,
+            yPx = params.y,
+            screenWidthPx = screenW,
+            screenHeightPx = screenH,
+            viewWidthPx = viewW,
+            viewHeightPx = viewH,
+            edgeMarginPx = dp(8),
+            topInsetPx = dp(24),
+            bottomInsetPx = dp(96),
+        )
+    }
+
+    private fun applyRememberedPosition(animate: Boolean) {
+        val container = rootView ?: return
+        val params = layoutParams ?: return
+        val (screenW, screenH) = currentScreenBounds()
+        val viewW = container.width.takeIf { it > 0 } ?: if (expanded) dp(EXPANDED_CARD_WIDTH_DP) else dp(56)
+        val viewH = container.height.takeIf { it > 0 } ?: if (expanded) dp(240) else dp(44)
+        val resolved = positionStore.resolveTargetBounds(
+            orientation = currentOrientation(),
+            expanded = expanded,
+            screenWidthPx = screenW,
+            screenHeightPx = screenH,
+            viewWidthPx = viewW,
+            viewHeightPx = viewH,
+            edgeMarginPx = if (expanded) dp(8) else dp(6),
+            topInsetPx = dp(24),
+            bottomInsetPx = dp(96),
+        )
+        params.y = resolved.y
+        if (!animate || params.x == resolved.x) {
+            params.x = resolved.x
+            runCatching { windowManager.updateViewLayout(container, params) }
+            return
+        }
+        val startX = params.x
+        ValueAnimator.ofInt(startX, resolved.x).apply {
+            duration = 200L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                if (rootView !== container) return@addUpdateListener
+                params.x = anim.animatedValue as Int
+                runCatching { windowManager.updateViewLayout(container, params) }
+            }
+            start()
+        }
+    }
+
+    private fun snapToEdge(container: View, params: WindowManager.LayoutParams) {
+        val (screenWidth, screenHeight) = currentScreenBounds()
+        val viewWidth = container.width.takeIf { it > 0 } ?: dp(56)
+        val viewHeight = container.height.takeIf { it > 0 } ?: dp(44)
+        val edgeMargin = dp(6)
+        val topInset = dp(24)
+        val bottomInset = dp(96)
+        val saved = positionStore.saveCollapsedPosition(
+            orientation = currentOrientation(),
+            xPx = params.x,
+            yPx = params.y,
+            screenWidthPx = screenWidth,
+            screenHeightPx = screenHeight,
+            viewWidthPx = viewWidth,
+            viewHeightPx = viewHeight,
+            edgeMarginPx = edgeMargin,
+            topInsetPx = topInset,
+            bottomInsetPx = bottomInset,
+        )
+        val resolved = FloatingPositionStore.computeBounds(
+            position = saved,
+            expanded = false,
+            screenWidthPx = screenWidth,
+            screenHeightPx = screenHeight,
+            viewWidthPx = viewWidth,
+            viewHeightPx = viewHeight,
+            edgeMarginPx = edgeMargin,
+            topInsetPx = topInset,
+            bottomInsetPx = bottomInset,
+        )
+        params.y = resolved.y
+        val startX = params.x
+        if (startX == resolved.x) {
+            runCatching { windowManager.updateViewLayout(container, params) }
+            return
+        }
+
+        ValueAnimator.ofInt(startX, resolved.x).apply {
             duration = 200L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
@@ -1854,6 +1988,7 @@ class FloatingControlService : Service() {
         private const val NOTIFICATION_ID = 2008
         private const val ACTION_SHOW = "com.xq.moonclicker.action.SHOW_FLOATING"
         private const val ACTION_HIDE = "com.xq.moonclicker.action.HIDE_FLOATING"
+        private const val ACTION_RESET_POSITION = "com.xq.moonclicker.action.RESET_FLOATING_POSITION"
         private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
         private const val EXTRA_VOLUME_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
         private const val EXTRA_PREV_VOLUME_STREAM_VALUE = "android.media.EXTRA_PREV_VOLUME_STREAM_VALUE"
@@ -1869,6 +2004,12 @@ class FloatingControlService : Service() {
 
         fun hide(context: Context) {
             context.stopService(Intent(context, FloatingControlService::class.java))
+        }
+
+        fun resetPosition(context: Context) {
+            if (!Settings.canDrawOverlays(context)) return
+            val intent = Intent(context, FloatingControlService::class.java).setAction(ACTION_RESET_POSITION)
+            runCatching { context.startService(intent) }
         }
     }
 }
