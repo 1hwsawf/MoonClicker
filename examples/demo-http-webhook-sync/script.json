@@ -1,0 +1,6 @@
+{
+  "uniqueId": "demo-http-webhook-sync",
+  "name": "实战模板：HTTP 远程配置与 Webhook 上报",
+  "description": "演示 http.get 拉取远程 JSON 配置、cjson 编解码、device.battery 状态采集、Keystore 加密保存敏感 api_token 与 http.post Webhook 任务推送。",
+  "display": { "width": 720, "height": 1280, "densityDpi": 320, "keyboard": false }
+}

@@ -1,0 +1,6 @@
+{
+  "uniqueId": "demo-ocr-watcher",
+  "name": "实战模板：OCR 文字识别与弹窗监控",
+  "description": "演示 vision.wait_any 多关键词并发 OCR 识别、动态 ROI 区域裁剪、耗时日志统计（联动悬浮窗 HUD）与系统通知告警。需先下载 OCR 元件。",
+  "display": { "width": 720, "height": 1280, "densityDpi": 320, "keyboard": false }
+}

@@ -1,0 +1,6 @@
+{
+  "uniqueId": "demo-multi-color-human-touch",
+  "name": "实战模板：多点找色与拟人触控",
+  "description": "演示 color.find/wait 大漠偏移串多点找色、color.diff 色差校验、input.human_tap/human_swipe 贝塞尔拟人防检测操作与 data.* 持久化计数。",
+  "display": { "width": 720, "height": 1280, "densityDpi": 320, "keyboard": false }
+}

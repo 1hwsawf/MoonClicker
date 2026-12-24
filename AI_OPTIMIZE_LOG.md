@@ -877,3 +877,12 @@
 - **凭据与 KV 透明加密 (`WorkbenchAuthStore.kt` & `ScriptKvStore.kt`)**：`WorkbenchAuthStore` 授权 Bearer Token 落盘自动加密并支持旧明文自动迁移与损坏密文安全剔除；`ScriptKvStore` 对 `token`/`secret`/`password`/`cookie`/`api_key`/`secret:*` 等敏感键透明加密落盘，保持 Lua `data.*` API 与非敏感明文 JSON 100% 向后兼容。
 - **备份隔离 (`data_extraction_rules.xml` & `backup_rules.xml`)**：替换默认模板，在云备份与跨设备迁移规则中显式排除 `workbench_auth.xml`、`kv/`、`logs/`、`crash_logs/`、`mcp_audit.jsonl` 与 `floating_screenshots/`。
 - **质量门禁**：全量四道门禁 PASS（`:app` 单测 405/405、`:engine` 单测 41/41 全部通过，Debug APK 构建通过）。
+
+## 2026-12-24 11:26 (v1.1.72 / VERSION_CODE=74) — M3-16 [P2] 内置实战示例脚本库扩充 (`BundledExamples`)
+- **新增 4 套实战示例脚本模板**（`:app:bundleExamples` 自动打包至 `assets/examples/*.zip`，内置示例库由 2 套扩充至 6 套）：
+  - `demo-multi-color-human-touch`：多点找色（`color.find`/`color.diff` 大漠偏移串）+ 贝塞尔拟人防检测触控（`input.human_tap`/`input.human_swipe`）+ `data.*` 持久化计数。
+  - `demo-ocr-watcher`：`vision.wait_any` 多关键词动态 ROI OCR 弹窗监控 + 耗时日志（联动 M4-9 HUD）+ `device.notify` 断线告警。
+  - `demo-node-picker-automation`：无障碍 `node.*` 链式选择器（`text_contains`/`desc_contains`/`clickable`/`wait_for`/`bounds`/`human_click`）。
+  - `demo-http-webhook-sync`：`http.get`/`http.post` + `cjson` 远程配置拉取、电量状态采集、Webhook 推送与 Keystore 加密 `api_token` 演示。
+- **扩展契约测试 (`BundledExamplesTest.kt`)**：自动扫描全仓 `examples/` 目录，逐一执行 `LuaSyntaxChecker` Lua 5.4 静态语法预检、`BundledExamples.read` 元数据解析与 `ScriptArchive.import` 端到端导入验证。
+- **质量门禁**：全量四道门禁 PASS（JVM 单元测试 406/406 通过，6 份内置示例 ZIP 打包进 Debug APK 通过）。

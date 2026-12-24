@@ -1,0 +1,6 @@
+{
+  "uniqueId": "demo-node-picker-automation",
+  "name": "实战模板：无障碍节点链式查找",
+  "description": "演示 node.* 链式选择器按 text/desc/id/clickable 精准定位控件、wait_for 超时等待、读取 bounds 边界与安全拟人点击，不依赖屏幕分辨率。",
+  "display": { "width": 720, "height": 1280, "densityDpi": 320, "keyboard": false }
+}
