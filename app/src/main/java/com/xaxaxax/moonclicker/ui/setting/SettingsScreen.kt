@@ -74,6 +74,7 @@ import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.overlay.FloatingSkinConfig
 import com.xaxaxax.moonclicker.overlay.FloatingThemePreset
 import com.xaxaxax.moonclicker.overlay.VolumeKeyShortcutAction
+import com.xaxaxax.moonclicker.script.BootAutoStartPhase
 import com.xaxaxax.moonclicker.shizuku.ShizukuConnectionStatus
 import com.xaxaxax.moonclicker.ui.component.PermissionRationaleDialog
 import com.xaxaxax.moonclicker.ui.component.PermissionRow
@@ -249,7 +250,11 @@ private fun SettingsOverviewContent(
                         SettingsMenuRow(
                             icon = Icons.Default.Tune,
                             title = SettingsCategory.GENERAL_AND_DISPLAY.title,
-                            subtitle = "语言、默认启动页、自动全屏、模拟器适配",
+                            subtitle = if (uiState.bootAutoStartEnabled) {
+                                "开机自启已开启 · 语言、默认启动页、模拟器适配"
+                            } else {
+                                "开机自启、语言、默认启动页、模拟器适配"
+                            },
                             onClick = { onNavigateToCategory(SettingsCategory.GENERAL_AND_DISPLAY) },
                         )
                     }
@@ -460,6 +465,11 @@ fun SettingsCategoryScreen(
         onShowFloatingNow = viewModel::showFloatingControlNow,
         onHideFloatingNow = viewModel::hideFloatingControlNow,
         onEmulatorAdaptModeChange = viewModel::setEmulatorAdaptMode,
+        onBootAutoStartEnabledChange = viewModel::setBootAutoStartEnabled,
+        onBootRequireNetworkChange = viewModel::setBootRequireNetwork,
+        onBootAutoStartScriptIdChange = viewModel::setBootAutoStartScriptId,
+        onTestBootAutoStart = viewModel::testBootAutoStartNow,
+        onCancelBootAutoStart = viewModel::cancelBootAutoStart,
         mirrorSection = { ComponentMirrorSettingsSection() },
         ocrSection = { OcrSettingsSection() },
         pikafishSection = { PikafishSettingsSection() },
@@ -504,6 +514,11 @@ private fun SettingsCategoryContent(
     onShowFloatingNow: () -> Unit = {},
     onHideFloatingNow: () -> Unit = {},
     onEmulatorAdaptModeChange: (Boolean) -> Unit = {},
+    onBootAutoStartEnabledChange: (Boolean) -> Unit = {},
+    onBootRequireNetworkChange: (Boolean) -> Unit = {},
+    onBootAutoStartScriptIdChange: (String) -> Unit = {},
+    onTestBootAutoStart: () -> Unit = {},
+    onCancelBootAutoStart: () -> Unit = {},
     mirrorSection: @Composable () -> Unit = {},
     ocrSection: @Composable () -> Unit = {},
     pikafishSection: @Composable () -> Unit = {},
@@ -876,6 +891,66 @@ private fun SettingsCategoryContent(
 
                     SettingsCategory.GENERAL_AND_DISPLAY -> {
                         item {
+                            Section(name = "开机自动启动") {
+                                ToggleSettingItem(
+                                    name = "开机自动启动软件并运行脚本",
+                                    description = "设备开机后先自动启动软件，并按下方网络检测条件自动运行脚本",
+                                    checked = uiState.bootAutoStartEnabled,
+                                    onCheckedChange = onBootAutoStartEnabledChange,
+                                )
+                                ToggleSettingItem(
+                                    name = "检测到网络连接后再运行脚本",
+                                    description = "开启后：开机立即启动软件，未联网时保持等待，检测到网络连接后自动运行脚本",
+                                    checked = uiState.bootRequireNetwork,
+                                    onCheckedChange = onBootRequireNetworkChange,
+                                    enabled = uiState.bootAutoStartEnabled,
+                                )
+                                BootScriptSettingItem(
+                                    selectedScriptId = uiState.bootAutoStartScriptId,
+                                    scriptOptions = uiState.bootScriptOptions,
+                                    onChange = onBootAutoStartScriptIdChange,
+                                )
+                                val bootStatus = uiState.bootAutoStartStatus
+                                val isBootBusy = bootStatus.phase == BootAutoStartPhase.LAUNCHING_APP ||
+                                    bootStatus.phase == BootAutoStartPhase.WAITING_FOR_NETWORK ||
+                                    bootStatus.phase == BootAutoStartPhase.STARTING_SCRIPT
+                                if (bootStatus.phase != BootAutoStartPhase.IDLE) {
+                                    Text(
+                                        text = "当前状态：${bootStatus.phase.label}${if (bootStatus.detail.isNotBlank()) "（${bootStatus.detail}）" else ""}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp, bottom = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Button(
+                                        onClick = onTestBootAutoStart,
+                                        enabled = !isBootBusy,
+                                    ) {
+                                        Text("立即模拟测试")
+                                    }
+                                    OutlinedButton(
+                                        onClick = onCancelBootAutoStart,
+                                        enabled = isBootBusy,
+                                    ) {
+                                        Text("取消等待")
+                                    }
+                                }
+                                Text(
+                                    text = "提示：部分国产 ROM 需在系统设置中允许本应用“自启动”和“后台弹出界面/悬浮窗”权限，以确保开机能直接拉起主界面。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                        }
+
+                        item {
                             Section(name = stringResource(R.string.settings_general)) {
                                 ToggleSettingItem(
                                     name = stringResource(R.string.settings_auto_fullscreen),
@@ -950,6 +1025,57 @@ private fun SettingsCategoryContent(
                 body()
             }
         }
+    }
+}
+
+@Composable
+private fun BootScriptSettingItem(
+    selectedScriptId: String,
+    scriptOptions: List<Pair<String, String>>,
+    onChange: (String) -> Unit,
+) {
+    val options = remember(scriptOptions) {
+        listOf("" to "自动选择首个脚本") + scriptOptions
+    }
+    val labels = options.toMap()
+    val effectiveValue = if (selectedScriptId in labels) selectedScriptId else ""
+    var showDialog by remember { mutableStateOf(false) }
+
+    if (showDialog) {
+        SingleChoiceDialog(
+            title = "开机自动运行的脚本",
+            values = options.map { it.first },
+            selected = effectiveValue,
+            transform = { labels[it] ?: "自动选择首个脚本" },
+            onSelect = {
+                onChange(it)
+                showDialog = false
+            },
+            onDismiss = { showDialog = false },
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { showDialog = true }
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = "开机自动运行的脚本", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = labels[effectiveValue] ?: "自动选择首个脚本",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

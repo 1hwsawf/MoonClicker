@@ -360,6 +360,40 @@ class AppSettings @Inject constructor(
         _virtualDisplayMaxFps.value = normalized
     }
 
+    private val _bootAutoStartEnabled =
+        MutableStateFlow(prefs.getBoolean(KEY_BOOT_AUTO_START_ENABLED, false))
+
+    /** 开机自动启动软件并运行脚本总开关。 */
+    val bootAutoStartEnabled: StateFlow<Boolean> = _bootAutoStartEnabled.asStateFlow()
+
+    fun setBootAutoStartEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_BOOT_AUTO_START_ENABLED, enabled) }
+        _bootAutoStartEnabled.value = enabled
+    }
+
+    private val _bootRequireNetwork =
+        MutableStateFlow(prefs.getBoolean(KEY_BOOT_REQUIRE_NETWORK, true))
+
+    /** 开机自启时是否必须先检测到网络连接才运行脚本（开启后仍会先启动软件，再等待联网）。 */
+    val bootRequireNetwork: StateFlow<Boolean> = _bootRequireNetwork.asStateFlow()
+
+    fun setBootRequireNetwork(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_BOOT_REQUIRE_NETWORK, enabled) }
+        _bootRequireNetwork.value = enabled
+    }
+
+    private val _bootAutoStartScriptId =
+        MutableStateFlow(prefs.getString(KEY_BOOT_AUTO_START_SCRIPT_ID, "") ?: "")
+
+    /** 开机自启目标脚本 ID；留空表示自动选择脚本列表中的首个脚本。 */
+    val bootAutoStartScriptId: StateFlow<String> = _bootAutoStartScriptId.asStateFlow()
+
+    fun setBootAutoStartScriptId(scriptId: String) {
+        val clean = scriptId.trim()
+        prefs.edit { putString(KEY_BOOT_AUTO_START_SCRIPT_ID, clean) }
+        _bootAutoStartScriptId.value = clean
+    }
+
     companion object {
         private const val PREFS_NAME = "moonclicker_settings"
         private const val KEY_AUTO_FULLSCREEN = "auto_open_fullscreen"
@@ -390,6 +424,9 @@ class AppSettings @Inject constructor(
         private const val KEY_PIKAFISH_CUSTOM_DOWNLOAD_URL = "pikafish_custom_download_url"
         private const val KEY_PIKAFISH_EXPECTED_SHA256 = "pikafish_expected_sha256"
         private const val KEY_VIRTUAL_DISPLAY_MAX_FPS = "virtual_display_max_fps"
+        private const val KEY_BOOT_AUTO_START_ENABLED = "boot_auto_start_enabled"
+        private const val KEY_BOOT_REQUIRE_NETWORK = "boot_require_network"
+        private const val KEY_BOOT_AUTO_START_SCRIPT_ID = "boot_auto_start_script_id"
 
         /**
          * [Activity.attachBaseContext] 跑在 Hilt 欄位注入完成之前，讀不到 [AppSettings] 實例，

@@ -27,7 +27,11 @@ import com.xaxaxax.moonclicker.overlay.OverlayMirrorCoordinator
 import com.xaxaxax.moonclicker.overlay.ScreenOffAfkManager
 import com.xaxaxax.moonclicker.overlay.VolumeKeyShortcutAction
 import com.xaxaxax.moonclicker.permission.PermissionManager
+import com.xaxaxax.moonclicker.script.BootAutoStartCoordinator
+import com.xaxaxax.moonclicker.script.BootAutoStartService
+import com.xaxaxax.moonclicker.script.BootAutoStartStatus
 import com.xaxaxax.moonclicker.script.ScriptSession
+import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.shizuku.ShizukuConnectionStatus
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import com.xaxaxax.moonclicker.workbench.WorkbenchAuthStore
@@ -97,6 +101,11 @@ data class SettingsUiState(
     val isAfkActive: Boolean = false,
     val emulatorAdaptMode: Boolean = false,
     val currentScreenSummary: String = "",
+    val bootAutoStartEnabled: Boolean = false,
+    val bootRequireNetwork: Boolean = true,
+    val bootAutoStartScriptId: String = "",
+    val bootScriptOptions: List<Pair<String, String>> = emptyList(),
+    val bootAutoStartStatus: BootAutoStartStatus = BootAutoStartStatus(),
 ) {
     /** 停止會銷毀所有虛擬顯示，執行中的腳本更是直接陪葬。 */
     val canStopUserService: Boolean
@@ -115,7 +124,9 @@ class SettingsViewModel @Inject constructor(
     private val permissionManager: PermissionManager,
     private val shizukuManager: ShizukuManager,
     private val appSettings: AppSettings,
+    private val scriptStore: ScriptStore,
     private val scriptSession: ScriptSession,
+    private val bootAutoStartCoordinator: BootAutoStartCoordinator,
     private val workbenchServer: WorkbenchServer,
     private val screenOffAfkManager: ScreenOffAfkManager,
     private val floatingPositionStore: FloatingPositionStore,
@@ -178,14 +189,44 @@ class SettingsViewModel @Inject constructor(
         WorkbenchCombinedHolder(enabled, address, httpsAddress, tlsFingerprint, auth)
     }
 
-    private val generalSettingsState = combine(
+    private val bootAutoStartState = combine(
+        appSettings.bootAutoStartEnabled,
+        appSettings.bootRequireNetwork,
+        appSettings.bootAutoStartScriptId,
+        scriptStore.scripts,
+        bootAutoStartCoordinator.status,
+    ) { enabled, requireNetwork, scriptId, scripts, status ->
+        BootAutoStartStateHolder(
+            enabled = enabled,
+            requireNetwork = requireNetwork,
+            scriptId = scriptId,
+            scriptOptions = scripts.map { it.id to it.name },
+            status = status,
+        )
+    }
+
+    private val generalCoreState = combine(
         appSettings.autoOpenFullscreen,
         appSettings.defaultStartPage,
         _appLanguage,
         appSettings.developerOptionsUnlocked,
         appSettings.showExternalDisplays,
     ) { autoOpenFullscreen, defaultStartPage, appLanguage, developerOptionsUnlocked, showExternalDisplays ->
-        GeneralSettingsStateHolder(autoOpenFullscreen, defaultStartPage, appLanguage, developerOptionsUnlocked, showExternalDisplays)
+        GeneralCoreStateHolder(autoOpenFullscreen, defaultStartPage, appLanguage, developerOptionsUnlocked, showExternalDisplays)
+    }
+
+    private val generalSettingsState = combine(
+        generalCoreState,
+        bootAutoStartState,
+    ) { core, boot ->
+        GeneralSettingsStateHolder(
+            autoOpenFullscreen = core.autoOpenFullscreen,
+            defaultStartPage = core.defaultStartPage,
+            appLanguage = core.appLanguage,
+            developerOptionsUnlocked = core.developerOptionsUnlocked,
+            showExternalDisplays = core.showExternalDisplays,
+            boot = boot,
+        )
     }
 
     private val protectionAndSkinState = combine(
@@ -288,6 +329,11 @@ class SettingsViewModel @Inject constructor(
             isAfkActive = local.extra.isAfkActive,
             emulatorAdaptMode = local.emulatorAdaptMode,
             currentScreenSummary = local.currentScreenSummary,
+            bootAutoStartEnabled = general.boot.enabled,
+            bootRequireNetwork = general.boot.requireNetwork,
+            bootAutoStartScriptId = general.boot.scriptId,
+            bootScriptOptions = general.boot.scriptOptions,
+            bootAutoStartStatus = general.boot.status,
             isScriptRunning = scriptRunning,
             workbenchEnabled = workbenchEnabled,
             workbenchAddress = workbenchAddress,
@@ -527,6 +573,21 @@ class SettingsViewModel @Inject constructor(
 
     fun setEmulatorAdaptMode(enabled: Boolean) = appSettings.setEmulatorAdaptMode(enabled)
 
+    fun setBootAutoStartEnabled(enabled: Boolean) = appSettings.setBootAutoStartEnabled(enabled)
+
+    fun setBootRequireNetwork(enabled: Boolean) = appSettings.setBootRequireNetwork(enabled)
+
+    fun setBootAutoStartScriptId(scriptId: String) = appSettings.setBootAutoStartScriptId(scriptId)
+
+    fun testBootAutoStartNow() {
+        BootAutoStartService.startManualTest(context)
+    }
+
+    fun cancelBootAutoStart() {
+        bootAutoStartCoordinator.cancel("settings_cancel")
+        BootAutoStartService.cancel(context)
+    }
+
     fun applyEmulatorResolution(width: Int, height: Int, densityDpi: Int) {
         viewModelScope.launch {
             val (ok, detail) = withContext(Dispatchers.IO) {
@@ -604,12 +665,29 @@ private data class PermissionsStateHolder(
     val hasLocalNetwork: Boolean,
 )
 
+private data class BootAutoStartStateHolder(
+    val enabled: Boolean,
+    val requireNetwork: Boolean,
+    val scriptId: String,
+    val scriptOptions: List<Pair<String, String>>,
+    val status: BootAutoStartStatus,
+)
+
+private data class GeneralCoreStateHolder(
+    val autoOpenFullscreen: Boolean,
+    val defaultStartPage: TopLevelDestination,
+    val appLanguage: String,
+    val developerOptionsUnlocked: Boolean,
+    val showExternalDisplays: Boolean,
+)
+
 private data class GeneralSettingsStateHolder(
     val autoOpenFullscreen: Boolean,
     val defaultStartPage: TopLevelDestination,
     val appLanguage: String,
     val developerOptionsUnlocked: Boolean,
     val showExternalDisplays: Boolean,
+    val boot: BootAutoStartStateHolder,
 )
 
 private data class PairingStateHolder(
