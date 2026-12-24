@@ -971,3 +971,21 @@
   - `bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `GlesIdleSleepControllerTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。
 - **【遗留/下一步建议】**
   - 评估剩余纯 Kotlin 路线图切片（如将 `ScreenOffAfkManager` 熄屏状态进一步联动 `IMoonClickerService` 虚拟屏低功耗提示，或推进 M3-12 生命周期钩子 / M3-13 动态配置表单）。
+
+### 2026-12-24 18:15 (+09:00)
+- **【时间】** 2026-12-24 18:15 (+09:00)
+- **【优先级】** P1 生态能力推进（M3-13 `ui.*` 动态脚本配置表单 API）
+- **【改动摘要】** 完成路线图 M3-13 垂直切片：（1）`ScriptVariableRule` 扩展支持 `ui.form({...})` / `ui.config({...})` 声明式表单解析与原地 `default` 回写，并统一兼容 `switch`/`slider`/`dropdown`/`text` 别名；（2）新增纯 JVM 可测控制器 `FloatingParamFormController`，提供开关切换、数值步进/范围钳位、下拉循环切换、草稿对称重置与批量保存（同步写回 `main.lua`、`PersistentLogStore` 审计日志及脚本私有 KV `ui_param.<name>` 供运行中脚本实时读取）；（3）在 `FloatingPanelMode` 与 `FloatingControlService` 落地「调参」悬浮窗面板；（4）新增 `FloatingParamFormControllerTest` 端到端契约单测。版本号递增至 `1.1.81` (`VERSION_CODE=83`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptVariableRule.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/FloatingParamFormController.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/FloatingDebugToolsController.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/FloatingControlService.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/overlay/FloatingParamFormControllerTest.kt`
+  - `AI_ROADMAP.md`
+  - `version.properties`
+  - `AI_OPTIMIZE_LOG.md`
+- **【验证结果】**
+  - `bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `FloatingParamFormControllerTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。
+- **【遗留/下一步建议】**
+  - 继续推进 `AI_ROADMAP.md` 剩余高价值纯 Kotlin 垂直切片（如将 `ScreenOffAfkManager` 与 `GlesDistributor` 低功耗节流打通，或评估 M3-12 脚本生命周期钩子）。

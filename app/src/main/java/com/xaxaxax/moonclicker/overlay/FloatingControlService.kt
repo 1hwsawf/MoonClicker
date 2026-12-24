@@ -95,6 +95,7 @@ class FloatingControlService : Service() {
     @Inject lateinit var hudMetrics: FloatingHudMetrics
 
     private lateinit var logController: FloatingLogConsoleController
+    private lateinit var paramFormController: FloatingParamFormController
     private val colorPickerController = FloatingColorPickerController(maxSamples = 8)
     private val cropController = FloatingRegionCropController()
     private val nodePickerController = FloatingNodePickerController()
@@ -133,6 +134,9 @@ class FloatingControlService : Service() {
     private var nodeActionBar: LinearLayout? = null
     private var nodeStatusText: TextView? = null
     private var logPanel: LinearLayout? = null
+    private var paramsPanel: LinearLayout? = null
+    private var paramsListContainer: LinearLayout? = null
+    private var paramsStatusText: TextView? = null
     private var logFilterBtn: TextView? = null
     private var logPauseBtn: TextView? = null
     private var logScrollView: ScrollView? = null
@@ -189,6 +193,7 @@ class FloatingControlService : Service() {
     override fun onCreate() {
         super.onCreate()
         logController = FloatingLogConsoleController(logStore)
+        paramFormController = FloatingParamFormController(scriptStore.root, logStore)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         ensureChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
@@ -280,8 +285,9 @@ class FloatingControlService : Service() {
                 } else if (selectedScriptId == null || scripts.none { it.id == selectedScriptId }) {
                     selectedScriptId = scripts.firstOrNull()?.id
                 }
-                if (prevScriptId != selectedScriptId && expanded && panelMode == FloatingPanelMode.LOGS) {
-                    refreshLogConsole()
+                if (prevScriptId != selectedScriptId && expanded) {
+                    if (panelMode == FloatingPanelMode.LOGS) refreshLogConsole()
+                    if (panelMode == FloatingPanelMode.PARAMS) refreshParamsPanelView(reloadFromDisk = true)
                 }
 
                 hudMetrics.onScriptRunStateChanged(
@@ -1064,7 +1070,77 @@ class FloatingControlService : Service() {
         card.addView(colorBar)
         card.addView(cropBar)
         card.addView(nodeBar)
+        val paramsStatus = TextView(this).apply {
+            text = "即时调参（开关/数值/下拉）"
+            setTextColor(0xFF94A3B8.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val paramsResetBtn = makeParamChip("重置") {
+            wakeCapsule()
+            val reverted = paramFormController.resetDraft()
+            rebuildParamsFormRows()
+            Toast.makeText(this, if (reverted > 0) "已重置 $reverted 项修改" else "无未保存修改", Toast.LENGTH_SHORT).show()
+        }
+        val paramsSaveBtn = makeParamChip("保存生效") {
+            wakeCapsule()
+            paramFormController.saveAll()
+                .onSuccess { count ->
+                    rebuildParamsFormRows()
+                    val msg = if (count > 0) "已保存 $count 项参数并同步 KV" else "参数无变化"
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(this, "保存失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                }
+        }
+        val paramsHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(6) }
+            addView(paramsStatus)
+            addView(paramsResetBtn)
+            addView(paramsSaveBtn)
+        }
+        val paramsRows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        val paramsScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(182),
+            )
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                setColor(0xFF0B0F17.toInt())
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), 0x26FFFFFF)
+            }
+            addView(paramsRows)
+        }
+        val paramsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(8) }
+            addView(paramsHeader)
+            addView(paramsScroll)
+        }
+        paramsPanel = paramsBox
+        paramsListContainer = paramsRows
+        paramsStatusText = paramsStatus
+
         card.addView(logBox)
+        card.addView(paramsBox)
         card.addView(controlBar)
 
         container.addView(capsule)
@@ -1346,6 +1422,124 @@ class FloatingControlService : Service() {
         }
     }
 
+    private fun makeParamChip(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        text = label
+        gravity = Gravity.CENTER
+        setTextColor(0xFFE2E8F0.toInt())
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+        setPadding(dp(8), dp(4), dp(8), dp(4))
+        background = GradientDrawable().apply {
+            setColor(0x3338BDF8)
+            cornerRadius = dp(8).toFloat()
+        }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { marginStart = dp(4) }
+        setOnClickListener { onClick() }
+    }
+
+    private fun refreshParamsPanelView(reloadFromDisk: Boolean) {
+        val sid = selectedScriptId ?: scriptStore.scripts.value.firstOrNull()?.id
+        if (sid.isNullOrBlank()) {
+            paramsStatusText?.text = "未选择脚本"
+            paramsListContainer?.removeAllViews()
+            return
+        }
+        if (reloadFromDisk || paramFormController.currentScriptId != sid) {
+            paramFormController.load(sid)
+        }
+        rebuildParamsFormRows()
+    }
+
+    private fun rebuildParamsFormRows() {
+        val container = paramsListContainer ?: return
+        container.removeAllViews()
+        val items = paramFormController.items
+        val dirty = paramFormController.dirtyCount()
+        paramsStatusText?.text = when {
+            items.isEmpty() -> "当前脚本未声明 @var / ui.form 参数"
+            dirty > 0 -> "共 ${items.size} 项 · 待保存 $dirty 项"
+            else -> "共 ${items.size} 项 · 已同步"
+        }
+        if (items.isEmpty()) {
+            val emptyTv = TextView(this).apply {
+                text = "在 main.lua 中添加 -- @var 或 ui.form({...}) 后即可在此即时调参"
+                setTextColor(0xFF64748B.toInt())
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+            }
+            container.addView(emptyTv)
+            return
+        }
+        items.forEach { v ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(4) }
+            }
+            val title = TextView(this).apply {
+                text = v.label.ifBlank { v.name }
+                setTextColor(0xFFE2E8F0.toInt())
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            row.addView(title)
+            when (v.type) {
+                com.xaxaxax.moonclicker.script.VarRuleType.BOOLEAN -> {
+                    val on = v.value.equals("true", ignoreCase = true)
+                    row.addView(makeParamChip(if (on) "开启" else "关闭") {
+                        wakeCapsule()
+                        paramFormController.toggleBoolean(v.name)
+                        rebuildParamsFormRows()
+                    })
+                }
+                com.xaxaxax.moonclicker.script.VarRuleType.NUMBER -> {
+                    row.addView(makeParamChip("-") {
+                        wakeCapsule()
+                        paramFormController.stepNumber(v.name, -1)
+                        rebuildParamsFormRows()
+                    })
+                    val valTv = TextView(this).apply {
+                        text = v.value
+                        setTextColor(0xFF38BDF8.toInt())
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                        typeface = Typeface.MONOSPACE
+                        setPadding(dp(6), 0, dp(6), 0)
+                    }
+                    row.addView(valTv)
+                    row.addView(makeParamChip("+") {
+                        wakeCapsule()
+                        paramFormController.stepNumber(v.name, +1)
+                        rebuildParamsFormRows()
+                    })
+                }
+                com.xaxaxax.moonclicker.script.VarRuleType.SELECT -> {
+                    row.addView(makeParamChip("${v.value} ▾") {
+                        wakeCapsule()
+                        paramFormController.cycleSelect(v.name)
+                        rebuildParamsFormRows()
+                    })
+                }
+                com.xaxaxax.moonclicker.script.VarRuleType.STRING -> {
+                    val valTv = TextView(this).apply {
+                        text = v.value.take(18)
+                        setTextColor(0xFF94A3B8.toInt())
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                        maxLines = 1
+                    }
+                    row.addView(valTv)
+                }
+            }
+            container.addView(row)
+        }
+    }
+
     private fun rebuildModeTabs() {
         val row = modeTabsRow ?: return
         row.removeAllViews()
@@ -1390,6 +1584,7 @@ class FloatingControlService : Service() {
         nodeOverlayView?.visibility = if (panelMode == FloatingPanelMode.NODE_PICKER) View.VISIBLE else View.GONE
         nodeActionBar?.visibility = if (panelMode == FloatingPanelMode.NODE_PICKER) View.VISIBLE else View.GONE
         logPanel?.visibility = if (panelMode == FloatingPanelMode.LOGS) View.VISIBLE else View.GONE
+        paramsPanel?.visibility = if (panelMode == FloatingPanelMode.PARAMS) View.VISIBLE else View.GONE
 
         if (!expanded) return
         if (showPreview) {
@@ -1403,9 +1598,13 @@ class FloatingControlService : Service() {
                     refreshNodeTreeFromActiveSource(notifyUser = false)
                 }
             }
-        } else {
+        } else if (panelMode == FloatingPanelMode.LOGS) {
             stopPreviewLoop()
             startLogStreamLoop()
+        } else if (panelMode == FloatingPanelMode.PARAMS) {
+            stopPreviewLoop()
+            stopLogStreamLoop()
+            refreshParamsPanelView(reloadFromDisk = true)
         }
     }
 

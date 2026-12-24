@@ -8,8 +8,13 @@ enum class VarRuleType(val token: String, val displayName: String) {
     SELECT("select", "选项");
 
     companion object {
-        fun fromToken(token: String): VarRuleType =
-            entries.firstOrNull { it.token.equals(token, ignoreCase = true) } ?: STRING
+        fun fromToken(token: String): VarRuleType = when (token.trim().lowercase()) {
+            "number", "slider", "int", "float" -> NUMBER
+            "boolean", "bool", "switch", "toggle" -> BOOLEAN
+            "select", "dropdown", "choice" -> SELECT
+            "string", "text" -> STRING
+            else -> entries.firstOrNull { it.token.equals(token, ignoreCase = true) } ?: STRING
+        }
     }
 }
 
@@ -107,7 +112,129 @@ object ScriptVariableRule {
             }
             i++
         }
+
+        // M3-13: 额外解析 `ui.form({ ... })` / `ui.config({ ... })` 动态表单声明（不覆盖已有 @var 项）
+        for (formVar in parseUiForm(source)) {
+            if (seen.add(formVar.name)) {
+                result.add(formVar)
+            }
+        }
         return result
+    }
+
+    /**
+     * 解析 Lua 源码中 `ui.form({ ... })` 或 `ui.config({ ... })` 声明的动态表单控件。
+     */
+    fun parseUiForm(source: String): List<ScriptVariable> {
+        val out = ArrayList<ScriptVariable>()
+        val seen = HashSet<String>()
+        val formCallRegex = Regex("""\bui\.(?:form|config)\s*\(\s*\{""")
+        for (match in formCallRegex.findAll(source)) {
+            val openBrace = match.range.last
+            val closeBrace = findMatchingBrace(source, openBrace) ?: continue
+            val body = source.substring(openBrace + 1, closeBrace)
+            var cursor = 0
+            while (cursor < body.length) {
+                val itemStart = body.indexOf('{', cursor)
+                if (itemStart < 0) break
+                val itemEnd = findMatchingBrace(body, itemStart) ?: break
+                val itemBody = body.substring(itemStart + 1, itemEnd)
+                cursor = itemEnd + 1
+                parseUiFormEntry(itemBody)?.let { v ->
+                    if (seen.add(v.name)) out.add(v)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun findMatchingBrace(text: String, openIndex: Int): Int? {
+        var depth = 0
+        var inQuote: Char? = null
+        var escaped = false
+        for (idx in openIndex until text.length) {
+            val ch = text[idx]
+            if (inQuote != null) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == inQuote) {
+                    inQuote = null
+                }
+                continue
+            }
+            when (ch) {
+                '"', '\'' -> inQuote = ch
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return idx
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parseUiFormEntry(entryBody: String): ScriptVariable? {
+        val name = extractQuotedField(entryBody, "name")
+            ?: extractQuotedField(entryBody, "key")
+            ?: return null
+        if (!IDENT_REGEX.matches(name)) return null
+        val typeToken = extractQuotedField(entryBody, "type") ?: "string"
+        val type = VarRuleType.fromToken(typeToken)
+        val label = extractQuotedField(entryBody, "label").orEmpty()
+        val min = extractNumberField(entryBody, "min")
+        val max = extractNumberField(entryBody, "max")
+        val step = extractNumberField(entryBody, "step")
+        val options = extractOptionsList(entryBody)
+        val rawDefault = extractDefaultField(entryBody)
+        val value = when (type) {
+            VarRuleType.BOOLEAN -> if (rawDefault.equals("true", ignoreCase = true)) "true" else "false"
+            VarRuleType.NUMBER -> rawDefault.toDoubleOrNull()?.let { formatNumber(it) } ?: (min?.let { formatNumber(it) } ?: "0")
+            VarRuleType.SELECT -> {
+                val unquoted = unquoteLuaValue(rawDefault, VarRuleType.SELECT)
+                if (unquoted.isNotEmpty()) unquoted else options.firstOrNull().orEmpty()
+            }
+            VarRuleType.STRING -> unquoteLuaValue(rawDefault, VarRuleType.STRING)
+        }
+        return ScriptVariable(
+            name = name,
+            type = type,
+            value = value,
+            label = label,
+            min = min,
+            max = max,
+            step = step,
+            options = options,
+            hasRuleComment = false,
+        )
+    }
+
+    private fun extractQuotedField(text: String, key: String): String? {
+        val r = Regex("""\b$key\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+        val m = r.find(text) ?: return null
+        return m.groupValues[1].ifEmpty { m.groupValues[2] }
+    }
+
+    private fun extractNumberField(text: String, key: String): Double? {
+        val r = Regex("""\b$key\s*=\s*(-?\d+(?:\.\d+)?)""")
+        return r.find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+    }
+
+    private fun extractDefaultField(text: String): String {
+        val r = Regex("""\bdefault\s*=\s*("[^"]*"|'[^']*'|true|false|-?\d+(?:\.\d+)?)""")
+        return r.find(text)?.groupValues?.get(1)?.trim().orEmpty()
+    }
+
+    private fun extractOptionsList(text: String): List<String> {
+        val r = Regex("""\boptions\s*=\s*\{([^}]*)\}""")
+        val inner = r.find(text)?.groupValues?.get(1) ?: return emptyList()
+        val itemRegex = Regex(""""([^"]*)"|'([^']*)'""")
+        return itemRegex.findAll(inner)
+            .map { m -> m.groupValues[1].ifEmpty { m.groupValues[2] }.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
     }
 
     /** 校验变量名与值是否满足规则，合法返回 null，不合法返回中文错误提示。 */
@@ -214,12 +341,24 @@ object ScriptVariableRule {
             scannedOriginalLines++
         }
 
+        // M3-13: 优先原地更新 `ui.form`/`ui.config` 声明项中的 default 值，避免重复插入顶层变量
+        var joined = lines.joinToString("\n")
+        for (v in variables) {
+            if (v.name in updatedNames) continue
+            val replaced = replaceUiFormDefault(joined, v)
+            if (replaced != null) {
+                joined = replaced
+                updatedNames.add(v.name)
+            }
+        }
+        val finalLines = joined.lines().toMutableList()
+
         // 新增变量插入顶部
         val newVars = variables.filter { it.name !in updatedNames }
         if (newVars.isNotEmpty()) {
             var insertIdx = 0
-            while (insertIdx < lines.size && lines[insertIdx].trimStart().startsWith("--")) {
-                if (RULE_COMMENT_REGEX.matches(lines[insertIdx])) break
+            while (insertIdx < finalLines.size && finalLines[insertIdx].trimStart().startsWith("--")) {
+                if (RULE_COMMENT_REGEX.matches(finalLines[insertIdx])) break
                 insertIdx++
             }
             val block = ArrayList<String>()
@@ -227,10 +366,39 @@ object ScriptVariableRule {
                 block.add(formatRuleComment(v))
                 block.add("local ${v.name} = ${formatLuaLiteral(v)}")
             }
-            lines.addAll(insertIdx, block)
+            finalLines.addAll(insertIdx, block)
         }
 
-        return lines.joinToString("\n")
+        return finalLines.joinToString("\n")
+    }
+
+    private fun replaceUiFormDefault(source: String, v: ScriptVariable): String? {
+        val formCallRegex = Regex("""\bui\.(?:form|config)\s*\(\s*\{""")
+        for (match in formCallRegex.findAll(source)) {
+            val openBrace = match.range.last
+            val closeBrace = findMatchingBrace(source, openBrace) ?: continue
+            var cursor = openBrace + 1
+            while (cursor < closeBrace) {
+                val itemStart = source.indexOf('{', cursor)
+                if (itemStart < 0 || itemStart >= closeBrace) break
+                val itemEnd = findMatchingBrace(source, itemStart) ?: break
+                val itemBody = source.substring(itemStart + 1, itemEnd)
+                cursor = itemEnd + 1
+                val name = extractQuotedField(itemBody, "name") ?: extractQuotedField(itemBody, "key")
+                if (name == v.name) {
+                    val literal = formatLuaLiteral(v)
+                    val defRegex = Regex("""(\bdefault\s*=\s*)("[^"]*"|'[^']*'|true|false|-?\d+(?:\.\d+)?)""")
+                    val defMatch = defRegex.find(itemBody)
+                    val newItemBody = if (defMatch != null) {
+                        itemBody.replaceRange(defMatch.range, "${defMatch.groupValues[1]}$literal")
+                    } else {
+                        "${itemBody.trimEnd().removeSuffix(",")}, default = $literal "
+                    }
+                    return source.substring(0, itemStart + 1) + newItemBody + source.substring(itemEnd)
+                }
+            }
+        }
+        return null
     }
 
     fun formatRuleComment(v: ScriptVariable): String = buildString {

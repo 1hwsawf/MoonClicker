@@ -45,7 +45,7 @@
 - [ ] **M3-10 [P1] `fs.*` 沙盒文件读写模块**：基于 `SafePath` 限制在脚本目录内，提供安全二进制/文本读写、列目录、文件哈希与 ZIP 解压。
 - [ ] **M3-11 [P1] `http.*` 高级网络能力扩展**：支持自定义超时、流式文件下载/multipart 上传、Cookie 持久化与代理配置。
 - [ ] **M3-12 [P1] 脚本生命周期钩子 (`on_stop` / `on_pause` / `on_error`)**：允许脚本在停止、暂停或异常退出前执行清理或通知。
-- [ ] **M3-13 [P1] `ui.*` 动态脚本配置表单 API**：支持脚本声明开关、滑块、下拉框并在启动前或悬浮窗中即时调参。
+- [x] **M3-13 [P1] `ui.*` 动态脚本配置表单 API**（v1.1.81 已上线：`ScriptVariableRule` 扩展支持 `ui.form`/`ui.config` 声明式表单与 `switch`/`slider`/`dropdown`/`text` 别名解析及原地回写，新增 `FloatingParamFormController` 并在 `FloatingControlService` 落地「调参」悬浮窗面板，支持开关/步进数值/下拉选项即时修改、对称重置草稿与保存落盘至 `main.lua` + 私有 KV `ui_param.*` + `PersistentLogStore` 审计，附端到端契约单测）：支持脚本声明开关、滑块、下拉框并在启动前或悬浮窗中即时调参。
 - [ ] **M3-14 [P2] `crypto.*` 常用编解码与哈希模块**：内置 Base64、MD5、SHA256、HMAC、URL 编解码。
 - [ ] **M3-15 [P2] `ws.*` WebSocket 实时通信客户端**：支持脚本与云端中控或桌面端双向实时通信。
 - [x] **M3-16 [P2] 内置实战示例脚本库扩充 (`BundledExamples`)**：补充多点找色、拟人点击、OCR、节点查找与 HTTP 模板。

@@ -29,6 +29,7 @@ enum class FloatingPanelMode(val label: String) {
     COLOR_PICKER("取色"),
     REGION_CROP("框选"),
     NODE_PICKER("节点"),
+    PARAMS("调参"),
 }
 
 /** 悬浮窗日志面板快捷过滤级别。 */
