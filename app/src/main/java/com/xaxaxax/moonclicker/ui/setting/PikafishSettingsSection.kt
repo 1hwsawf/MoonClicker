@@ -7,14 +7,23 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -32,6 +41,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -42,8 +53,6 @@ import com.xaxaxax.moonclicker.core.PikafishNnueManager
 import com.xaxaxax.moonclicker.core.PikafishNnueState
 import com.xaxaxax.moonclicker.core.ResumableMirrorDownloader
 import com.xaxaxax.moonclicker.script.ScriptSession
-import com.xaxaxax.moonclicker.ui.component.Section
-import com.xaxaxax.moonclicker.ui.theme.MonoFontFamily
 import com.xaxaxax.moonclicker.ui.theme.SuccessColor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -182,15 +191,16 @@ class PikafishSettingsViewModel @Inject constructor(
     }
 }
 
-/** 设置页的「皮卡鱼象棋引擎」区块：支持多镜像断点续传、SHA-256 校验、第三方直链、本地导入/导出与删除。 */
-@OptIn(ExperimentalLayoutApi::class)
+/** 紧凑卡片式「皮卡鱼引擎」区块：支持多镜像断点续传、SHA-256 校验、第三方直链、本地导入/导出与删除。 */
 @Composable
 fun PikafishSettingsSection(viewModel: PikafishSettingsViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsState()
     val message by viewModel.message.collectAsState()
     val context = LocalContext.current
+
     var confirmUninstall by remember { mutableStateOf(false) }
     var showCustomUrlDialog by remember { mutableStateOf(false) }
+    var showManageMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { viewModel.refresh() }
     LaunchedEffect(message) {
@@ -207,64 +217,326 @@ fun PikafishSettingsSection(viewModel: PikafishSettingsViewModel = hiltViewModel
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri -> uri?.let(viewModel::exportToUri) }
 
-    Section(name = "皮卡鱼象棋引擎 (Pikafish)") {
-        Text(
-            text = "内置 arm64 原生皮卡鱼 UCI 引擎，下载或导入 pikafish.nnue 权重后即可在 Lua 脚本中通过 uci.start() / uci.bestmove() 直接调用。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = if (state.hasNativeEngine) "原生引擎：已内置 (libpikafish.so)" else "原生引擎：未检测到 arm64 引擎文件",
-            style = MaterialTheme.typography.bodySmall,
-            color = if (state.hasNativeEngine) SuccessColor else MaterialTheme.colorScheme.error,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "保存位置：${state.targetFilePath}",
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = MonoFontFamily,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(
-                onClick = {
-                    copyTextToClipboard(context, "Pikafish Path", state.targetFilePath, "已复制皮卡鱼权重路径")
-                },
-            ) { Text("复制路径") }
+    CompactEngineCard {
+        when (val nnue = state.nnue) {
+            PikafishNnueState.NotInstalled,
+            is PikafishNnueState.Failed -> {
+                val isFailed = nnue is PikafishNnueState.Failed
+                val partialBytes = if (nnue is PikafishNnueState.Failed) nnue.partialBytes else state.partialBytes
+                val hasPartial = partialBytes > 0L
+                val subtitle = when {
+                    nnue is PikafishNnueState.Failed -> {
+                        val hint = if (hasPartial) "（断点 ${Formatter.formatShortFileSize(context, partialBytes)}）" else ""
+                        "下载失败：${nnue.reason}$hint"
+                    }
+                    hasPartial -> "未完成 · 已缓存 ${Formatter.formatShortFileSize(context, partialBytes)}"
+                    !state.hasNativeEngine -> "未检测到 arm64 原生引擎"
+                    else -> "未下载 · 约 48 MB"
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        MonochromeEngineIcon(icon = Icons.Outlined.Memory)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "皮卡鱼引擎",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isFailed || !state.hasNativeEngine) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Button(
+                            onClick = { viewModel.download() },
+                            contentPadding = CompactPrimaryButtonPadding,
+                            modifier = Modifier.height(34.dp),
+                        ) {
+                            Text(
+                                text = when {
+                                    hasPartial -> "续传"
+                                    isFailed -> "重试"
+                                    else -> "下载"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showManageMenu = true },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreHoriz,
+                                    contentDescription = "更多选项",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showManageMenu,
+                                onDismissRequest = { showManageMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("本地导入权重") },
+                                    onClick = {
+                                        showManageMenu = false
+                                        importLauncher.launch(arrayOf("*/*"))
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (state.customDownloadUrl.isNotBlank() || state.expectedSha256.isNotBlank()) {
+                                                "第三方地址/校验（已配置）"
+                                            } else {
+                                                "第三方地址/校验"
+                                            },
+                                        )
+                                    },
+                                    onClick = {
+                                        showManageMenu = false
+                                        showCustomUrlDialog = true
+                                    },
+                                )
+                                if (hasPartial) {
+                                    DropdownMenuItem(
+                                        text = { Text("清理断点缓存") },
+                                        onClick = {
+                                            showManageMenu = false
+                                            viewModel.clearPartialDownload()
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("复制路径") },
+                                    onClick = {
+                                        showManageMenu = false
+                                        copyTextToClipboard(context, "Pikafish Path", state.targetFilePath, "已复制皮卡鱼权重路径")
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            is PikafishNnueState.Downloading -> {
+                val downloaded = Formatter.formatShortFileSize(context, nnue.bytes)
+                val sizePart = if (nnue.total > 0L) {
+                    "$downloaded / ${Formatter.formatShortFileSize(context, nnue.total)}"
+                } else {
+                    downloaded
+                }
+                val mirrorPart = if (nnue.mirrorHost.isNotBlank()) {
+                    " · 线路 ${nnue.mirrorIndex}/${nnue.mirrorCount}"
+                } else {
+                    ""
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        MonochromeEngineIcon(icon = Icons.Outlined.Memory)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "皮卡鱼引擎",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "正在下载 $sizePart$mirrorPart",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = viewModel::cancelDownload,
+                        contentPadding = CompactPrimaryButtonPadding,
+                        modifier = Modifier.height(32.dp),
+                    ) {
+                        Text("暂停", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (nnue.total > 0L) {
+                    LinearProgressIndicator(
+                        progress = { (nnue.bytes.toFloat() / nnue.total).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            is PikafishNnueState.Installed -> {
+                val sizeLabel = Formatter.formatShortFileSize(context, nnue.sizeBytes)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    MonochromeEngineIcon(icon = Icons.Outlined.Memory)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "皮卡鱼引擎",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        EngineStatusBadge(
+                            text = if (state.hasNativeEngine) "已安装" else "缺原生库",
+                            color = if (state.hasNativeEngine) SuccessColor else MaterialTheme.colorScheme.error,
+                        )
+                        Text(
+                            text = sizeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        TextButton(
+                            onClick = {
+                                copyTextToClipboard(context, "Pikafish Path", state.targetFilePath, "已复制皮卡鱼权重路径")
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text("复制路径", style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (nnue.sha256.isNotBlank()) {
+                            Text(
+                                text = "SHA256 ${nnue.sha256.take(8)}…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    Box {
+                        CompactPillControl(
+                            text = "管理",
+                            trailingIcon = Icons.Default.MoreHoriz,
+                            onClick = { showManageMenu = true },
+                        )
+                        DropdownMenu(
+                            expanded = showManageMenu,
+                            onDismissRequest = { showManageMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (state.isVerifying) "校验中…" else "校验 SHA256") },
+                                enabled = !state.isVerifying,
+                                onClick = {
+                                    showManageMenu = false
+                                    viewModel.verifyIntegrity()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("导出权重") },
+                                onClick = {
+                                    showManageMenu = false
+                                    exportLauncher.launch("pikafish.nnue")
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("替换导入") },
+                                enabled = !state.isScriptRunning,
+                                onClick = {
+                                    showManageMenu = false
+                                    importLauncher.launch(arrayOf("*/*"))
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (state.customDownloadUrl.isNotBlank() || state.expectedSha256.isNotBlank()) {
+                                            "第三方地址/校验（已配置）"
+                                        } else {
+                                            "第三方地址/校验"
+                                        },
+                                    )
+                                },
+                                onClick = {
+                                    showManageMenu = false
+                                    showCustomUrlDialog = true
+                                },
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                                enabled = !state.isScriptRunning,
+                                onClick = {
+                                    showManageMenu = false
+                                    confirmUninstall = true
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
-        if (state.customDownloadUrl.isNotBlank()) {
+
+        if (state.customDownloadUrl.isNotBlank() && state.nnue !is PikafishNnueState.Downloading) {
             Text(
-                text = "第三方下载地址：${state.customDownloadUrl}",
-                style = MaterialTheme.typography.bodySmall,
+                text = "第三方源：${state.customDownloadUrl}",
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        if (state.expectedSha256.isNotBlank()) {
-            Text(
-                text = "期望 SHA-256：${state.expectedSha256.take(16)}…",
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = MonoFontFamily,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        PikafishNnueStatus(
-            state = state,
-            onDownload = { viewModel.download() },
-            onCancel = viewModel::cancelDownload,
-            onClearPartial = viewModel::clearPartialDownload,
-            onVerify = viewModel::verifyIntegrity,
-            onImport = { importLauncher.launch(arrayOf("*/*")) },
-            onExport = { exportLauncher.launch("pikafish.nnue") },
-            onEditCustomUrl = { showCustomUrlDialog = true },
-            onUninstall = { confirmUninstall = true },
-        )
     }
 
     if (showCustomUrlDialog) {
@@ -341,152 +613,4 @@ fun PikafishSettingsSection(viewModel: PikafishSettingsViewModel = hiltViewModel
             },
         )
     }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun PikafishNnueStatus(
-    state: PikafishSettingsUiState,
-    onDownload: () -> Unit,
-    onCancel: () -> Unit,
-    onClearPartial: () -> Unit,
-    onVerify: () -> Unit,
-    onImport: () -> Unit,
-    onExport: () -> Unit,
-    onEditCustomUrl: () -> Unit,
-    onUninstall: () -> Unit,
-) {
-    val context = LocalContext.current
-    Column(modifier = Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        when (val nnue = state.nnue) {
-            PikafishNnueState.NotInstalled -> {
-                val hasPartial = state.partialBytes > 0L
-                val statusText = if (hasPartial) {
-                    "权重文件：未安装（存在断点缓存 ${Formatter.formatShortFileSize(context, state.partialBytes)}）"
-                } else {
-                    "权重文件：未安装（约 48 MB，支持多镜像与断点续传）"
-                }
-                PikafishStatusText(statusText, MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Button(onClick = onDownload) {
-                        Text(if (hasPartial) "继续断点续传" else "下载 pikafish.nnue")
-                    }
-                    if (hasPartial) {
-                        OutlinedButton(onClick = onClearPartial) {
-                            Text("清理断点缓存")
-                        }
-                    }
-                    OutlinedButton(onClick = onImport) {
-                        Text("本地导入")
-                    }
-                    OutlinedButton(onClick = onEditCustomUrl) {
-                        Text("第三方地址/校验")
-                    }
-                }
-            }
-
-            is PikafishNnueState.Downloading -> {
-                val downloaded = Formatter.formatShortFileSize(context, nnue.bytes)
-                val sizePart = if (nnue.total > 0L) {
-                    "$downloaded / ${Formatter.formatShortFileSize(context, nnue.total)}"
-                } else {
-                    downloaded
-                }
-                val mirrorPart = if (nnue.mirrorHost.isNotBlank()) {
-                    " · 线路 ${nnue.mirrorIndex}/${nnue.mirrorCount} (${nnue.mirrorHost})"
-                } else {
-                    ""
-                }
-                val resumePart = if (nnue.resumedFromBytes > 0L) {
-                    " · 已续传 ${Formatter.formatShortFileSize(context, nnue.resumedFromBytes)}"
-                } else {
-                    ""
-                }
-                PikafishStatusText(
-                    "正在下载 pikafish.nnue（$sizePart$mirrorPart$resumePart）",
-                    MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (nnue.total > 0L) {
-                    LinearProgressIndicator(
-                        progress = { (nnue.bytes.toFloat() / nnue.total).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-                OutlinedButton(onClick = onCancel) {
-                    Text("暂停并保留断点")
-                }
-            }
-
-            is PikafishNnueState.Installed -> {
-                val sizeLabel = Formatter.formatShortFileSize(context, nnue.sizeBytes)
-                val digestPart = if (nnue.sha256.isNotBlank()) {
-                    " · SHA256 ${nnue.sha256.take(12)}…"
-                } else {
-                    ""
-                }
-                PikafishStatusText("权重已安装（$sizeLabel$digestPart）", SuccessColor)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OutlinedButton(onClick = onVerify, enabled = !state.isVerifying) {
-                        Text(if (state.isVerifying) "校验中…" else "校验 SHA256")
-                    }
-                    OutlinedButton(onClick = onExport) {
-                        Text("导出权重")
-                    }
-                    OutlinedButton(onClick = onImport, enabled = !state.isScriptRunning) {
-                        Text("替换导入")
-                    }
-                    OutlinedButton(onClick = onEditCustomUrl) {
-                        Text("第三方地址/校验")
-                    }
-                    OutlinedButton(onClick = onUninstall, enabled = !state.isScriptRunning) {
-                        Text("删除")
-                    }
-                }
-            }
-
-            is PikafishNnueState.Failed -> {
-                val partialHint = if (nnue.partialBytes > 0L) {
-                    "（已保留断点 ${Formatter.formatShortFileSize(context, nnue.partialBytes)}）"
-                } else {
-                    ""
-                }
-                PikafishStatusText("下载失败：${nnue.reason}$partialHint", MaterialTheme.colorScheme.error)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Button(onClick = onDownload) {
-                        Text(if (nnue.partialBytes > 0L) "断点续传重试" else "重试下载")
-                    }
-                    if (nnue.partialBytes > 0L) {
-                        OutlinedButton(onClick = onClearPartial) {
-                            Text("清理断点缓存")
-                        }
-                    }
-                    OutlinedButton(onClick = onImport) {
-                        Text("本地导入")
-                    }
-                    OutlinedButton(onClick = onEditCustomUrl) {
-                        Text("第三方地址/校验")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PikafishStatusText(text: String, color: androidx.compose.ui.graphics.Color) {
-    Text(text = text, style = MaterialTheme.typography.bodyLarge, color = color)
 }

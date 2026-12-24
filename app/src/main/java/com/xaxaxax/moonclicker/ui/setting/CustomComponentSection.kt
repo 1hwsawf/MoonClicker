@@ -9,22 +9,40 @@ import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,9 +55,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -50,8 +72,6 @@ import com.xaxaxax.moonclicker.core.ComponentOpState
 import com.xaxaxax.moonclicker.core.CustomComponent
 import com.xaxaxax.moonclicker.core.CustomComponentManager
 import com.xaxaxax.moonclicker.core.DownloadMirrorMode
-import com.xaxaxax.moonclicker.ui.component.Section
-import com.xaxaxax.moonclicker.ui.theme.MonoFontFamily
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -178,8 +198,7 @@ class CustomComponentViewModel @Inject constructor(
     }
 }
 
-/** 扩展组件与引擎的统一国内镜像 / 第三方源切换区块。 */
-@OptIn(ExperimentalLayoutApi::class)
+/** 扩展组件与引擎的统一国内镜像 / 第三方源切换行（紧凑单行布局，严格沿用应用主题配色）。 */
 @Composable
 fun ComponentMirrorSettingsSection(
     viewModel: CustomComponentViewModel = hiltViewModel(),
@@ -188,44 +207,142 @@ fun ComponentMirrorSettingsSection(
     val message by viewModel.message.collectAsState()
     val context = LocalContext.current
 
+    var showMirrorMenu by remember { mutableStateOf(false) }
+    var showMirrorInfoDialog by remember { mutableStateOf(false) }
+
     LaunchedEffect(message) {
         val text = message ?: return@LaunchedEffect
         Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
         viewModel.consumeMessage()
     }
 
-    Section(name = "下载源与国内加速线路") {
-        Text(
-            text = "国内网络直连 GitHub 常出现超时，默认优先通过国内加速镜像拉取，也可在下方为 OCR 或皮卡鱼引擎单独填写第三方直链地址。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            DownloadMirrorMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = state.mirrorMode == mode,
-                    onClick = { viewModel.setMirrorMode(mode) },
-                    label = { Text(mode.label) },
+            Text(
+                text = "下载源",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            IconButton(
+                onClick = { showMirrorInfoDialog = true },
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Info,
+                    contentDescription = "下载源说明",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
-        Text(
-            text = state.mirrorMode.description,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(top = 4.dp),
+
+        Box {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable { showMirrorMenu = true },
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = state.mirrorMode.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            DropdownMenu(
+                expanded = showMirrorMenu,
+                onDismissRequest = { showMirrorMenu = false },
+            ) {
+                DownloadMirrorMode.entries.forEach { mode ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (state.mirrorMode == mode) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                                Text(
+                                    text = mode.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        trailingIcon = if (state.mirrorMode == mode) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            showMirrorMenu = false
+                            viewModel.setMirrorMode(mode)
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showMirrorInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showMirrorInfoDialog = false },
+            title = { Text("下载源与国内加速线路") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "国内网络直连 GitHub 常出现超时，默认优先通过国内加速镜像拉取，也可在下方为 OCR 或皮卡鱼引擎单独填写第三方直链地址。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "当前线路：${state.mirrorMode.label}\n${state.mirrorMode.description}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMirrorInfoDialog = false }) {
+                    Text("知道了")
+                }
+            },
         )
     }
 }
 
-/** 自定义插件与扩展组件区块：支持 ZIP / URL / 单文件导入、查看位置、导出与删除。 */
-@OptIn(ExperimentalLayoutApi::class)
+/** 自定义插件与扩展组件紧凑卡片：支持 ZIP / URL / 单文件导入、复制路径、导出与删除。 */
 @Composable
 fun CustomComponentSection(
     viewModel: CustomComponentViewModel = hiltViewModel(),
@@ -233,6 +350,7 @@ fun CustomComponentSection(
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
 
+    var showImportMenu by remember { mutableStateOf(false) }
     var showUrlImportDialog by remember { mutableStateOf(false) }
     var pendingExportComponent by remember { mutableStateOf<CustomComponent?>(null) }
     var pendingDeleteComponent by remember { mutableStateOf<CustomComponent?>(null) }
@@ -257,148 +375,208 @@ fun CustomComponentSection(
 
     val isBusy = state.opState is ComponentOpState.Working
 
-    Section(name = "自定义插件与扩展组件 (${state.components.size})") {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "支持导入自定义 Lua 扩展库、模型文件、资源包或第三方插件，所有文件保存在独立目录中，可随时查看路径、导出备份或删除。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
+    CompactEngineCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = !isBusy) { showImportMenu = true },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f),
             ) {
-                Text(
-                    text = "保存目录：${state.rootDirPath}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = MonoFontFamily,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = {
-                        copyTextToClipboard(context, "Components Dir", state.rootDirPath, "已复制组件目录路径")
-                    },
-                ) { Text("复制路径") }
-            }
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Button(
-                    enabled = !isBusy,
-                    onClick = { zipImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
-                ) { Text("ZIP 导入") }
-                OutlinedButton(
-                    enabled = !isBusy,
-                    onClick = { showUrlImportDialog = true },
-                ) { Text("URL 导入") }
-                OutlinedButton(
-                    enabled = !isBusy,
-                    onClick = { fileImportLauncher.launch(arrayOf("*/*")) },
-                ) { Text("单文件导入") }
-            }
-
-            when (val op = state.opState) {
-                is ComponentOpState.Working -> {
-                    val progressText = if (op.total > 0L) {
-                        "${op.message} (${Formatter.formatShortFileSize(context, op.bytes)} / ${Formatter.formatShortFileSize(context, op.total)})"
-                    } else if (op.bytes > 0L) {
-                        "${op.message} (${Formatter.formatShortFileSize(context, op.bytes)})"
-                    } else {
-                        op.message
-                    }
-                    Text(text = progressText, style = MaterialTheme.typography.bodySmall)
-                    if (op.total > 0L) {
-                        LinearProgressIndicator(
-                            progress = { (op.bytes.toFloat() / op.total).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
+                MonochromeEngineIcon(icon = Icons.Outlined.Extension)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "自定义组件与插件",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        if (state.components.isNotEmpty()) {
+                            EngineStatusBadge(
+                                text = "${state.components.size}",
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    if (state.components.isNotEmpty()) {
+                        Text(
+                            text = "已导入 ${state.components.size} 项扩展",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
-                is ComponentOpState.Failed -> {
+            }
+
+            Box {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 8.dp, top = 4.dp, bottom = 4.dp),
+                ) {
                     Text(
-                        text = "操作失败：${op.reason}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        text = "导入",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "导入组件",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
-                ComponentOpState.Idle -> {}
-            }
 
-            if (state.components.isEmpty()) {
+                DropdownMenu(
+                    expanded = showImportMenu,
+                    onDismissRequest = { showImportMenu = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("ZIP 压缩包导入") },
+                        enabled = !isBusy,
+                        onClick = {
+                            showImportMenu = false
+                            zipImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("URL 链接导入") },
+                        enabled = !isBusy,
+                        onClick = {
+                            showImportMenu = false
+                            showUrlImportDialog = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("单文件导入") },
+                        enabled = !isBusy,
+                        onClick = {
+                            showImportMenu = false
+                            fileImportLauncher.launch(arrayOf("*/*"))
+                        },
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("复制组件目录路径") },
+                        onClick = {
+                            showImportMenu = false
+                            copyTextToClipboard(context, "Components Dir", state.rootDirPath, "已复制组件目录路径")
+                        },
+                    )
+                }
+            }
+        }
+
+        when (val op = state.opState) {
+            is ComponentOpState.Working -> {
+                val progressText = if (op.total > 0L) {
+                    "${op.message} (${Formatter.formatShortFileSize(context, op.bytes)} / ${Formatter.formatShortFileSize(context, op.total)})"
+                } else if (op.bytes > 0L) {
+                    "${op.message} (${Formatter.formatShortFileSize(context, op.bytes)})"
+                } else {
+                    op.message
+                }
                 Text(
-                    text = "暂无自定义插件或扩展组件，可点击上方按钮通过 ZIP、URL 或单文件导入。",
+                    text = progressText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
                 )
-            } else {
-                state.components.forEach { comp ->
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                if (op.total > 0L) {
+                    LinearProgressIndicator(
+                        progress = { (op.bytes.toFloat() / op.total).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+            is ComponentOpState.Failed -> {
+                Text(
+                    text = "操作失败：${op.reason}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            ComponentOpState.Idle -> {}
+        }
+
+        if (state.components.isNotEmpty()) {
+            state.components.forEach { comp ->
+                var showItemMenu by remember(comp.id) { mutableStateOf(false) }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "${comp.name}  v${comp.version}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${comp.fileCount} 个文件 · ${Formatter.formatShortFileSize(context, comp.sizeBytes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { showItemMenu = true },
+                            modifier = Modifier.size(32.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "${comp.name}  v${comp.version}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = "${comp.fileCount} 个文件 · ${Formatter.formatShortFileSize(context, comp.sizeBytes)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (comp.description.isNotBlank()) {
-                                Text(
-                                    text = comp.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Text(
-                                text = "位置：${comp.dirPath}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = MonoFontFamily,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Icon(
+                                imageVector = Icons.Default.MoreHoriz,
+                                contentDescription = "管理组件",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
                             )
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                TextButton(
-                                    onClick = {
-                                        copyTextToClipboard(context, comp.name, comp.dirPath, "已复制组件目录路径")
-                                    },
-                                ) { Text("复制路径") }
-                                TextButton(
-                                    enabled = !isBusy,
-                                    onClick = {
-                                        pendingExportComponent = comp
-                                        exportZipLauncher.launch("${comp.id}.zip")
-                                    },
-                                ) { Text("导出 ZIP") }
-                                TextButton(
-                                    enabled = !isBusy,
-                                    onClick = { pendingDeleteComponent = comp },
-                                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
-                            }
+                        }
+                        DropdownMenu(
+                            expanded = showItemMenu,
+                            onDismissRequest = { showItemMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("复制路径") },
+                                onClick = {
+                                    showItemMenu = false
+                                    copyTextToClipboard(context, comp.name, comp.dirPath, "已复制组件目录路径")
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("导出 ZIP") },
+                                enabled = !isBusy,
+                                onClick = {
+                                    showItemMenu = false
+                                    pendingExportComponent = comp
+                                    exportZipLauncher.launch("${comp.id}.zip")
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                                enabled = !isBusy,
+                                onClick = {
+                                    showItemMenu = false
+                                    pendingDeleteComponent = comp
+                                },
+                            )
                         }
                     }
                 }
@@ -487,6 +665,115 @@ fun CustomComponentSection(
         )
     }
 }
+
+/** 扩展组件与引擎页共享的紧凑描边卡片，严格沿用当前主题 surface/outline 配色。 */
+@Composable
+internal fun CompactEngineCard(
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    OutlinedCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content,
+        )
+    }
+}
+
+/** 无彩色单色图标容器：仅使用中性表面底色与 onSurfaceVariant 图标色，不引入额外彩色。 */
+@Composable
+internal fun MonochromeEngineIcon(icon: ImageVector) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+/** 紧凑圆角胶囊操作按钮（如「线程数: 4 ▾」「管理 ⋯」），完全使用主题色。 */
+@Composable
+internal fun CompactPillControl(
+    text: String,
+    trailingIcon: ImageVector,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                },
+            )
+            Icon(
+                imageVector = trailingIcon,
+                contentDescription = null,
+                tint = if (enabled) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                },
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+/** 紧凑状态徽标（如「已安装 v1」），自动使用传入语义色的 14% 浅底与原色文字。 */
+@Composable
+internal fun EngineStatusBadge(
+    text: String,
+    color: Color,
+) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = color.copy(alpha = 0.14f),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+internal val CompactPrimaryButtonPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
 
 internal fun copyTextToClipboard(context: Context, label: String, value: String, toastText: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager

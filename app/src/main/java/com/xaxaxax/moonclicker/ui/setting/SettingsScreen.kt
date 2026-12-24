@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -881,11 +882,11 @@ private fun SettingsCategoryContent(
 
                     SettingsCategory.COMPONENTS_AND_ENGINES -> {
                         item { mirrorSection() }
-                        item { HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+                        item { Spacer(modifier = Modifier.height(6.dp)) }
                         item { ocrSection() }
-                        item { HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+                        item { Spacer(modifier = Modifier.height(10.dp)) }
                         item { pikafishSection() }
-                        item { HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+                        item { Spacer(modifier = Modifier.height(10.dp)) }
                         item { customComponentSection() }
                     }
 

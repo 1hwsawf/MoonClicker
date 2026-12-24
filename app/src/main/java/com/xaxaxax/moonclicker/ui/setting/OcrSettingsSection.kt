@@ -5,16 +5,25 @@ import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -33,6 +42,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -44,9 +55,7 @@ import com.xaxaxax.moonclicker.core.OcrManager
 import com.xaxaxax.moonclicker.ocr.OcrCalibrator
 import com.xaxaxax.moonclicker.ocr.OcrPackState
 import com.xaxaxax.moonclicker.script.ScriptSession
-import com.xaxaxax.moonclicker.ui.component.Section
 import com.xaxaxax.moonclicker.ui.component.SingleChoiceDialog
-import com.xaxaxax.moonclicker.ui.theme.MonoFontFamily
 import com.xaxaxax.moonclicker.ui.theme.SuccessColor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -164,15 +173,18 @@ class OcrSettingsViewModel @Inject constructor(
     }
 }
 
-/** 設定頁的「文字辨識」區塊：支持国内镜像/第三方 URL 下载、本地 ZIP 导入、导出备份、路径查看与删除。 */
-@OptIn(ExperimentalLayoutApi::class)
+/** 紧凑卡片式「文字识别 (OCR)」区块：严格沿用应用主题配色与无彩色单色图标。 */
 @Composable
 fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsState()
     val message by viewModel.message.collectAsState()
     val context = LocalContext.current
+    val resources = LocalResources.current
+
     var confirmUninstall by remember { mutableStateOf(false) }
     var showCustomUrlDialog by remember { mutableStateOf(false) }
+    var showThreadsDialog by remember { mutableStateOf(false) }
+    var showManageMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(message) {
         val text = message ?: return@LaunchedEffect
@@ -188,52 +200,369 @@ fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
         contract = ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri -> uri?.let(viewModel::exportZipUri) }
 
-    Section(name = stringResource(R.string.settings_ocr)) {
-        Text(
-            text = stringResource(R.string.settings_ocr_desc),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+    val threadAutoLabel = if (state.calibratedThreads > 0) {
+        stringResource(R.string.settings_ocr_threads_auto_value, state.calibratedThreads)
+    } else {
+        stringResource(R.string.settings_ocr_threads_auto)
+    }
+    val threadChipLabel = if (state.threads == 0) {
+        if (state.calibratedThreads > 0) "线程数: ${state.calibratedThreads}" else "线程数: 自动"
+    } else {
+        "线程数: ${state.threads}"
+    }
+
+    CompactEngineCard {
+        when (val pack = state.pack) {
+            is OcrPackState.Installed -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    MonochromeEngineIcon(icon = Icons.Outlined.DocumentScanner)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_ocr),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        EngineStatusBadge(
+                            text = "已安装 v${pack.version}",
+                            color = SuccessColor,
+                        )
+                        Text(
+                            text = "39 MB",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        CompactPillControl(
+                            text = threadChipLabel,
+                            trailingIcon = Icons.Default.ArrowDropDown,
+                            onClick = { showThreadsDialog = true },
+                        )
+                        TextButton(
+                            onClick = {
+                                copyTextToClipboard(context, "OCR Path", state.storageDirPath, "已复制 OCR 保存路径")
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text("复制路径", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+
+                    Box {
+                        CompactPillControl(
+                            text = "管理",
+                            trailingIcon = Icons.Default.MoreHoriz,
+                            onClick = { showManageMenu = true },
+                        )
+                        DropdownMenu(
+                            expanded = showManageMenu,
+                            onDismissRequest = { showManageMenu = false },
+                        ) {
+                            val isCalibrating = state.calibration == OcrCalibrationState.Running
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.settings_ocr_recalibrate)) },
+                                enabled = !isCalibrating && !state.isScriptRunning,
+                                onClick = {
+                                    showManageMenu = false
+                                    viewModel.recalibrate()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("导出 ZIP") },
+                                onClick = {
+                                    showManageMenu = false
+                                    exportZipLauncher.launch("ocr-pack-arm64-v8a.zip")
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("重新导入") },
+                                enabled = !state.isScriptRunning,
+                                onClick = {
+                                    showManageMenu = false
+                                    importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (state.customDownloadUrl.isNotBlank()) "第三方地址（已配置）" else "第三方地址")
+                                },
+                                onClick = {
+                                    showManageMenu = false
+                                    showCustomUrlDialog = true
+                                },
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.settings_ocr_uninstall),
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                },
+                                enabled = !state.isScriptRunning,
+                                onClick = {
+                                    showManageMenu = false
+                                    confirmUninstall = true
+                                },
+                            )
+                        }
+                    }
+                }
+
+                if (state.customDownloadUrl.isNotBlank()) {
+                    Text(
+                        text = "第三方源：${state.customDownloadUrl}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                val calRunning = state.calibration == OcrCalibrationState.Running
+                val calNote = when (val calibration = state.calibration) {
+                    OcrCalibrationState.Running -> stringResource(R.string.settings_ocr_calibrating)
+                    is OcrCalibrationState.Done -> calibration.results.joinToString(" · ") {
+                        resources.getString(R.string.settings_ocr_calibration_result, it.threads, it.millis.toInt())
+                    }
+                    is OcrCalibrationState.Failed -> stringResource(R.string.settings_ocr_calibration_failed, calibration.reason)
+                    OcrCalibrationState.Idle -> null
+                }
+                if (calRunning) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                if (calNote != null) {
+                    Text(
+                        text = calNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.calibration is OcrCalibrationState.Failed) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+
+            OcrPackState.NotInstalled,
+            is OcrPackState.Failed,
+            is OcrPackState.Unsupported -> {
+                val isFailed = pack is OcrPackState.Failed
+                val isUnsupported = pack is OcrPackState.Unsupported
+                val subtitle = when (pack) {
+                    is OcrPackState.Failed -> stringResource(R.string.settings_ocr_failed, pack.reason)
+                    is OcrPackState.Unsupported -> stringResource(R.string.settings_ocr_unsupported, pack.abi)
+                    else -> "未下载 · 约 39 MB"
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        MonochromeEngineIcon(icon = Icons.Outlined.DocumentScanner)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = stringResource(R.string.settings_ocr),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isFailed || isUnsupported) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    if (!isUnsupported) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Button(
+                                onClick = { viewModel.download() },
+                                contentPadding = CompactPrimaryButtonPadding,
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Text(
+                                    text = if (isFailed) "重试" else "下载",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { showManageMenu = true },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreHoriz,
+                                        contentDescription = "更多选项",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showManageMenu,
+                                    onDismissRequest = { showManageMenu = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("导入 ZIP") },
+                                        onClick = {
+                                            showManageMenu = false
+                                            importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(if (state.customDownloadUrl.isNotBlank()) "第三方地址（已配置）" else "第三方地址")
+                                        },
+                                        onClick = {
+                                            showManageMenu = false
+                                            showCustomUrlDialog = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("复制路径") },
+                                        onClick = {
+                                            showManageMenu = false
+                                            copyTextToClipboard(context, "OCR Path", state.storageDirPath, "已复制 OCR 保存路径")
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            is OcrPackState.Downloading -> {
+                val downloaded = Formatter.formatShortFileSize(context, pack.bytes)
+                val statusLabel = if (pack.total > 0) {
+                    stringResource(
+                        R.string.settings_ocr_downloading_of,
+                        downloaded,
+                        Formatter.formatShortFileSize(context, pack.total),
+                    )
+                } else {
+                    stringResource(R.string.settings_ocr_downloading, downloaded)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        MonochromeEngineIcon(icon = Icons.Outlined.DocumentScanner)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = stringResource(R.string.settings_ocr),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = viewModel::cancelDownload,
+                        contentPadding = CompactPrimaryButtonPadding,
+                        modifier = Modifier.height(32.dp),
+                    ) {
+                        Text(stringResource(R.string.common_cancel), style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (pack.total > 0) {
+                    LinearProgressIndicator(
+                        progress = { (pack.bytes.toFloat() / pack.total).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            OcrPackState.Verifying -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    MonochromeEngineIcon(icon = Icons.Outlined.DocumentScanner)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(R.string.settings_ocr),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_ocr_verifying),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+
+    if (showThreadsDialog) {
+        val options = listOf(0) + OcrCalibrator.CANDIDATES
+        SingleChoiceDialog(
+            title = stringResource(R.string.settings_ocr_threads),
+            values = options,
+            selected = state.threads,
+            transform = { threads -> if (threads == 0) threadAutoLabel else threads.toString() },
+            onSelect = viewModel::setThreads,
+            onDismiss = { showThreadsDialog = false },
         )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "保存位置：${state.storageDirPath}",
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = MonoFontFamily,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(
-                onClick = {
-                    copyTextToClipboard(context, "OCR Path", state.storageDirPath, "已复制 OCR 保存路径")
-                },
-            ) { Text("复制路径") }
-        }
-        if (state.customDownloadUrl.isNotBlank()) {
-            Text(
-                text = "第三方下载地址：${state.customDownloadUrl}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-        OcrPackStatus(
-            state = state,
-            onDownload = { viewModel.download() },
-            onCancel = viewModel::cancelDownload,
-            onImportZip = { importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
-            onExportZip = { exportZipLauncher.launch("ocr-pack-arm64-v8a.zip") },
-            onEditCustomUrl = { showCustomUrlDialog = true },
-            onUninstall = { confirmUninstall = true },
-        )
-        if (state.pack is OcrPackState.Installed) {
-            OcrThreadsSettingItem(state = state, onChange = viewModel::setThreads)
-            OcrCalibration(state = state, onRecalibrate = viewModel::recalibrate)
-        }
     }
 
     if (showCustomUrlDialog) {
@@ -293,187 +622,5 @@ fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
                 TextButton(onClick = { confirmUninstall = false }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun OcrPackStatus(
-    state: OcrSettingsUiState,
-    onDownload: () -> Unit,
-    onCancel: () -> Unit,
-    onImportZip: () -> Unit,
-    onExportZip: () -> Unit,
-    onEditCustomUrl: () -> Unit,
-    onUninstall: () -> Unit,
-) {
-    val context = LocalContext.current
-    Column(modifier = Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        when (val pack = state.pack) {
-            is OcrPackState.Unsupported -> StatusText(
-                stringResource(R.string.settings_ocr_unsupported, pack.abi), MaterialTheme.colorScheme.error,
-            )
-
-            OcrPackState.NotInstalled -> {
-                StatusText(stringResource(R.string.settings_ocr_not_installed), MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Button(onClick = onDownload) {
-                        Text(stringResource(R.string.settings_ocr_download))
-                    }
-                    OutlinedButton(onClick = onImportZip) {
-                        Text("导入 ZIP")
-                    }
-                    OutlinedButton(onClick = onEditCustomUrl) {
-                        Text("第三方地址")
-                    }
-                }
-            }
-
-            is OcrPackState.Downloading -> {
-                val downloaded = Formatter.formatShortFileSize(context, pack.bytes)
-                StatusText(
-                    if (pack.total > 0) {
-                        stringResource(
-                            R.string.settings_ocr_downloading_of, downloaded,
-                            Formatter.formatShortFileSize(context, pack.total),
-                        )
-                    } else {
-                        stringResource(R.string.settings_ocr_downloading, downloaded)
-                    },
-                    MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (pack.total > 0) {
-                    LinearProgressIndicator(
-                        progress = { (pack.bytes.toFloat() / pack.total).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-                OutlinedButton(onClick = onCancel) { Text(stringResource(R.string.common_cancel)) }
-            }
-
-            OcrPackState.Verifying -> {
-                StatusText(stringResource(R.string.settings_ocr_verifying), MaterialTheme.colorScheme.onSurfaceVariant)
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-
-            is OcrPackState.Installed -> {
-                StatusText(stringResource(R.string.settings_ocr_installed, pack.version), SuccessColor)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OutlinedButton(onClick = onExportZip) {
-                        Text("导出 ZIP")
-                    }
-                    OutlinedButton(onClick = onImportZip, enabled = !state.isScriptRunning) {
-                        Text("重新导入")
-                    }
-                    OutlinedButton(onClick = onEditCustomUrl) {
-                        Text("第三方地址")
-                    }
-                    OutlinedButton(onClick = onUninstall, enabled = !state.isScriptRunning) {
-                        Text(stringResource(R.string.settings_ocr_uninstall))
-                    }
-                }
-            }
-
-            is OcrPackState.Failed -> {
-                StatusText(stringResource(R.string.settings_ocr_failed, pack.reason), MaterialTheme.colorScheme.error)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Button(onClick = onDownload) {
-                        Text(stringResource(R.string.settings_ocr_retry))
-                    }
-                    OutlinedButton(onClick = onImportZip) {
-                        Text("导入 ZIP")
-                    }
-                    OutlinedButton(onClick = onEditCustomUrl) {
-                        Text("第三方地址")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatusText(text: String, color: androidx.compose.ui.graphics.Color) {
-    Text(text = text, style = MaterialTheme.typography.bodyLarge, color = color)
-}
-
-@Composable
-private fun OcrThreadsSettingItem(state: OcrSettingsUiState, onChange: (Int) -> Unit) {
-    val auto = if (state.calibratedThreads > 0) {
-        stringResource(R.string.settings_ocr_threads_auto_value, state.calibratedThreads)
-    } else {
-        stringResource(R.string.settings_ocr_threads_auto)
-    }
-    val options = listOf(0) + OcrCalibrator.CANDIDATES
-    val label = { threads: Int -> if (threads == 0) auto else threads.toString() }
-    var showDialog by remember { mutableStateOf(false) }
-    val title = stringResource(R.string.settings_ocr_threads)
-
-    if (showDialog) {
-        SingleChoiceDialog(
-            title = title,
-            values = options,
-            selected = state.threads,
-            transform = label,
-            onSelect = onChange,
-            onDismiss = { showDialog = false },
-        )
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { showDialog = true }
-            .padding(vertical = 12.dp),
-    ) {
-        Text(text = title, style = MaterialTheme.typography.bodyLarge)
-        Text(
-            text = label(state.threads),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun OcrCalibration(state: OcrSettingsUiState, onRecalibrate: () -> Unit) {
-    val resources = LocalResources.current
-    val running = state.calibration == OcrCalibrationState.Running
-    Column(modifier = Modifier.padding(vertical = 8.dp)) {
-        OutlinedButton(onClick = onRecalibrate, enabled = !running && !state.isScriptRunning) {
-            Text(stringResource(R.string.settings_ocr_recalibrate))
-        }
-        val note = when (val calibration = state.calibration) {
-            OcrCalibrationState.Running -> stringResource(R.string.settings_ocr_calibrating)
-            is OcrCalibrationState.Done -> calibration.results.joinToString("\n") {
-                resources.getString(R.string.settings_ocr_calibration_result, it.threads, it.millis.toInt())
-            }
-            is OcrCalibrationState.Failed -> stringResource(R.string.settings_ocr_calibration_failed, calibration.reason)
-            OcrCalibrationState.Idle -> if (state.isScriptRunning) stringResource(R.string.settings_ocr_calibration_script_running) else null
-        }
-        if (running) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-        if (note != null) {
-            Text(
-                text = note,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (state.calibration is OcrCalibrationState.Failed) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        }
     }
 }
