@@ -41,7 +41,7 @@
 - [x] **M3-6 [P0] 多点找色快捷封装与色差工具 (`color.*`)**：支持 `0xRRGGBB` 十六进制、大漠/按键精灵风格偏移字符串与色差计算。
 - [x] **M3-7 [P0] 中文与 Emoji 文本输入增强 (`input.type`)**：通过无障碍 `ACTION_SET_TEXT` 或剪贴板粘贴突破 `input text` 仅支持 ASCII 的限制。
 - [ ] **M3-8 [P1] `app.*` 应用控制扩展**：新增 `app.current`（前台包名/Activity）、`app.force_stop`（强停应用）与已安装应用查询。
-- [ ] **M3-9 [P1] `device.*` 系统状态与控制扩展**：新增亮灭屏/锁屏检测、音量/亮度读写、网络类型查询与本地提示音播放。
+- [x] **M3-9 [P1] `device.*` 系统状态与控制扩展**：新增亮灭屏/锁屏检测、音量/亮度读写、网络类型查询与本地提示音播放。
 - [ ] **M3-10 [P1] `fs.*` 沙盒文件读写模块**：基于 `SafePath` 限制在脚本目录内，提供安全二进制/文本读写、列目录、文件哈希与 ZIP 解压。
 - [x] **M3-11 [P1] `http.*` 高级网络能力扩展**（v1.1.83 已上线：新增纯 Kotlin 零依赖 `ScriptHttpClient` 并接入 `ScriptHost.httpRequest`，向后兼容既有 `http.*` API 同时支持独立连接/读取超时、`X-MC-Download-To` 沙盒流式原子下载、`X-MC-Multipart-File` 表单文件上传、`<scriptDir>/.moonclicker_cookies.json` Cookie 持久化与对称清空、`X-MC-Proxy` HTTP/SOCKS/直连代理配置及取消令牌即时中断，附基于本地 HttpServer 的端到端契约单测）：支持自定义超时、流式文件下载/multipart 上传、Cookie 持久化与代理配置。
 - [x] **M3-12 [P1] 脚本生命周期钩子 (`on_stop` / `on_pause` / `on_error`)**（v1.1.82 已上线：新增 `ScriptLifecycleHookParser` 与 `ScriptLifecycleHookDispatcher` 并全链路接入 `ScriptSession` 暂停/恢复/停止/异常退出事件，支持 `-- @hook` 与 `-- @on_stop`/`@on_pause`/`@on_resume`/`@on_error` 声明式钩子执行系统通知、HTTP/HTTPS Webhook、私有 KV 写入与对称清理、日志落盘及 `_lifecycle.*` 状态快照持久化，附端到端契约单测）：允许脚本在停止、暂停或异常退出前执行清理或通知。

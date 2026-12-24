@@ -292,6 +292,7 @@ internal class ScriptHost(
     fun cancelActiveCalls() {
         cancellationToken.cancel()
         runCatching { uciManager.close() }.onFailure { Timber.w(it, "cancelActiveCalls uciManager.close failed") }
+        runCatching { deviceBridge.close() }.onFailure { Timber.w(it, "cancelActiveCalls deviceBridge.close failed") }
     }
 
     /** 供 Lua `data.*` 读写本地持久化 KV 存储（UTF-8 JSON 协议）。 */
@@ -312,6 +313,7 @@ internal class ScriptHost(
 
     override fun close() {
         runCatching { uciManager.close() }.onFailure { Timber.e(it, "uciManager.close failed") }
+        runCatching { deviceBridge.close() }.onFailure { Timber.e(it, "deviceBridge.close failed") }
         lastPoint.keys.toList().forEach { pointerId ->
             runCatching { pointerUp(pointerId) }.onFailure { Timber.e(it, "pointerUp($pointerId) failed") }
         }

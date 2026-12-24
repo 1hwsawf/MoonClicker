@@ -1022,3 +1022,11 @@
   - `bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `ScriptHttpClientTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。
 - **【遗留/下一步建议】**
   - 继续评估剩余纯 Kotlin 路线图项或将 `ScreenOffAfkManager` 与 `GlesDistributor` 低功耗状态打通。
+
+### 2026-12-24 21:05 — M3-9 [P1] `device.*` 系统状态与控制扩展（`v1.1.85` / `VERSION_CODE=87`）
+- **背景与目标**：`AUDIT_BACKLOG.md` 存量缺陷已全部清零，按路线图推进 `AI_ROADMAP.md` M3-9，为 `DeviceBridge` 补齐亮灭屏/锁屏检测、音量与亮度对称读写、网络类型查询及本地提示音播放/停止能力，同时保持既有 `device.*` API 与 JSON 契约 100% 向后兼容。
+- **核心改动**：
+  1. 扩展 `engine/.../script/DeviceBridge.kt`：引入可测试 `DeviceSystemAdapter` 与 `AndroidDeviceSystemAdapter`，新增 `screen_state`（亮屏/锁屏检测）、`get_volume` / `set_volume`（多音频流别名、百分比与原始档位、返回 `previous_volume` 支持对称恢复）、`get_brightness` / `set_brightness`（手动/自动亮度模式、百分比/0..255、写入前校验 `WRITE_SETTINGS` 权限防崩溃）、`network`（WiFi/蜂窝/以太网/VPN/离线与计费/连通校验）、`beep` / `play_tone` 与对称 `stop_tone`（`ToneGenerator` 播放与自动释放）。
+  2. 更新 `engine/.../script/ScriptHost.kt`：在 `cancelActiveCalls()` 与 `close()` 中对称调用 `deviceBridge.close()`，确保脚本停止或强停时立即停止提示音并释放音频资源。
+  3. 新增 `app/src/test/.../script/DeviceBridgeExtendedTest.kt`：完整覆盖亮灭屏、音量/亮度读写与权限拦截、网络类型、提示音播放/停止/释放及空上下文降级的端到端契约单测。
+- **验证结果**：`bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `DeviceBridgeExtendedTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。
