@@ -25,6 +25,7 @@ import com.xaxaxax.moonclicker.script.LuaSyntaxChecker
 import com.xaxaxax.moonclicker.script.LuaSyntaxResult
 import com.xaxaxax.moonclicker.script.ScriptAssetRepository
 import com.xaxaxax.moonclicker.script.TemplateRoi
+import com.xaxaxax.moonclicker.vision.DisplayCalibrationCoordinator
 import com.xaxaxax.moonclicker.vision.DisplayCoordinateGeometry
 import com.xaxaxax.moonclicker.vision.MultiColorVerifier
 import java.util.UUID
@@ -98,10 +99,11 @@ fun Route.mcpRoutes(
     crashReportController: CrashReportController? = null,
     displayPreflightController: DisplayPreflightController? = null,
     auditStore: McpAuditStore? = null,
+    calibrationCoordinator: DisplayCalibrationCoordinator? = null,
     onScriptSourceChanged: (String) -> Unit = {},
     onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, runHistoryController, crashReportController, displayPreflightController, auditStore, onScriptSourceChanged, onTemplateChanged)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, runHistoryController, crashReportController, displayPreflightController, auditStore, calibrationCoordinator, onScriptSourceChanged, onTemplateChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -208,6 +210,7 @@ private class McpTools(
     private val crashReportController: CrashReportController? = null,
     private val displayPreflightController: DisplayPreflightController? = null,
     private val auditStore: McpAuditStore? = null,
+    private val calibrationCoordinator: DisplayCalibrationCoordinator? = null,
     private val onScriptSourceChanged: (String) -> Unit = {},
     private val onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
@@ -1378,6 +1381,24 @@ private class McpTools(
                         "[COORD] Point ($x,$y) out of bounds on display#${display.id} (${display.width}x${display.height})",
                     )
                 }
+            }
+            calibrationCoordinator?.let { coord ->
+                coord.stateFor(displayId)?.let { st ->
+                    sb.appendLine(
+                        "calibrationBaseline=${st.baseline.logicalWidth}x${st.baseline.logicalHeight}@rot${st.baseline.normalizedRotation} " +
+                            "calibrationCurrent=${st.current.logicalWidth}x${st.current.logicalHeight}@rot${st.current.normalizedRotation} " +
+                            "calibrationDeltaQuarterTurns=${st.rotationDeltaQuarterTurns} calibrationCount=${st.calibrationCount}",
+                    )
+                    if (x != null && y != null && w != null && h != null) {
+                        coord.recalibrateRoi(displayId, TemplateRoi(x, y, w, h))?.let { r ->
+                            sb.appendLine("recalibratedRoi=${r.x},${r.y},${r.w},${r.h}")
+                        }
+                    } else if (x != null && y != null) {
+                        val pt = coord.recalibratePoint(displayId, x, y)
+                        sb.appendLine("recalibratedPoint=${pt.x},${pt.y}")
+                    }
+                }
+                sb.appendLine("calibrationHistoryCount=${coord.readHistory(limit = 100).size}")
             }
             text(sb.toString().trimEnd())
         }

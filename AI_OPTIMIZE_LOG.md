@@ -919,3 +919,22 @@
   3. **新增/编辑变量规则弹窗（方案 #04）**：改为顶部「关闭 + 标题 + 保存」操作栏、变量名/显示名称并排双列、四等分分段类型选择器（`数值 / 开关 / 文本 / 选项` 永不裁切）及底部「参数页实时预览」卡片。
 - **修改文件**：`ScriptsScreen.kt`, `ScriptDetailScreen.kt`, `version.properties`, `AI_OPTIMIZE_LOG.md`
 - **验证结果**：`scripts/verify_gates.sh` 4 道质量门禁全绿（全量单测 + Debug APK 编译通过），并完成 `arm64-v8a` 正式签名 Release APK 构建与验签。
+
+### 2026-12-24 14:58 (+09:00)
+- **【时间】** 2026-12-24 14:58 (+09:00)
+- **【优先级】** P1 架构演进（AI_ROADMAP M2-5）
+- **【改动摘要】** 完成 **M2-5 虚拟屏旋转/分辨率变更坐标自校准**：新增纯 JVM 可测的 `DisplayCalibrationCoordinator`，提供对称生命周期（`registerDisplay` / `unregisterDisplay` / `resetBaseline` / `clearHistory`）、90°/180°/270° 旋转与分辨率缩放的点/ROI 重投影校准、变更去重防抖与 100 条上限 JSONL 持久化（`display_calibration_events.jsonl`）；`VirtualDisplays.kt` 补充向后兼容的 `rotation` 字段读取；`ScriptSession.kt` 在脚本运行期间对称注册/反注册 `DisplayManager.DisplayListener`，在启动基线登记、虚拟屏 `resizeVirtualDisplay` 与系统旋转回调时实时校准并向该屏所有运行中脚本写入 `[CALIBRATION]` 持久化日志通知；`WorkbenchServer.kt` 与 `WorkbenchMcpRoutes.kt` 在保持 MCP Schema 快照零破坏的前提下，为 `verify_display_coordinates` 增补实时校准态、重投影点/ROI 与历史计数遥测。版本号递增至 `1.1.77` (`VERSION_CODE=79`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/vision/DisplayCalibrationCoordinator.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/core/VirtualDisplays.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptSession.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchServer.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchMcpRoutes.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/vision/DisplayCalibrationCoordinatorTest.kt`
+  - `AI_ROADMAP.md`
+  - `version.properties`
+  - `AI_OPTIMIZE_LOG.md`
+- **【验证结果】**
+  - `scripts/verify_gates.sh` 四道门禁全绿（静态卫生检查、MCP Schema 契约快照、全量 JVM 单元测试与 `:app:assembleDebug` 全部通过）。
+- **【遗留/下一步建议】**
+  - **P1**：推进 `AI_ROADMAP.md` 中纯 Kotlin/JVM 可闭环项 **M3-8 `app.*` 应用控制扩展** 或 **M3-10 `fs.*` 沙盒文件读写模块**（在无本地 NDK 环境下保持零 C++ 改动与门禁全绿）。

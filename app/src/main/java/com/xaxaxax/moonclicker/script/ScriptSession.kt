@@ -2,6 +2,15 @@ package com.xaxaxax.moonclicker.script
 
 import android.content.Context
 import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
+import com.xaxaxax.moonclicker.core.readDisplayInfo
+import com.xaxaxax.moonclicker.vision.DisplayCalibrationCoordinator
+import com.xaxaxax.moonclicker.vision.DisplayCalibrationEvent
+import com.xaxaxax.moonclicker.vision.DisplayCalibrationState
+import com.xaxaxax.moonclicker.vision.DisplayCoordinateGeometry
+import com.xaxaxax.moonclicker.vision.DisplayGeometrySnapshot
 import com.xaxaxax.moonclicker.BuildConfig
 import com.xaxaxax.moonclicker.IMoonClickerService
 import com.xaxaxax.moonclicker.core.CrashLogManager
@@ -182,6 +191,13 @@ class ScriptSession @Inject constructor(
     /** 主動觸發停止時預先標記的退出原因（手動/定時/超時）。 */
     private val pendingStopReasons = java.util.concurrent.ConcurrentHashMap<String, RunExitReason>()
 
+    /** M2-5 虚拟屏/实体屏旋转与分辨率变更坐标自校准协调器。 */
+    val calibrationCoordinator: DisplayCalibrationCoordinator =
+        DisplayCalibrationCoordinator.forContext(context, logStore)
+
+    private val calibrationListenerLock = Any()
+    private var displayCalibrationListener: DisplayManager.DisplayListener? = null
+
     init {
         displayReclaimer.registerActiveDisplayProvider {
             runs.value.values.filter { it.engine.isRunning }.map { it.displayId }.toSet()
@@ -215,9 +231,11 @@ class ScriptSession @Inject constructor(
             isAnyRunning.collect { running ->
                 if (running && !holding) {
                     shizukuManager.leases.acquire()
+                    registerDisplayCalibrationListener()
                     if (settings.floatingControlEnabled.value) FloatingControlService.show(context)
                 }
                 if (!running && holding) {
+                    unregisterDisplayCalibrationListener()
                     if (physicalMirrorHeldForScript) {
                         physicalMirrorHeldForScript = false
                         runCatching { shizukuManager.service?.releaseDisplayMirror(0) }
@@ -367,6 +385,13 @@ class ScriptSession @Inject constructor(
                         displayId = displayId,
                         triggerSource = triggerSource,
                     )
+                    val baselineSnapshot = readCurrentDisplaySnapshot(displayId)
+                        ?: DisplayGeometrySnapshot(
+                            surfaceWidth = preflight.surfaceWidth,
+                            surfaceHeight = preflight.surfaceHeight,
+                            rotation = 0,
+                        )
+                    calibrationCoordinator.registerDisplay(displayId, baselineSnapshot)
                     forwardLog(started.engine, triggerSource)
                     observeRunCompletion(script, displayId, record.runId, started.engine)
                     lastLaunched = script to target
@@ -431,6 +456,80 @@ class ScriptSession @Inject constructor(
             val durStr = finished?.let { ScriptRunHistoryFormatter.formatDuration(it.durationMs) } ?: "0s"
             val suffix = errSummary?.let { " | $it" }.orEmpty()
             logStore.appendSystem(scriptId, "SESSION", "脚本结束 (${reason.label}, 耗时 $durStr)$suffix")
+            val stillRunningOnDisplay = runs.value.values.any {
+                it.script.id != scriptId && it.displayId == displayId && it.engine.isRunning
+            }
+            if (!stillRunningOnDisplay) {
+                calibrationCoordinator.unregisterDisplay(displayId)
+            }
+        }
+    }
+
+    /** 手动或由外部事件注入显示器几何变更，立即触发坐标自校准并通知该屏上所有运行中脚本。 */
+    fun onDisplayGeometryUpdated(
+        displayId: Int,
+        snapshot: DisplayGeometrySnapshot,
+    ): DisplayCalibrationEvent? {
+        val activeScripts = runs.value.values
+            .filter { it.displayId == displayId && it.engine.isRunning }
+            .map { it.script.id }
+        return calibrationCoordinator.onDisplayChanged(displayId, snapshot, activeScripts)
+    }
+
+    /** 主动重新读取显示器实时几何并同步校准状态。 */
+    fun recalibrateDisplay(displayId: Int): DisplayCalibrationState? {
+        readCurrentDisplaySnapshot(displayId)?.let { snap ->
+            onDisplayGeometryUpdated(displayId, snap)
+        }
+        return calibrationCoordinator.stateFor(displayId)
+    }
+
+    private fun readCurrentDisplaySnapshot(displayId: Int): DisplayGeometrySnapshot? {
+        val info = runCatching { context.readDisplayInfo(displayId) }.getOrNull() ?: return null
+        if (info.width <= 0 || info.height <= 0) return null
+        val rot = DisplayCoordinateGeometry.normalizeQuarterTurns(info.rotation)
+        val surfW = if (rot == 1 || rot == 3) info.height else info.width
+        val surfH = if (rot == 1 || rot == 3) info.width else info.height
+        return DisplayGeometrySnapshot(
+            surfaceWidth = surfW,
+            surfaceHeight = surfH,
+            rotation = rot,
+            densityDpi = info.densityDpi,
+        )
+    }
+
+    private fun registerDisplayCalibrationListener() {
+        synchronized(calibrationListenerLock) {
+            if (displayCalibrationListener != null) return
+            val dm = runCatching { context.getSystemService(DisplayManager::class.java) }.getOrNull() ?: return
+            val listener = object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) = Unit
+
+                override fun onDisplayRemoved(displayId: Int) {
+                    calibrationCoordinator.unregisterDisplay(displayId)
+                }
+
+                override fun onDisplayChanged(displayId: Int) {
+                    readCurrentDisplaySnapshot(displayId)?.let { snap ->
+                        onDisplayGeometryUpdated(displayId, snap)
+                    }
+                }
+            }
+            val handler = runCatching { Looper.getMainLooper()?.let { Handler(it) } }.getOrNull()
+            runCatching {
+                dm.registerDisplayListener(listener, handler)
+                displayCalibrationListener = listener
+            }.onFailure { Timber.w(it, "Failed to register DisplayCalibrationListener") }
+        }
+    }
+
+    private fun unregisterDisplayCalibrationListener() {
+        synchronized(calibrationListenerLock) {
+            val listener = displayCalibrationListener ?: return
+            displayCalibrationListener = null
+            val dm = runCatching { context.getSystemService(DisplayManager::class.java) }.getOrNull() ?: return
+            runCatching { dm.unregisterDisplayListener(listener) }
+                .onFailure { Timber.w(it, "Failed to unregister DisplayCalibrationListener") }
         }
     }
 
@@ -575,7 +674,18 @@ class ScriptSession @Inject constructor(
                                 target.config.height,
                                 target.config.densityDpi,
                             )
-                        }.getOrDefault(false).takeIf { it }?.let { matchByName }
+                        }.getOrDefault(false).takeIf { it }?.let {
+                            onDisplayGeometryUpdated(
+                                matchByName,
+                                DisplayGeometrySnapshot(
+                                    surfaceWidth = target.config.width,
+                                    surfaceHeight = target.config.height,
+                                    rotation = 0,
+                                    densityDpi = target.config.densityDpi,
+                                ),
+                            )
+                            matchByName
+                        }
                     }
                     if (resolved == null) {
                         Timber.w("Virtual display unavailable, falling back to physical display 0")

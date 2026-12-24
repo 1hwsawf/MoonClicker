@@ -43,6 +43,7 @@ import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
 import com.xaxaxax.moonclicker.shizuku.displayInfoList
 import com.xaxaxax.moonclicker.shizuku.toggleDisplayMirror
 import com.xaxaxax.moonclicker.ui.displaydetail.DisplayThumbnailCache
+import com.xaxaxax.moonclicker.vision.DisplayCalibrationCoordinator
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -397,6 +398,7 @@ class WorkbenchServer @Inject constructor(
                             override suspend fun preflightDisplay(displayId: Int, requireVision: Boolean): DisplayPreflightResult =
                                 scriptSession.preflightDisplay(displayId = displayId, requireVision = requireVision)
                         },
+                        calibrationCoordinator = scriptSession.calibrationCoordinator,
                         runHistoryController = object : ScriptRunHistoryController {
                             override fun listRuns(scriptId: String, limit: Int, exitReason: RunExitReason?): List<ScriptRunRecord> =
                                 runHistoryStore.listRuns(scriptId, limit, exitReason)
@@ -721,6 +723,7 @@ fun Application.workbenchModule(
     crashReportController: CrashReportController? = null,
     displayPreflightController: DisplayPreflightController? = null,
     auditStore: McpAuditStore? = null,
+    calibrationCoordinator: DisplayCalibrationCoordinator? = null,
     tlsInfoProvider: () -> WorkbenchTlsInfo = {
         WorkbenchTlsInfo(
             enabled = false,
@@ -957,6 +960,7 @@ fun Application.workbenchModule(
             crashReportController,
             displayPreflightController,
             auditStore,
+            calibrationCoordinator,
             onScriptSourceChanged = { id ->
                 fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))
                 onScriptSourceChanged(id)

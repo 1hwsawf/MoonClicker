@@ -13,6 +13,7 @@ data class DisplayInfo(
     val densityDpi: Int,
     val isPhysical: Boolean = false,
     val isMirrorActive: Boolean = false,
+    val rotation: Int = 0,
 )
 
 /** 顯示器可能已經消失（被別處銷毀），所以回傳 nullable 而不是丟例外。 */
@@ -21,11 +22,13 @@ fun Context.readDisplayInfo(displayId: Int): DisplayInfo? {
     val metrics = DisplayMetrics()
     @Suppress("DEPRECATION")
     display.getRealMetrics(metrics)
+    val rot = runCatching { display.rotation }.getOrDefault(0)
     return DisplayInfo(
         displayId = displayId,
         name = display.name ?: "Display $displayId",
         width = metrics.widthPixels,
         height = metrics.heightPixels,
         densityDpi = metrics.densityDpi,
+        rotation = rot,
     )
 }
