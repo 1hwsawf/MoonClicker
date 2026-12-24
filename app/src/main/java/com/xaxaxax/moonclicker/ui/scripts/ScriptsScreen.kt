@@ -7,8 +7,10 @@ import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
@@ -60,6 +63,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -75,6 +79,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -531,7 +537,6 @@ private fun copyPath(context: Context, path: String) {
     Toast.makeText(context, R.string.scripts_path_copied, Toast.LENGTH_SHORT).show()
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScriptItem(
     script: Script,
@@ -546,97 +551,182 @@ fun ScriptItem(
     onTagClick: (String) -> Unit = {},
 ) {
     val isThisRunning = session.isRunning
+    var menuExpanded by remember(script.id) { mutableStateOf(false) }
+
+    val metaLine = buildString {
+        append(targetSummary(script))
+        if (tags.isNotEmpty()) {
+            append(" · ")
+            append(tags.joinToString(" ") { "#$it" })
+        }
+    }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isThisRunning) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+            },
+        ),
+        border = if (isThisRunning) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+        } else {
+            null
+        },
     ) {
         Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = script.name, style = MaterialTheme.typography.titleMedium)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (pinned) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = "已置顶",
+                            tint = Color(0xFFE6A200),
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        text = script.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                     if (isThisRunning) {
-                        Spacer(modifier = Modifier.width(8.dp))
                         RunningBadge()
                     }
                     if (script.uniqueId == null) {
-                        Spacer(modifier = Modifier.width(8.dp))
                         MissingUniqueIdBadge()
                     }
                 }
-                if (script.description.isNotEmpty()) {
-                    Text(
-                        text = script.description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
                 Text(
-                    text = targetSummary(script),
+                    text = metaLine,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                if (tags.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(top = 6.dp),
-                    ) {
-                        tags.forEach { tag ->
-                            AssistChip(
-                                onClick = { onTagClick(tag) },
-                                label = { Text("#$tag", style = MaterialTheme.typography.labelSmall) },
-                            )
-                        }
-                    }
-                }
                 if (!isThisRunning) {
-                    (session.startFailure ?: session.runState.summary())?.let {
+                    (session.startFailure ?: session.runState.summary())?.let { err ->
                         Text(
-                            text = it,
-                            style = MaterialTheme.typography.bodySmall,
+                            text = err,
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
-            IconButton(onClick = onTogglePin) {
-                Icon(
-                    imageVector = if (pinned) Icons.Default.Star else Icons.Outlined.StarBorder,
-                    contentDescription = if (pinned) "取消置顶" else "置顶收藏",
-                    tint = if (pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            IconButton(onClick = onEditTags) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Label,
-                    contentDescription = "编辑标签",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (isThisRunning) {
-                IconButton(onClick = onStop) {
-                    Icon(
-                        Icons.Default.Stop,
-                        contentDescription = stringResource(R.string.script_detail_stop),
-                        tint = MaterialTheme.colorScheme.error
-                    )
+
+            // 方案 #07：折叠次要图标至「⋯」菜单，仅保留「⋯」与主启停按钮，释放标题与元信息宽度
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "更多操作",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (pinned) "取消置顶收藏" else "置顶收藏") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (pinned) Icons.Default.Star else Icons.Outlined.StarBorder,
+                                    contentDescription = null,
+                                    tint = if (pinned) Color(0xFFE6A200) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onTogglePin()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("编辑分组标签") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Label,
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onEditTags()
+                            },
+                        )
+                        tags.forEach { tag ->
+                            DropdownMenuItem(
+                                text = { Text("筛选标签 #$tag") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onTagClick(tag)
+                                },
+                            )
+                        }
+                    }
                 }
-            } else {
-                IconButton(onClick = onPlay, enabled = script.uniqueId != null) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = stringResource(R.string.script_detail_run),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+
+                val actionEnabled = isThisRunning || script.uniqueId != null
+                Surface(
+                    onClick = { if (isThisRunning) onStop() else onPlay() },
+                    enabled = actionEnabled,
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isThisRunning) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isThisRunning) {
+                            Icon(
+                                imageVector = Icons.Default.Stop,
+                                contentDescription = stringResource(R.string.script_detail_stop),
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = stringResource(R.string.script_detail_run),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -666,21 +756,23 @@ private fun RunningBadge() {
         modifier = Modifier
             .background(
                 color = MaterialTheme.colorScheme.primaryContainer,
-                shape = MaterialTheme.shapes.small
+                shape = RoundedCornerShape(50),
             )
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         CircularProgressIndicator(
             modifier = Modifier.size(10.dp),
-            strokeWidth = 2.dp,
-            color = MaterialTheme.colorScheme.onPrimaryContainer
+            strokeWidth = 1.8.dp,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
         )
-        Spacer(modifier = Modifier.width(6.dp))
+        Spacer(modifier = Modifier.width(4.dp))
         Text(
             text = stringResource(R.string.script_running_badge),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }

@@ -62,15 +62,23 @@ import com.xaxaxax.moonclicker.R
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
@@ -80,6 +88,9 @@ import androidx.core.content.FileProvider
 import java.io.File
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.ui.text.font.FontFamily
@@ -200,10 +211,45 @@ fun ScriptDetailScreen(
         ScriptLogExporter.filterLines(uiState.logs, logFilter)
     }
 
+    val runErr = (uiState.session.runState as? EngineRunState.Error)?.message
+        ?: uiState.session.startFailure?.takeIf { !uiState.session.isRunning }
+    val stats = uiState.runStats
+    val compactSubtitle = buildString {
+        append(statusText(uiState))
+        if (stats != null && stats.totalRuns > 0) {
+            append(" · ${stats.totalRuns}次 · ${ScriptRunHistoryFormatter.formatDuration(stats.averageDurationMs)}")
+        } else if (uiState.schedule?.enabled == true) {
+            append(" · 定时已开")
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(script?.name ?: "") },
+                title = {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = script?.name ?: "",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (script != null) {
+                            Text(
+                                text = compactSubtitle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when {
+                                    isThisRunning -> MaterialTheme.colorScheme.primary
+                                    runErr != null -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
@@ -225,6 +271,66 @@ fun ScriptDetailScreen(
                 },
             )
         },
+        // 方案 #09：右下角悬浮圆形主控（指定屏小 FAB + 运行/停止扩展 FAB），释放上半屏全部高度给日志与分页内容
+        floatingActionButton = {
+            if (script != null) {
+                val canRun = script.uniqueId != null
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (!isThisRunning) {
+                        SmallFloatingActionButton(
+                            onClick = {
+                                if (canRun) {
+                                    viewModel.refreshDisplays()
+                                    showTargetPicker = true
+                                }
+                            },
+                            shape = CircleShape,
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tv,
+                                contentDescription = stringResource(R.string.script_detail_run_on),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    ExtendedFloatingActionButton(
+                        onClick = {
+                            if (isThisRunning) viewModel.stop()
+                            else if (canRun) viewModel.run()
+                        },
+                        icon = {
+                            Icon(
+                                imageVector = if (isThisRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                contentDescription = null,
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = stringResource(
+                                    if (isThisRunning) R.string.script_detail_stop else R.string.script_detail_run
+                                ),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        },
+                        containerColor = if (isThisRunning) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        contentColor = if (isThisRunning) {
+                            MaterialTheme.colorScheme.onError
+                        } else {
+                            MaterialTheme.colorScheme.onPrimary
+                        },
+                    )
+                }
+            }
+        },
     ) { padding ->
         if (script == null) {
             Text(
@@ -239,111 +345,29 @@ fun ScriptDetailScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            // 顶部紧凑操作与状态卡片（常驻可见，无需翻页即可启停）
-            ElevatedCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val runErr = (uiState.session.runState as? EngineRunState.Error)?.message
-                        ?: uiState.session.startFailure?.takeIf { !uiState.session.isRunning }
-                    val stats = uiState.runStats
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = statusText(uiState),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = when {
-                                    isThisRunning -> MaterialTheme.colorScheme.primary
-                                    runErr != null -> MaterialTheme.colorScheme.error
-                                    else -> MaterialTheme.colorScheme.onSurface
-                                },
-                            )
-                            if (stats != null && stats.totalRuns > 0) {
-                                Text(
-                                    text = "已运行 ${stats.totalRuns} 次 · 成功率 ${stats.successRatePercent}% · 均耗 ${ScriptRunHistoryFormatter.formatDuration(stats.averageDurationMs)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } else if (uiState.schedule?.enabled == true) {
-                                Text(
-                                    text = "定时已开启：${uiState.schedule?.effectiveCron().orEmpty()}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (isThisRunning) {
-                            Button(
-                                onClick = viewModel::stop,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Default.Stop, contentDescription = null)
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.script_detail_stop))
-                            }
-                        } else {
-                            val canRun = script.uniqueId != null
-                            Button(
-                                onClick = { viewModel.run() },
-                                enabled = canRun,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.script_detail_run))
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.refreshDisplays()
-                                    showTargetPicker = true
-                                },
-                                enabled = canRun,
-                            ) {
-                                Text(stringResource(R.string.script_detail_run_on))
-                            }
-                        }
-                    }
-
-                    if (script.uniqueId == null) {
-                        Text(
-                            text = stringResource(R.string.scripts_missing_unique_id_badge),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-
-                    if (runErr != null) {
-                        LuaErrorDiagnosticCard(
-                            rawError = runErr,
-                            onCopy = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("MoonClicker Error", runErr))
-                                Toast.makeText(context, "已复制错误堆栈与源码上下文", Toast.LENGTH_SHORT).show()
-                            },
-                        )
-                    }
+            // 仅在缺失 uniqueId 或运行出错时展示精简提示条，平时零额外占位
+            if (script.uniqueId == null) {
+                Text(
+                    text = stringResource(R.string.scripts_missing_unique_id_badge),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            if (runErr != null) {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    LuaErrorDiagnosticCard(
+                        rawError = runErr,
+                        onCopy = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("MoonClicker Error", runErr))
+                            Toast.makeText(context, "已复制错误堆栈与源码上下文", Toast.LENGTH_SHORT).show()
+                        },
+                    )
                 }
             }
 
-            // 四分页导航栏
+            // 四分页导航栏紧贴顶栏
             PrimaryTabRow(selectedTabIndex = selectedTab.ordinal) {
                 ScriptDetailTab.entries.forEach { tab ->
                     val label = when (tab) {
@@ -364,94 +388,159 @@ fun ScriptDetailScreen(
             when (selectedTab) {
                 ScriptDetailTab.OVERVIEW -> {
                     val displayedLogs = remember(filteredLogs) { filteredLogs.asReversed() }
-                    LazyColumn(
+                    // 单行紧凑图标工具栏（搜索框 + 复制/导出/分享/清空图标）
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        item(key = "log_controls") {
-                            Section("运行日志 (${filteredLogs.size}/${uiState.logs.size})") {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(
-                                        value = logFilter,
-                                        onValueChange = { logFilter = it },
-                                        label = { Text("过滤日志关键词") },
-                                        placeholder = { Text("输入关键词快速筛选...") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        OutlinedButton(
-                                            enabled = filteredLogs.isNotEmpty(),
-                                            onClick = {
-                                                val exportText = ScriptLogExporter.formatExportText(
-                                                    scriptName = uiState.script?.name ?: "",
-                                                    scriptId = uiState.script?.id ?: "",
-                                                    lines = filteredLogs,
-                                                )
-                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                cm?.setPrimaryClip(ClipData.newPlainText("MoonClicker Script Log", exportText))
-                                                Toast.makeText(context, "已复制 ${filteredLogs.size} 行日志", Toast.LENGTH_SHORT).show()
-                                            },
-                                        ) { Text("复制") }
-                                        OutlinedButton(
-                                            enabled = filteredLogs.isNotEmpty(),
-                                            onClick = { viewModel.exportLogs(filteredLogs) },
-                                        ) { Text("导出本地") }
-                                        OutlinedButton(
-                                            enabled = filteredLogs.isNotEmpty(),
-                                            onClick = {
-                                                val exportText = ScriptLogExporter.formatExportText(
-                                                    scriptName = uiState.script?.name ?: "",
-                                                    scriptId = uiState.script?.id ?: "",
-                                                    lines = filteredLogs,
-                                                )
-                                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "text/plain"
-                                                    putExtra(Intent.EXTRA_SUBJECT, "MoonClicker 日志 - ${uiState.script?.name ?: ""}")
-                                                    putExtra(Intent.EXTRA_TEXT, exportText)
-                                                }
-                                                runCatching {
-                                                    context.startActivity(Intent.createChooser(sendIntent, "分享脚本运行日志"))
-                                                }.onFailure {
-                                                    Toast.makeText(context, "无法唤起系统分享", Toast.LENGTH_SHORT).show()
-                                                }
-                                            },
-                                        ) { Text("分享") }
-                                        TextButton(
-                                            enabled = uiState.logs.isNotEmpty(),
-                                            onClick = { showClearLogsConfirm = true },
-                                        ) { Text("清空") }
-                                    }
-                                    if (displayedLogs.isEmpty()) {
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                    if (logFilter.isEmpty()) {
                                         Text(
-                                            text = if (uiState.logs.isEmpty()) "脚本运行后将在此实时显示日志输出（最新在上）" else "无匹配该关键词的日志行",
+                                            text = "过滤日志 (${filteredLogs.size}/${uiState.logs.size})",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
+                                    BasicTextField(
+                                        value = logFilter,
+                                        onValueChange = { logFilter = it },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                if (logFilter.isNotEmpty()) {
+                                    Icon(
+                                        imageVector = Icons.Default.Clear,
+                                        contentDescription = "清除筛选",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clickable { logFilter = "" },
+                                    )
                                 }
                             }
                         }
 
-                        // 原生虚拟化逐行渲染日志（无嵌套滚动，2000 行同样丝滑）
+                        IconButton(
+                            enabled = filteredLogs.isNotEmpty(),
+                            onClick = {
+                                val exportText = ScriptLogExporter.formatExportText(
+                                    scriptName = uiState.script?.name ?: "",
+                                    scriptId = uiState.script?.id ?: "",
+                                    lines = filteredLogs,
+                                )
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("MoonClicker Script Log", exportText))
+                                Toast.makeText(context, "已复制 ${filteredLogs.size} 行日志", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "复制日志", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            enabled = filteredLogs.isNotEmpty(),
+                            onClick = { viewModel.exportLogs(filteredLogs) },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = "导出本地", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            enabled = filteredLogs.isNotEmpty(),
+                            onClick = {
+                                val exportText = ScriptLogExporter.formatExportText(
+                                    scriptName = uiState.script?.name ?: "",
+                                    scriptId = uiState.script?.id ?: "",
+                                    lines = filteredLogs,
+                                )
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "MoonClicker 日志 - ${uiState.script?.name ?: ""}")
+                                    putExtra(Intent.EXTRA_TEXT, exportText)
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(sendIntent, "分享脚本运行日志"))
+                                }.onFailure {
+                                    Toast.makeText(context, "无法唤起系统分享", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = "分享日志", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            enabled = uiState.logs.isNotEmpty(),
+                            onClick = { showClearLogsConfirm = true },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "清空日志",
+                                tint = if (uiState.logs.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 88.dp),
+                    ) {
+                        if (displayedLogs.isEmpty()) {
+                            item(key = "log_empty") {
+                                Text(
+                                    text = if (uiState.logs.isEmpty()) "脚本运行后将在此实时显示日志输出（最新在上）" else "无匹配该关键词的日志行",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                )
+                            }
+                        }
+
+                        // 原生虚拟化逐行渲染日志（省略冗长日期前缀，提升单屏可读行数）
                         itemsIndexed(
                             items = displayedLogs,
                             key = { idx, _ -> "log_$idx" },
                         ) { _, line ->
                             val isErr = line.contains("[错误]") || line.contains("ERROR", ignoreCase = true)
+                            val compactLine = compactLogTimestamp(line)
                             Text(
-                                text = line,
+                                text = compactLine,
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                                    .padding(horizontal = 14.dp, vertical = 2.5.dp),
                             )
                         }
 
@@ -1273,6 +1362,16 @@ private fun VariableRuleCard(
     }
 }
 
+private val LOG_DATE_PREFIX_REGEX = Regex("""^\d{4}-\d{2}-\d{2}\s+(\d{2}:\d{2}:\d{2})(?:\.\d{1,3})?\s*\|\s*""")
+
+private fun compactLogTimestamp(line: String): String {
+    return LOG_DATE_PREFIX_REGEX.replaceFirst(line, "$1 ")
+}
+
+/**
+ * 方案 #04：顶部保存栏 + 四等分零截断类型条 + 实时效果预览。
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VariableRuleEditorDialog(
     title: String,
@@ -1290,111 +1389,331 @@ private fun VariableRuleEditorDialog(
     var stepText by remember { mutableStateOf(initial.step?.let(ScriptVariableRule::formatNumber).orEmpty()) }
     var optionsText by remember { mutableStateOf(initial.options.joinToString(",")) }
 
-    AlertDialog(
+    val parsedOptions = remember(optionsText) {
+        optionsText.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    }
+    val canSave = !isNew || name.trim().isNotEmpty()
+
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // 顶部标题与保存主按钮栏
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "关闭",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Button(
+                        enabled = canSave,
+                        onClick = {
+                            onConfirm(
+                                ScriptVariable(
+                                    name = name.trim(),
+                                    type = type,
+                                    value = value.trim(),
+                                    label = label.trim(),
+                                    min = minText.toDoubleOrNull(),
+                                    max = maxText.toDoubleOrNull(),
+                                    step = stepText.toDoubleOrNull(),
+                                    options = parsedOptions,
+                                    hasRuleComment = true,
+                                )
+                            )
+                        },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    ) {
+                        Text("保存", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                // 变量名与显示名称并排双列（新建时双列，编辑时仅显示名称）
                 if (isNew) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it.trim() },
+                            label = { Text("变量名", maxLines = 1) },
+                            placeholder = { Text("move_time", maxLines = 1) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = label,
+                            onValueChange = { label = it },
+                            label = { Text("显示名称", maxLines = 1) },
+                            placeholder = { Text("可选", maxLines = 1) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                } else {
                     OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it.trim() },
-                        label = { Text("变量名 (如 move_time)") },
+                        value = label,
+                        onValueChange = { label = it },
+                        label = { Text("显示名称 (可选)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                OutlinedTextField(
-                    value = label,
-                    onValueChange = { label = it },
-                    label = { Text("显示名称 (可选)") },
-                    singleLine = true,
+
+                // 四等分分段类型选择器：数值 / 开关 / 文本 / 选项 永不截断
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
                     modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    VarRuleType.entries.forEach { t ->
-                        if (t == type) {
-                            Button(onClick = { type = t }) { Text(t.displayName) }
-                        } else {
-                            OutlinedButton(onClick = {
-                                type = t
-                                if (t == VarRuleType.BOOLEAN && value != "true" && value != "false") {
-                                    value = "true"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        VarRuleType.entries.forEach { t ->
+                            val selected = t == type
+                            Surface(
+                                onClick = {
+                                    type = t
+                                    if (t == VarRuleType.BOOLEAN && value != "true" && value != "false") {
+                                        value = "true"
+                                    }
+                                },
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0f)
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = t.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
                                 }
-                            }) { Text(t.displayName) }
+                            }
                         }
                     }
                 }
-                OutlinedTextField(
-                    value = value,
-                    onValueChange = { value = it },
-                    label = { Text("当前值") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (type == VarRuleType.NUMBER) {
-                    HorizontalDivider()
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+
+                // 按类型展示对应编辑字段
+                when (type) {
+                    VarRuleType.BOOLEAN -> {
+                        val boolVal = value.equals("true", ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column {
+                                    Text("默认开关状态", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        text = if (boolVal) "当前默认：开启 (true)" else "当前默认：关闭 (false)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = boolVal,
+                                    onCheckedChange = { value = if (it) "true" else "false" },
+                                )
+                            }
+                        }
+                    }
+
+                    VarRuleType.NUMBER -> {
                         OutlinedTextField(
-                            value = minText,
-                            onValueChange = { minText = it },
-                            label = { Text("最小值") },
+                            value = value,
+                            onValueChange = { value = it },
+                            label = { Text("当前值") },
                             singleLine = true,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = minText,
+                                onValueChange = { minText = it },
+                                label = { Text("最小值", maxLines = 1) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = maxText,
+                                onValueChange = { maxText = it },
+                                label = { Text("最大值", maxLines = 1) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = stepText,
+                                onValueChange = { stepText = it },
+                                label = { Text("步长", maxLines = 1) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    VarRuleType.SELECT -> {
+                        OutlinedTextField(
+                            value = value,
+                            onValueChange = { value = it },
+                            label = { Text("当前选中值") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            value = maxText,
-                            onValueChange = { maxText = it },
-                            label = { Text("最大值") },
+                            value = optionsText,
+                            onValueChange = { optionsText = it },
+                            label = { Text("可选项（英文逗号分隔）") },
+                            placeholder = { Text("auto,red,black") },
                             singleLine = true,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                         )
+                        if (parsedOptions.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                parsedOptions.forEach { opt ->
+                                    FilterChip(
+                                        selected = value.trim() == opt,
+                                        onClick = { value = opt },
+                                        label = { Text(opt, maxLines = 1) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    VarRuleType.STRING -> {
                         OutlinedTextField(
-                            value = stepText,
-                            onValueChange = { stepText = it },
-                            label = { Text("步长") },
+                            value = value,
+                            onValueChange = { value = it },
+                            label = { Text("当前文本值") },
                             singleLine = true,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                } else if (type == VarRuleType.SELECT) {
-                    OutlinedTextField(
-                        value = optionsText,
-                        onValueChange = { optionsText = it },
-                        label = { Text("可选项（英文逗号分隔，如 auto,red,black）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                }
+
+                // 参数页实时效果预览条
+                val previewDisplayName = label.trim().ifBlank { name.trim().ifBlank { "未命名参数" } }
+                val previewValueText = when (type) {
+                    VarRuleType.BOOLEAN -> if (value.equals("true", ignoreCase = true)) "开启" else "关闭"
+                    VarRuleType.NUMBER -> {
+                        val rangeSuffix = if (minText.isNotBlank() || maxText.isNotBlank()) {
+                            " (${minText.ifBlank { "-∞" }}~${maxText.ifBlank { "+∞" }})"
+                        } else ""
+                        "${value.trim().ifBlank { "0" }}$rangeSuffix"
+                    }
+                    else -> value.trim().ifBlank { "(空)" }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "参数页实时预览",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (label.isNotBlank() && name.isNotBlank()) "$previewDisplayName ($name)" else previewDisplayName,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = previewValueText,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val opts = optionsText.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                    onConfirm(
-                        ScriptVariable(
-                            name = name.trim(),
-                            type = type,
-                            value = value.trim(),
-                            label = label.trim(),
-                            min = minText.toDoubleOrNull(),
-                            max = maxText.toDoubleOrNull(),
-                            step = stepText.toDoubleOrNull(),
-                            options = opts,
-                            hasRuleComment = true,
-                        )
-                    )
-                }
-            ) { Text("确定") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
+        }
+    }
 }
 
 @Composable
