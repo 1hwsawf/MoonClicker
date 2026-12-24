@@ -27,6 +27,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
@@ -91,6 +92,7 @@ class FloatingControlService : Service() {
     @Inject lateinit var logStore: PersistentLogStore
     @Inject lateinit var positionStore: FloatingPositionStore
     @Inject lateinit var skinStore: FloatingSkinStore
+    @Inject lateinit var hudMetrics: FloatingHudMetrics
 
     private lateinit var logController: FloatingLogConsoleController
     private val colorPickerController = FloatingColorPickerController(maxSamples = 8)
@@ -108,6 +110,7 @@ class FloatingControlService : Service() {
     private var collapsedCapsule: LinearLayout? = null
     private var collapsedStatusDot: View? = null
     private var collapsedTriggerIcon: MinimalVectorIconView? = null
+    private var collapsedHudText: TextView? = null
     private var breathingAnimator: ValueAnimator? = null
     private var lastScriptActiveRunning: Boolean = false
     private var currentDockedEdge: DockEdge = DockEdge.LEFT
@@ -139,6 +142,7 @@ class FloatingControlService : Service() {
     private var stopBtn: MinimalActionButton? = null
     private var hideBtn: MinimalActionButton? = null
     private var a11yRecoveryBanner: TextView? = null
+    private var expandedHudBar: TextView? = null
 
     private var expanded = false
     private var panelMode: FloatingPanelMode = FloatingPanelMode.PREVIEW
@@ -151,6 +155,8 @@ class FloatingControlService : Service() {
     private var previewJob: Job? = null
     private var logStreamJob: Job? = null
     private var autoShotJob: Job? = null
+    private var hudTickJob: Job? = null
+    private var hudLogJob: Job? = null
     private var dimRunnable: Runnable? = null
     private var selectedScriptId: String? = null
     private var lastVolumeStopMs: Long = 0L
@@ -226,6 +232,7 @@ class FloatingControlService : Service() {
         stopPreviewLoop()
         stopLogStreamLoop()
         autoShotJob?.cancel()
+        stopHudLoop()
         runCatching { unregisterReceiver(volumeReceiver) }
         removeOverlay()
         overlayCoordinator.onFloatingServiceStateChanged(running = false, expanded = false)
@@ -277,6 +284,14 @@ class FloatingControlService : Service() {
                     refreshLogConsole()
                 }
 
+                hudMetrics.onScriptRunStateChanged(
+                    running = running,
+                    paused = paused,
+                    runningScriptName = runningScript?.name,
+                )
+                if (skinStore.config.value.hudEnabled) {
+                    refreshHudViews()
+                }
                 val activeRunning = running && !paused && !a11yDisconnected
                 lastScriptActiveRunning = activeRunning
                 val dotColor = when {
@@ -317,6 +332,9 @@ class FloatingControlService : Service() {
             setStroke(dp(1), theme.strokeColor)
         }
         collapsedTriggerIcon?.setTint(theme.iconTint)
+        collapsedHudText?.setTextColor(theme.iconTint)
+        expandedHudBar?.setTextColor(theme.iconTint)
+        updateHudVisibility(cfg.hudEnabled)
         expandedCard?.background = GradientDrawable().apply {
             setColor(theme.cardColor)
             cornerRadius = dp((theme.cornerRadiusDp - 4).coerceAtLeast(12)).toFloat()
@@ -367,6 +385,52 @@ class FloatingControlService : Service() {
             scaleX = 1f
             scaleY = 1f
         }
+    }
+
+    private fun updateHudVisibility(enabled: Boolean) {
+        val vis = if (enabled) View.VISIBLE else View.GONE
+        collapsedHudText?.visibility = vis
+        expandedHudBar?.visibility = vis
+        if (enabled) {
+            startHudLoop()
+            refreshHudViews()
+        } else {
+            stopHudLoop()
+        }
+    }
+
+    private fun startHudLoop() {
+        if (hudTickJob?.isActive != true) {
+            hudTickJob = scope.launch {
+                while (isActive) {
+                    refreshHudViews()
+                    delay(1_000L)
+                }
+            }
+        }
+        if (hudLogJob?.isActive != true) {
+            hudLogJob = scope.launch {
+                scriptSession.logLines.collect { logLine ->
+                    if (hudMetrics.ingestLogLine(logLine.line)) {
+                        refreshHudViews()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopHudLoop() {
+        hudTickJob?.cancel()
+        hudTickJob = null
+        hudLogJob?.cancel()
+        hudLogJob = null
+    }
+
+    private fun refreshHudViews() {
+        if (!skinStore.config.value.hudEnabled) return
+        val snap = hudMetrics.snapshot()
+        collapsedHudText?.text = snap.formatCompactCapsuleText()
+        expandedHudBar?.text = snap.formatExpandedHudLine()
     }
 
     private fun observeCoordinatorState() {
@@ -495,8 +559,22 @@ class FloatingControlService : Service() {
         val previewTriggerIcon = MinimalVectorIconView(this, MinimalIcon.PREVIEW_SCREEN, 0xFFE2E8F0.toInt()).apply {
             layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
         }
+        val capsuleHud = TextView(this).apply {
+            text = "HUD"
+            setTextColor(0xFFE2E8F0.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            typeface = Typeface.MONOSPACE
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = dp(6)
+            }
+        }
         capsule.addView(statusDot)
         capsule.addView(previewTriggerIcon)
+        capsule.addView(capsuleHud)
 
         // ─── (B) 展开态：极简磨砂多屏预览卡片 ───
         val card = LinearLayout(this).apply {
@@ -963,7 +1041,25 @@ class FloatingControlService : Service() {
             addView(logScroll)
         }
 
+        val hudBar = TextView(this).apply {
+            text = "FPS -- · 帧 -- · 识别 -- · 待机"
+            setTextColor(0xFFE2E8F0.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            typeface = Typeface.MONOSPACE
+            maxLines = 1
+            visibility = View.GONE
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = GradientDrawable().apply {
+                setColor(0x330F172A)
+                cornerRadius = dp(8).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(6) }
+        }
         card.addView(recoveryBanner)
+        card.addView(hudBar)
         card.addView(previewBox)
         card.addView(colorBar)
         card.addView(cropBar)
@@ -977,6 +1073,8 @@ class FloatingControlService : Service() {
         collapsedCapsule = capsule
         collapsedStatusDot = statusDot
         collapsedTriggerIcon = previewTriggerIcon
+        collapsedHudText = capsuleHud
+        expandedHudBar = hudBar
         expandedCard = card
         screenTabsScroll = tabsScroll
         screenTabsRow = tabsRow
@@ -1172,10 +1270,18 @@ class FloatingControlService : Service() {
                 }
 
                 val targetId = selectedDisplayId
+                val captureStartMs = SystemClock.elapsedRealtime()
                 val frame = withContext(Dispatchers.IO) {
                     shizukuManager.withService { svc ->
                         captureFrame(svc, targetId, maxEdge = 480)
                     }.getOrNull()?.getOrNull()
+                }
+                if (frame != null) {
+                    val latencyMs = (SystemClock.elapsedRealtime() - captureStartMs).coerceAtLeast(0L)
+                    hudMetrics.recordFrameCapture(latencyMs)
+                    if (skinStore.config.value.hudEnabled) {
+                        refreshHudViews()
+                    }
                 }
                 if (!isActive || !expanded) {
                     frame?.bitmap?.recycle()

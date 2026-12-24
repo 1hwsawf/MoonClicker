@@ -448,6 +448,7 @@ fun SettingsCategoryScreen(
         onFloatingIdleOpacityChange = viewModel::setFloatingIdleOpacityPercent,
         onFloatingEdgePeekChange = viewModel::setFloatingEdgePeekEnabled,
         onFloatingBreathingChange = viewModel::setFloatingBreathingIndicatorEnabled,
+        onFloatingHudEnabledChange = viewModel::setFloatingHudEnabled,
         onResetFloatingSkin = viewModel::resetFloatingSkin,
         onVolumeDownShortcutActionChange = viewModel::setVolumeDownShortcutAction,
         onDeviceProtectionChange = viewModel::setDeviceProtectionEnabled,
@@ -491,6 +492,7 @@ private fun SettingsCategoryContent(
     onFloatingIdleOpacityChange: (Int) -> Unit = {},
     onFloatingEdgePeekChange: (Boolean) -> Unit = {},
     onFloatingBreathingChange: (Boolean) -> Unit = {},
+    onFloatingHudEnabledChange: (Boolean) -> Unit = {},
     onResetFloatingSkin: () -> Unit = {},
     onVolumeDownShortcutActionChange: (VolumeKeyShortcutAction) -> Unit = {},
     onDeviceProtectionChange: (Boolean) -> Unit = {},
@@ -699,6 +701,12 @@ private fun SettingsCategoryContent(
                                     description = "脚本运行期间在状态点上启用柔和呼吸动效，一眼辨识运行状态",
                                     checked = uiState.floatingSkin.breathingIndicatorEnabled,
                                     onCheckedChange = onFloatingBreathingChange,
+                                )
+                                ToggleSettingItem(
+                                    name = "性能与耗时 HUD 浮标",
+                                    description = "在悬浮胶囊与展开卡片实时显示预览帧率、单次找图/OCR 耗时与脚本运行计时",
+                                    checked = uiState.floatingSkin.hudEnabled,
+                                    onCheckedChange = onFloatingHudEnabledChange,
                                 )
                                 OutlinedButton(
                                     onClick = onResetFloatingSkin,

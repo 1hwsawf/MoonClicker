@@ -865,3 +865,9 @@
 - **实时联动 `FloatingControlService.kt`**：订阅 `FloatingSkinStore.config` 动态刷新胶囊与展开卡片配色/描边/圆角/图标着色；空闲 3 秒后按停靠边缘执行贴边半隐藏位移，运行态启用状态点呼吸动效并在 `onDestroy()` 中释放动画器。
 - **接入设置中心 (`SettingsViewModel.kt` / `SettingsScreen.kt`)**：在「悬浮窗与息屏挂机」新增「悬浮窗样式皮肤」分区，支持主题芯片切换、双透明度滑块、贴边半隐藏/呼吸灯开关及「恢复默认皮肤」。
 - **质量门禁**：全量四道门禁 PASS（JVM 单元测试 397/397 通过，新增 `FloatingSkinStoreTest` 5 项测试；Debug APK 构建通过）。
+
+## 2026-12-24 10:08 (v1.1.70 / VERSION_CODE=72) — M4-9 [P2] 悬浮窗 FPS 与脚本耗时 HUD 浮标
+- **新增 `FloatingHudMetrics.kt`**：滑动 5 秒时间窗实时计算预览 FPS 与单帧抓取耗时，支持找图/找色/OCR 单次耗时与滑动均值统计、脚本日志耗时自动提取及暂停冻结/恢复续计的脚本运行计时器，并提供对称 `resetMetrics()`。
+- **实时联动 `FloatingControlService.kt` & `FloatingSkinStore.kt`**：扩展 `FloatingSkinConfig.hudEnabled`（默认关闭、向后兼容既有 JSON）；开启后在收起态胶囊显示紧凑单行 HUD、在展开态卡片顶部显示完整 FPS/帧耗时/识别耗时/运行计时栏，自动测量预览 `captureFrame` 耗时并订阅 `scriptSession.logLines` 提取识别耗时；关闭或 `onDestroy()` 时对称停止定时刷新与日志采集协程，零后台开销。
+- **接入设置中心 (`SettingsViewModel.kt` / `SettingsScreen.kt`)**：在「悬浮窗样式皮肤」分区新增「性能与耗时 HUD 浮标」开关。
+- **质量门禁**：全量四道门禁 PASS（JVM 单元测试 402/402 通过，新增 `FloatingHudMetricsTest` 5 项测试；Debug APK 构建通过）。

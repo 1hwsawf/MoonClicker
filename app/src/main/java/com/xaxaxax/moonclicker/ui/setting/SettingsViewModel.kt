@@ -463,6 +463,8 @@ class SettingsViewModel @Inject constructor(
     fun setFloatingBreathingIndicatorEnabled(enabled: Boolean) =
         floatingSkinStore.setBreathingIndicatorEnabled(enabled)
 
+    fun setFloatingHudEnabled(enabled: Boolean) = floatingSkinStore.setHudEnabled(enabled)
+
     fun resetFloatingSkin() {
         floatingSkinStore.resetToDefault()
         Toast.makeText(context, "已恢复默认悬浮窗皮肤", Toast.LENGTH_SHORT).show()

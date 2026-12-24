@@ -71,6 +71,7 @@ data class FloatingSkinConfig(
     val idleOpacityPercent: Int = DEFAULT_IDLE_OPACITY_PERCENT,
     val edgePeekEnabled: Boolean = true,
     val breathingIndicatorEnabled: Boolean = true,
+    val hudEnabled: Boolean = false,
 ) {
     fun normalized(): FloatingSkinConfig = copy(
         opacityPercent = opacityPercent.coerceIn(MIN_OPACITY_PERCENT, MAX_OPACITY_PERCENT),
@@ -126,6 +127,8 @@ class FloatingSkinStore private constructor(
     fun setEdgePeekEnabled(enabled: Boolean) = mutate { it.copy(edgePeekEnabled = enabled) }
 
     fun setBreathingIndicatorEnabled(enabled: Boolean) = mutate { it.copy(breathingIndicatorEnabled = enabled) }
+
+    fun setHudEnabled(enabled: Boolean) = mutate { it.copy(hudEnabled = enabled) }
 
     /** 对称恢复默认皮肤配置并清理落盘文件。 */
     fun resetToDefault() {

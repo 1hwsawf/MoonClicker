@@ -21,12 +21,14 @@ class FloatingSkinStoreTest {
         assertEquals(FloatingSkinConfig.DEFAULT_IDLE_OPACITY_PERCENT, store.config.value.idleOpacityPercent)
         assertTrue(store.config.value.edgePeekEnabled)
         assertTrue(store.config.value.breathingIndicatorEnabled)
+        assertFalse(store.config.value.hudEnabled)
 
         store.setTheme(FloatingThemePreset.CYBER_NEON)
         store.setOpacityPercent(82)
         store.setIdleOpacityPercent(40)
         store.setEdgePeekEnabled(false)
         store.setBreathingIndicatorEnabled(false)
+        store.setHudEnabled(true)
 
         val reloaded = FloatingSkinStore.forFile(file)
         assertEquals(FloatingThemePreset.CYBER_NEON, reloaded.config.value.theme)
@@ -34,6 +36,7 @@ class FloatingSkinStoreTest {
         assertEquals(40, reloaded.config.value.idleOpacityPercent)
         assertFalse(reloaded.config.value.edgePeekEnabled)
         assertFalse(reloaded.config.value.breathingIndicatorEnabled)
+        assertTrue(reloaded.config.value.hudEnabled)
     }
 
     @Test
