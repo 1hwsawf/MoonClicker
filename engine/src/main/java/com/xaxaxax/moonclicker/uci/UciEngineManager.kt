@@ -32,6 +32,9 @@ internal class UciEngineManager(
         val readerThread: Thread,
         @Volatile var name: String = "UCI Engine",
         @Volatile var evalFile: String = "",
+        @Volatile var multiPv: Int = 1,
+        @Volatile var bookFile: String = "",
+        @Volatile var tablebasePath: String = "",
     ) {
         val lock = Any()
 
@@ -85,6 +88,7 @@ internal class UciEngineManager(
                 "info" -> handleInfo()
                 "start" -> handleStart(arg1)
                 "bestmove" -> handleBestMove(arg1.orEmpty(), arg2.orEmpty(), arg3)
+                "configure" -> handleConfigure(arg1.orEmpty(), arg2)
                 "command" -> handleCommand(arg1.orEmpty(), arg2.orEmpty(), arg3)
                 "stop" -> handleStop(arg1)
                 else -> errorJson("unknown uci action: $action")
@@ -181,6 +185,32 @@ internal class UciEngineManager(
                 if (opts.has("move_overhead")) {
                     session.sendLine("setoption name Move Overhead value ${opts.optInt("move_overhead")}")
                 }
+                if (opts.has("multipv")) {
+                    val mpv = UciMultiPvSupport.clampMultiPv(opts.optInt("multipv", 1))
+                    session.multiPv = mpv
+                    if (mpv > 1) {
+                        session.sendLine("setoption name MultiPV value $mpv")
+                    }
+                }
+                val initBook = if (opts.has("book_file")) opts.optString("book_file", "") else null
+                val initTb = when {
+                    opts.has("tb_path") -> opts.optString("tb_path", "")
+                    opts.has("tablebase_path") -> opts.optString("tablebase_path", "")
+                    else -> null
+                }
+                if (initBook != null && UciMultiPvSupport.sanitizeOptionPath(initBook) == null) {
+                    throw IllegalArgumentException("非法开局库路径: $initBook")
+                }
+                if (initTb != null && UciMultiPvSupport.sanitizeOptionPath(initTb) == null) {
+                    throw IllegalArgumentException("非法残局库路径: $initTb")
+                }
+                val hotSwapCmds = UciMultiPvSupport.buildHotSwapCommands(
+                    bookFile = initBook,
+                    tablebasePath = initTb,
+                )
+                hotSwapCmds.forEach { session.sendLine(it) }
+                if (initBook != null) session.bookFile = UciMultiPvSupport.sanitizeOptionPath(initBook).orEmpty()
+                if (initTb != null) session.tablebasePath = UciMultiPvSupport.sanitizeOptionPath(initTb).orEmpty()
                 val extraOpts = opts.optJSONObject("options")
                 if (extraOpts != null) {
                     val keys = extraOpts.keys()
@@ -217,6 +247,9 @@ internal class UciEngineManager(
             put("handle", handle)
             put("name", session.name)
             put("eval_file", session.evalFile)
+            put("multipv", session.multiPv)
+            put("book_file", session.bookFile)
+            put("tb_path", session.tablebasePath)
         }
     }
 
@@ -228,13 +261,48 @@ internal class UciEngineManager(
         val moves = opts.optString("moves", "").trim()
         val depth = opts.optInt("depth", 0)
         val nodes = opts.optLong("nodes", 0L)
-        val movetime = opts.optLong("movetime", if (depth <= 0 && nodes <= 0L) 1000L else 0L)
+        val explicitMoveTime = opts.optLong("movetime", 0L)
+        val remainingMs = opts.optLong("remaining_ms", 0L)
+        val movetime = when {
+            explicitMoveTime > 0L -> explicitMoveTime
+            depth <= 0 && nodes <= 0L && remainingMs > 0L -> UciMultiPvSupport.computeDynamicMoveTimeMs(
+                UciThinkBudgetInput(
+                    explicitMoveTimeMs = 0L,
+                    remainingMs = remainingMs,
+                    incrementMs = opts.optLong("increment_ms", 0L),
+                    movesToGo = opts.optInt("moves_to_go", 0),
+                    ply = opts.optInt("ply", 0),
+                    minMoveTimeMs = opts.optLong("min_movetime_ms", 150L),
+                    maxMoveTimeMs = opts.optLong("max_movetime_ms", 15_000L),
+                    overheadMs = opts.optLong("overhead_ms", 80L),
+                    urgencyFactor = opts.optDouble("urgency_factor", 1.0),
+                    defaultMoveTimeMs = opts.optLong("default_movetime_ms", 1000L),
+                ),
+            )
+            depth <= 0 && nodes <= 0L -> 1000L
+            else -> 0L
+        }
+        val requestedMultiPv = if (opts.has("multipv")) {
+            UciMultiPvSupport.clampMultiPv(opts.optInt("multipv", session.multiPv))
+        } else {
+            session.multiPv
+        }
         val timeoutMs = opts.optLong(
             "timeout_ms",
             (if (movetime > 0L) movetime + 5000L else 15_000L),
         ).coerceIn(500L, 120_000L)
 
         synchronized(session.lock) {
+            if (requestedMultiPv != session.multiPv) {
+                session.lines.clear()
+                session.sendLine("setoption name MultiPV value $requestedMultiPv")
+                session.sendLine("isready")
+                val readyRes = readUntilPrefix(session, "readyok", timeoutMs.coerceAtMost(10_000L))
+                if (!readyRes.matched) {
+                    return errorJson("UCI MultiPV 切换失败: ${readyRes.describeFailure(session.process)}")
+                }
+                session.multiPv = requestedMultiPv
+            }
             session.lines.clear()
             val posCmd = buildString {
                 if (fen.equals("startpos", ignoreCase = true)) {
@@ -272,25 +340,50 @@ internal class UciEngineManager(
             val ponderIdx = tokens.indexOf("ponder")
             val ponder = if (ponderIdx >= 0) tokens.getOrNull(ponderIdx + 1).orEmpty() else ""
 
-            // 解析最后一条包含 score 的 info 行
-            var lastDepth = 0
-            var scoreCp: Int? = null
-            var scoreMate: Int? = null
-            var pv = ""
-            lines.lastOrNull { it.startsWith("info ") && it.contains(" score ") }?.let { info ->
-                val parts = info.split(Regex("\\s+"))
-                val dIdx = parts.indexOf("depth")
-                if (dIdx >= 0) lastDepth = parts.getOrNull(dIdx + 1)?.toIntOrNull() ?: 0
-                val sIdx = parts.indexOf("score")
-                if (sIdx >= 0 && sIdx + 2 < parts.size) {
-                    when (parts[sIdx + 1]) {
-                        "cp" -> scoreCp = parts[sIdx + 2].toIntOrNull()
-                        "mate" -> scoreMate = parts[sIdx + 2].toIntOrNull()
+            // 解析全部 MultiPV 候选走法，并保持既有顶层字段 100% 向后兼容
+            val candidates = UciMultiPvSupport.parseCandidates(lines)
+            val primary = candidates.firstOrNull { it.multipv == 1 } ?: candidates.firstOrNull()
+            var lastDepth = primary?.depth ?: 0
+            var scoreCp: Int? = primary?.scoreCp
+            var scoreMate: Int? = primary?.scoreMate
+            var pv = primary?.pv.orEmpty()
+            if (primary == null) {
+                lines.lastOrNull { it.startsWith("info ") && it.contains(" score ") }?.let { info ->
+                    val parts = info.split(Regex("\\s+"))
+                    val dIdx = parts.indexOf("depth")
+                    if (dIdx >= 0) lastDepth = parts.getOrNull(dIdx + 1)?.toIntOrNull() ?: 0
+                    val sIdx = parts.indexOf("score")
+                    if (sIdx >= 0 && sIdx + 2 < parts.size) {
+                        when (parts[sIdx + 1]) {
+                            "cp" -> scoreCp = parts[sIdx + 2].toIntOrNull()
+                            "mate" -> scoreMate = parts[sIdx + 2].toIntOrNull()
+                        }
+                    }
+                    val pvIdx = parts.indexOf("pv")
+                    if (pvIdx >= 0 && pvIdx + 1 < parts.size) {
+                        pv = parts.subList(pvIdx + 1, parts.size).joinToString(" ")
                     }
                 }
-                val pvIdx = parts.indexOf("pv")
-                if (pvIdx >= 0 && pvIdx + 1 < parts.size) {
-                    pv = parts.subList(pvIdx + 1, parts.size).joinToString(" ")
+            }
+
+            val candidatesJson = JSONArray().apply {
+                candidates.forEach { c ->
+                    put(
+                        JSONObject().apply {
+                            put("multipv", c.multipv)
+                            put("move", c.move)
+                            put("pv", c.pv)
+                            put("depth", c.depth)
+                            put("seldepth", c.selDepth)
+                            if (c.scoreCp != null) put("score_cp", c.scoreCp)
+                            if (c.scoreMate != null) put("score_mate", c.scoreMate)
+                            if (c.nodes > 0L) put("nodes", c.nodes)
+                            if (c.nps > 0L) put("nps", c.nps)
+                            if (c.wdlWin != null && c.wdlDraw != null && c.wdlLoss != null) {
+                                put("wdl", JSONArray().put(c.wdlWin).put(c.wdlDraw).put(c.wdlLoss))
+                            }
+                        },
+                    )
                 }
             }
 
@@ -302,6 +395,101 @@ internal class UciEngineManager(
                 if (scoreCp != null) put("score_cp", scoreCp)
                 if (scoreMate != null) put("score_mate", scoreMate)
                 put("pv", pv)
+                put("multipv", session.multiPv)
+                if (movetime > 0L) put("allocated_movetime_ms", movetime)
+                put("candidates", candidatesJson)
+            }
+        }
+    }
+
+    /**
+     * 运行期热切换引擎参数：支持 MultiPV、开局库（传空串对称卸载）、残局库（传空串对称卸载）、
+     * EvalFile、线程/哈希与自定义 options，并在 `isready`/`readyok` 同步屏障完成后返回。
+     */
+    private fun handleConfigure(handle: String, optsJson: String?): JSONObject {
+        val session = sessions[handle] ?: return errorJson("UCI handle not found: $handle")
+        val opts = parseJsonObject(optsJson)
+        val timeoutMs = opts.optLong("timeout_ms", 15_000L).coerceIn(500L, 60_000L)
+
+        val rawBook = if (opts.has("book_file")) opts.optString("book_file", "") else null
+        val rawTb = when {
+            opts.has("tb_path") -> opts.optString("tb_path", "")
+            opts.has("tablebase_path") -> opts.optString("tablebase_path", "")
+            else -> null
+        }
+        val rawEval = if (opts.has("eval_file")) opts.optString("eval_file", "") else null
+
+        if (rawBook != null && UciMultiPvSupport.sanitizeOptionPath(rawBook) == null) {
+            return errorJson("非法开局库路径: $rawBook")
+        }
+        if (rawTb != null && UciMultiPvSupport.sanitizeOptionPath(rawTb) == null) {
+            return errorJson("非法残局库路径: $rawTb")
+        }
+        if (rawEval != null && UciMultiPvSupport.sanitizeOptionPath(rawEval) == null) {
+            return errorJson("非法权重文件路径: $rawEval")
+        }
+
+        val commands = ArrayList<String>()
+        var nextMultiPv = session.multiPv
+        if (opts.has("multipv")) {
+            nextMultiPv = UciMultiPvSupport.clampMultiPv(opts.optInt("multipv", 1))
+            commands += "setoption name MultiPV value $nextMultiPv"
+        }
+        if (opts.has("threads")) {
+            val threads = opts.optInt("threads", 1).coerceIn(1, 16)
+            commands += "setoption name Threads value $threads"
+        }
+        if (opts.has("hash")) {
+            val hashMb = opts.optInt("hash", 16).coerceIn(1, 512)
+            commands += "setoption name Hash value $hashMb"
+        }
+        if (opts.has("skill_level")) {
+            commands += "setoption name Skill Level value ${opts.optInt("skill_level")}"
+        }
+        if (opts.has("move_overhead")) {
+            commands += "setoption name Move Overhead value ${opts.optInt("move_overhead")}"
+        }
+        commands += UciMultiPvSupport.buildHotSwapCommands(
+            bookFile = rawBook,
+            tablebasePath = rawTb,
+            evalFile = rawEval,
+        )
+        val extraOpts = opts.optJSONObject("options")
+        if (extraOpts != null) {
+            val keys = extraOpts.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = extraOpts.opt(k)?.toString() ?: continue
+                if (k.any { it == '\n' || it == '\r' } || v.any { it == '\n' || it == '\r' }) {
+                    return errorJson("非法 UCI option 键值: $k")
+                }
+                commands += "setoption name $k value $v"
+            }
+        }
+
+        synchronized(session.lock) {
+            session.lines.clear()
+            commands.forEach { session.sendLine(it) }
+            session.sendLine("isready")
+            val readyRes = readUntilPrefix(session, "readyok", timeoutMs)
+            if (!readyRes.matched) {
+                return errorJson("UCI configure 等待 readyok 失败: ${readyRes.describeFailure(session.process)}")
+            }
+            session.multiPv = nextMultiPv
+            if (rawBook != null) session.bookFile = UciMultiPvSupport.sanitizeOptionPath(rawBook).orEmpty()
+            if (rawTb != null) session.tablebasePath = UciMultiPvSupport.sanitizeOptionPath(rawTb).orEmpty()
+            if (rawEval != null) {
+                val safeEval = UciMultiPvSupport.sanitizeOptionPath(rawEval).orEmpty()
+                if (safeEval.isNotEmpty()) session.evalFile = safeEval
+            }
+            return JSONObject().apply {
+                put("ok", true)
+                put("handle", handle)
+                put("multipv", session.multiPv)
+                put("book_file", session.bookFile)
+                put("tb_path", session.tablebasePath)
+                put("eval_file", session.evalFile)
+                put("applied_commands", JSONArray(commands))
             }
         }
     }

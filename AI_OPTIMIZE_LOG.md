@@ -938,3 +938,19 @@
   - `scripts/verify_gates.sh` 四道门禁全绿（静态卫生检查、MCP Schema 契约快照、全量 JVM 单元测试与 `:app:assembleDebug` 全部通过）。
 - **【遗留/下一步建议】**
   - **P1**：推进 `AI_ROADMAP.md` 中纯 Kotlin/JVM 可闭环项 **M3-8 `app.*` 应用控制扩展** 或 **M3-10 `fs.*` 沙盒文件读写模块**（在无本地 NDK 环境下保持零 C++ 改动与门禁全绿）。
+
+### 2026-12-24 15:52 (+09:00)
+- **【时间】** 2026-12-24 15:52 (+09:00)
+- **【优先级】** P2 新特性推进（M6-5 UCI 引擎 `MultiPV` 与动态思考预算）
+- **【改动摘要】** 完成路线图 M6-5 垂直切片：新增纯 JVM 辅助模块 `UciMultiPvSupport` 并在 `UciEngineManager` 中接入完整能力——（1）支持启动及单步 `bestmove` 动态切换 `MultiPV`（1~10），解析全部候选分支最深评分/主变/WDL 并在 `candidates` 数组返回，同时 100% 兼容既有顶层字段；（2）新增基于剩余时间 `remaining_ms`、每步加秒 `increment_ms`、阶段 `ply` 与安全上限的动态思考预算分配并透出 `allocated_movetime_ms`；（3）新增 `configure` 动作支持运行期热切换与对称卸载开局库（`book_file`）、残局库（`tb_path`）与权重（`eval_file`），强制拦截控制字符与 `..` 路径穿越并在 `isready/readyok` 同步后返回。版本号递增至 `1.1.79` (`VERSION_CODE=81`)。
+- **【修改文件】**
+  - `engine/src/main/java/com/xaxaxax/moonclicker/uci/UciMultiPvSupport.kt`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/uci/UciEngineManager.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/uci/UciMultiPvSupportTest.kt`
+  - `AI_ROADMAP.md`
+  - `version.properties`
+  - `AI_OPTIMIZE_LOG.md`
+- **【验证结果】**
+  - `bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `UciMultiPvSupportTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。
+- **【遗留/下一步建议】**
+  - 继续按 `AI_ROADMAP.md` 推进纯 Kotlin/JVM 高价值垂直切片（如 M3-8 `app.*` 应用控制扩展、M3-10 `fs.*` 沙盒文件模块或 M3-14 `crypto.*` 编解码与哈希模块）。

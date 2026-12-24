@@ -76,7 +76,7 @@
 - [ ] **M6-2 [P1] OCR / ONNX Runtime 硬件加速自适应**：按需启用 NNAPI / XNNPACK 并动态调节线程数，降低中低端设备识别耗时。
 - [ ] **M6-3 [P1] 通用 ONNX 目标检测模块 (`yolo.*`)**：支持脚本自带轻量级 `.onnx` 模型进行棋子/道具/目标实时检测。
 - [x] **M6-4 [P1] `PikafishNnueManager` 多镜像源与断点续传校验**（v1.1.59 已上线：新增纯 JVM `ResumableMirrorDownloader`，支持多镜像故障转移、HTTP 206/416 断点续传与对称缓存清理、SHA-256 完整性校验与持久化元数据，并在设置页提供一键校验与期望 SHA-256 配置）：支持镜像故障转移、断点续传与 SHA256 完整性校验。
-- [ ] **M6-5 [P2] UCI 引擎 `MultiPV` 与动态思考预算**：支持返回多候选走法及评分、动态时间预算与开局库/残局库热切换。
+- [x] **M6-5 [P2] UCI 引擎 `MultiPV` 与动态思考预算**（v1.1.79 已上线：新增 `UciMultiPvSupport` 与 `UciEngineManager` 的 `MultiPV` 多候选走法/评分/WDL 解析、基于剩余时钟/加秒/阶段回合数的动态思考预算分配，以及 `configure` 热切换开局库/残局库/权重与对称卸载路径安全校验，附端到端契约单测）：支持返回多候选走法及评分、动态时间预算与开局库/残局库热切换。
 
 ## M7 Workbench 联调、跨架构构建与工程质量
 - [x] **M7-1 [P1] Gradle `-Pabi` 动态多 ABI 构建参数**：支持通过 `-Pabi=arm64-v8a` / `-Pabi=x86` / `-Pabi=arm64-v8a,x86` 一键切换构建架构，默认保持 `arm64-v8a`。
