@@ -954,3 +954,20 @@
   - `bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `UciMultiPvSupportTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。
 - **【遗留/下一步建议】**
   - 继续按 `AI_ROADMAP.md` 推进纯 Kotlin/JVM 高价值垂直切片（如 M3-8 `app.*` 应用控制扩展、M3-10 `fs.*` 沙盒文件模块或 M3-14 `crypto.*` 编解码与哈希模块）。
+
+### 2026-12-24 16:40 (+09:00)
+- **【时间】** 2026-12-24 16:40 (+09:00)
+- **【优先级】** P2 性能与功耗演进（M1-10 `GlesDistributor` 空闲低功耗休眠）
+- **【改动摘要】** 完成路线图 M1-10 垂直切片：新增纯 JVM 状态机 `GlesIdleSleepController`（含 `ACTIVE` / `IDLE_PENDING` / `SLEEPING` / `AFK_LOW_POWER` 四态与可观测指标 `GlesPowerMetrics`）并全链路接入 `GlesDistributor` 与 `VirtualDisplayLifecycle`——（1）无活跃消费者超过 3 秒宽限期自动进入 `SLEEPING`，将虚拟屏 Surface 帧率降至 1 FPS 并延后休眠期无效旋转同步；（2）任意消费者接入时同步取消定时器、秒级唤醒并恢复用户配置的目标帧率及挂起旋转；（3）支持 `setAfkLowPower` 息屏挂机 2 FPS 低功耗节流态对称开关，注销显示器时清理全部定时器无泄漏；（4）补充 `GlesIdleSleepControllerTest` 端到端契约单测。版本号递增至 `1.1.80` (`VERSION_CODE=82`)。
+- **【修改文件】**
+  - `engine/src/main/java/com/xaxaxax/moonclicker/service/GlesIdleSleepController.kt`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/service/GlesDistributor.kt`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/service/VirtualDisplayLifecycle.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/service/GlesIdleSleepControllerTest.kt`
+  - `AI_ROADMAP.md`
+  - `version.properties`
+  - `AI_OPTIMIZE_LOG.md`
+- **【验证结果】**
+  - `bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `GlesIdleSleepControllerTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。
+- **【遗留/下一步建议】**
+  - 评估剩余纯 Kotlin 路线图切片（如将 `ScreenOffAfkManager` 熄屏状态进一步联动 `IMoonClickerService` 虚拟屏低功耗提示，或推进 M3-12 生命周期钩子 / M3-13 动态配置表单）。

@@ -87,6 +87,25 @@ internal class VirtualDisplayLifecycle(
     private val grantedPermissions = ConcurrentHashMap<String, Boolean>()
     private var virtualDevicesInstance: VirtualDevices? = null
 
+    init {
+        glesDistributor.onEnterIdleSleep = { displayId ->
+            applyLowPowerSurfaceFrameRate(displayId, GlesIdleSleepController.IDLE_SLEEP_FPS)
+        }
+        glesDistributor.onEnterAfkLowPower = { displayId ->
+            val target = vdStore[displayId]?.targetFps ?: 0f
+            val afkFps = if (target > 0f) {
+                minOf(target, GlesIdleSleepController.AFK_LOW_POWER_FPS)
+            } else {
+                GlesIdleSleepController.AFK_LOW_POWER_FPS
+            }
+            applyLowPowerSurfaceFrameRate(displayId, afkFps)
+        }
+        glesDistributor.onWakeFromIdle = { displayId ->
+            val target = vdStore[displayId]?.targetFps ?: 0f
+            applyLowPowerSurfaceFrameRate(displayId, target)
+        }
+    }
+
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     @Synchronized
     private fun virtualDevices(): VirtualDevices =
@@ -232,10 +251,27 @@ internal class VirtualDisplayLifecycle(
         val normalized = if (fps <= 0f) 0f else fps.coerceIn(1f, 120f)
         val ptr = glesDistributor.ptrFor(displayId) ?: return false
         val surface = glesDistributor.getDistributorSurface(ptr) ?: return false
-        val applied = applySurfaceFrameRate(surface, normalized)
         managed.targetFps = normalized
+        val applied = when (glesDistributor.powerState(displayId)) {
+            GlesPowerState.SLEEPING -> true // 休眠中保留設定，喚醒時自動套用
+            GlesPowerState.AFK_LOW_POWER -> {
+                val afkFps = if (normalized > 0f) {
+                    minOf(normalized, GlesIdleSleepController.AFK_LOW_POWER_FPS)
+                } else {
+                    GlesIdleSleepController.AFK_LOW_POWER_FPS
+                }
+                applySurfaceFrameRate(surface, afkFps)
+            }
+            else -> applySurfaceFrameRate(surface, normalized)
+        }
         Timber.i("setVirtualDisplayFrameRate: display=%d targetFps=%.1f applied=%b", displayId, normalized, applied)
         return applied
+    }
+
+    private fun applyLowPowerSurfaceFrameRate(displayId: Int, fps: Float) {
+        val ptr = glesDistributor.ptrFor(displayId) ?: return
+        val surface = glesDistributor.getDistributorSurface(ptr) ?: return
+        applySurfaceFrameRate(surface, fps)
     }
 
     fun getVirtualDisplayFrameRate(displayId: Int): Float =
