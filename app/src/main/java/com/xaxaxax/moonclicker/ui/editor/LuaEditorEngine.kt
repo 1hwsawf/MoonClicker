@@ -315,6 +315,7 @@ val LUA_QUICK_SNIPPETS: List<LuaQuickSnippet> = listOf(
     LuaQuickSnippet("data.get", "data.get(\"key\", \"\")", cursorBackOffset = 2),
     LuaQuickSnippet("crypto.sha256", "crypto.sha256(\"\")", cursorBackOffset = 2),
     LuaQuickSnippet("crypto.hmac", "crypto.hmac_sha256(\"key\", \"\")", cursorBackOffset = 2),
+    LuaQuickSnippet("ws.connect", "ws.connect(\"ws://127.0.0.1:8080/ws\")", cursorBackOffset = 2),
     LuaQuickSnippet("uci.bestmove", "uci.bestmove(fen, 1000)", cursorBackOffset = 0),
     LuaQuickSnippet("if..end", "if  then\n  \nend", cursorBackOffset = 12),
     LuaQuickSnippet("for..end", "for i = 1, 10 do\n  \nend", cursorBackOffset = 4),

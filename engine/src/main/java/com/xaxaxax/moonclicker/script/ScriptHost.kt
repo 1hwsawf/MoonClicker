@@ -47,6 +47,7 @@ internal class ScriptHost(
     private val fileSystem = ScriptFileSystem(scriptDir = scriptDir)
     private val appControlBridge = AppControlBridge(service = service, displayId = displayId, context = appContext)
     private val cryptoBridge = ScriptCryptoBridge()
+    private val wsClient = ScriptWebSocketClient()
     /** 記住每個 pointer 最後的位置，這樣 [pointerUp] 才知道要在哪裡放開。 */
     private val lastPoint = HashMap<Int, Pair<Int, Int>>()
 
@@ -296,6 +297,7 @@ internal class ScriptHost(
         cancellationToken.cancel()
         runCatching { uciManager.close() }.onFailure { Timber.w(it, "cancelActiveCalls uciManager.close failed") }
         runCatching { deviceBridge.close() }.onFailure { Timber.w(it, "cancelActiveCalls deviceBridge.close failed") }
+        runCatching { wsClient.close() }.onFailure { Timber.w(it, "cancelActiveCalls wsClient.close failed") }
     }
 
     /** 供 Lua `data.*` 读写本地持久化 KV 存储（UTF-8 JSON 协议）。 */
@@ -329,9 +331,15 @@ internal class ScriptHost(
     fun cryptoRequest(action: String, arg1: String?, arg2: String?, arg3: String?, arg4: String?): ByteArray =
         cryptoBridge.dispatch(action, arg1, arg2, arg3, arg4)
 
+    /** 供 Lua `ws.*` 模块建立 RFC 6455 WebSocket 实时双向连接、收发消息、心跳与对称关闭。 */
+    @Keep
+    fun wsRequest(action: String, arg1: String?, arg2: String?, arg3: String?): ByteArray =
+        wsClient.dispatch(action, arg1, arg2, arg3, cancellationToken)
+
     override fun close() {
         runCatching { uciManager.close() }.onFailure { Timber.e(it, "uciManager.close failed") }
         runCatching { deviceBridge.close() }.onFailure { Timber.e(it, "deviceBridge.close failed") }
+        runCatching { wsClient.close() }.onFailure { Timber.e(it, "wsClient.close failed") }
         lastPoint.keys.toList().forEach { pointerId ->
             runCatching { pointerUp(pointerId) }.onFailure { Timber.e(it, "pointerUp($pointerId) failed") }
         }

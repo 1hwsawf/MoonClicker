@@ -1057,3 +1057,11 @@
   - 在 `ScriptHost.cryptoRequest` 接入桥接入口，并在 `LuaEditorEngine` 补充 `crypto.sha256` / `crypto.hmac` 快捷补全。
   - 新增 `ScriptCryptoBridgeTest` 覆盖 RFC 2104/3986/4231 测试向量、对称往返与畸形输入边界。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁（含 `:engine:testDebugUnitTest`、`:app:testDebugUnitTest`、`:app:assembleDebug`）全量通过。
+
+### 2026-12-25 00:28 (+09:00) — v1.1.91 (VERSION_CODE=93) [M3-15 + 每日发版]
+- **目标**：`AI_ROADMAP.md` **M3-15 [P2] `ws.*` WebSocket 实时通信客户端**，并执行 2026-12-25 每日凌晨签名正式版发版。
+- **交付内容**：
+  - 新增纯 Kotlin 零依赖 RFC 6455 `ScriptWebSocketClient`（`ws://`/`wss://` 握手与 `Sec-WebSocket-Accept` 校验、4 字节强制掩码、7/16/64-bit 变长帧与分片重组、自动回复 Pong、有界 256 条收件队列、带 `ScriptCancellationToken` 毫秒级取消的 `recv` 与非阻塞 `poll`、优雅 `close`/`close_all`）。
+  - 接入 `ScriptHost.wsRequest` 并在 `cancelActiveCalls`/`close` 中对称清理所有活跃连接；内置编辑器补充 `ws.connect` 快捷补全。
+  - 新增 `ScriptWebSocketClientTest` 本地回环 RFC 6455 服务端端到端契约单测。
+- **验证与发版**：通过 `:engine:testDebugUnitTest`、`scripts/verify_gates.sh` 四道质量门禁，并构建已签名 `arm64-v8a` Release APK（`AutoLua_20261225_v1.1.91-arm64-release.apk`，含完整 3 个原生 `.so` 且通过 `apksigner verify`），按用户偏好直接随聊天交付（不上传 APK 至网盘）。
