@@ -1038,3 +1038,14 @@
   2. 更新 `engine/.../script/ScriptHost.kt`：集成 `ScriptFileSystem` 并暴露 `@Keep fun fsRequest(...)`，透传 `cancellationToken` 实现停止时秒级中断压缩/解压。
   3. 新增 `app/src/test/.../script/ScriptFileSystemTest.kt`：覆盖文本/二进制读写持久化、列目录/复制/重命名/递归删除、标准哈希向量、`zip`/`unzip` 往返、恶意 Zip-Slip 拦截、路径穿越拦截与取消中断的端到端契约单测。
 - **验证结果**：`bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `ScriptFileSystemTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。
+
+## 2026-12-24 23:10 (+09:00) v1.1.88 [M3-8] `app.*` 应用控制扩展（前台查询/安全强停/已安装查询）
+- **所属里程碑**：M3-8 [P1] 实战级 Lua 自动化生态（`AUDIT_BACKLOG.md` 全量清零后按路线图推进纯 Kotlin P1 特性）
+- **核心新增/重构内容**：
+  1. 新增纯 Kotlin 应用控制桥接模块 `AppControlBridge.kt` 并通过 `ScriptHost.appRequest` 暴露，零外部依赖且 100% 兼容既有 `app.launch`/`app.list`/`app.mute`。
+  2. 实现 `app.current`（按虚拟屏 `displayId` 优先匹配 `IMoonClickerService.appTasks`，降级无障碍实时窗口与 `dumpsys` Android 10–15 多格式解析）、`app.force_stop`（严格包名正则校验防 Shell 注入 + 防自杀本应用保护 + `am force-stop`/后台清理双路执行）、`app.installed`/`is_installed`/`info`（支持系统应用过滤与包名/名称关键词检索）及对称 `launch`/`mute` 调度。
+  3. 在 `MoonClickerAccessibilityService` 接入 `TYPE_WINDOW_STATE_CHANGED` 前台窗口缓存与 `onServiceConnected`/`markDisconnected` 对称注册释放。
+  4. 新增 `AppControlBridgeTest.kt` 覆盖前台解析、防自杀与注入拦截、系统/关键词过滤及对称操作契约测试。
+- **修改文件清单**：`engine/src/main/java/com/xaxaxax/moonclicker/script/AppControlBridge.kt`, `engine/src/test/java/com/xaxaxax/moonclicker/script/AppControlBridgeTest.kt`, `engine/src/main/java/com/xaxaxax/moonclicker/script/ScriptHost.kt`, `app/src/main/java/com/xaxaxax/moonclicker/backend/MoonClickerAccessibilityService.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
+- **验证结果**：`:engine:testDebugUnitTest`、`:app:testDebugUnitTest`、静态代码卫生检查与 `:app:assembleDebug` 全部通过。
+- **下一轮接力计划**：推进 **M3-14 [P2] `crypto.*` 常用编解码与哈希模块**（Base64、MD5、SHA256、HMAC、URL 编解码，纯 Kotlin 零依赖 + 端到端契约单测）。

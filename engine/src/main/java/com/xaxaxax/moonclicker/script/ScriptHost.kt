@@ -45,6 +45,7 @@ internal class ScriptHost(
     private val deviceBridge = DeviceBridge(context = appContext)
     private val httpClient = ScriptHttpClient(scriptDir = scriptDir)
     private val fileSystem = ScriptFileSystem(scriptDir = scriptDir)
+    private val appControlBridge = AppControlBridge(service = service, displayId = displayId, context = appContext)
     /** 記住每個 pointer 最後的位置，這樣 [pointerUp] 才知道要在哪裡放開。 */
     private val lastPoint = HashMap<Int, Pair<Int, Int>>()
 
@@ -316,6 +317,11 @@ internal class ScriptHost(
     @Keep
     fun fsRequest(action: String, path: String?, arg1: String?, arg2: String?): ByteArray =
         fileSystem.dispatch(action, path, arg1, arg2, cancellationToken)
+
+    /** 供 Lua `app.*` 扩展 API 查询前台包名/Activity、安全强停应用与查询已安装应用列表。 */
+    @Keep
+    fun appRequest(action: String, arg1: String?, arg2: String?): ByteArray =
+        appControlBridge.dispatch(action, arg1, arg2)
 
     override fun close() {
         runCatching { uciManager.close() }.onFailure { Timber.e(it, "uciManager.close failed") }

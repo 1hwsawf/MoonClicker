@@ -12,6 +12,8 @@ import com.xaxaxax.moonclicker.script.UnicodeTextInputHelper
 import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import com.xaxaxax.moonclicker.script.AppControlBridge
+import com.xaxaxax.moonclicker.script.ForegroundAppInfo
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,11 +46,36 @@ class MoonClickerAccessibilityService : AccessibilityService() {
         wasInterrupted = false
         _instanceFlow.value = this
         _lifecycleEventFlow.value = AccessibilityLifecycleEvent.Connected
+        AppControlBridge.foregroundAppProvider = {
+            val pkg = lastForegroundPackage
+                ?: runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull().orEmpty()
+            if (pkg.isBlank()) null else ForegroundAppInfo(
+                packageName = pkg,
+                activityName = lastForegroundActivity.orEmpty(),
+                displayId = 0,
+                source = "accessibility",
+            )
+        }
         Timber.i("MoonClickerAccessibilityService connected")
     }
 
+    @Volatile
+    private var lastForegroundPackage: String? = null
+
+    @Volatile
+    private var lastForegroundActivity: String? = null
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // 僅按需查詢視窗樹與執行手勢，不主動消費事件。
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString()?.trim().orEmpty()
+            val cls = event.className?.toString()?.trim().orEmpty()
+            if (pkg.isNotEmpty() && AppControlBridge.isValidPackageName(pkg)) {
+                lastForegroundPackage = pkg
+                if (cls.isNotEmpty() && !cls.startsWith("android.widget.") && !cls.startsWith("android.view.")) {
+                    lastForegroundActivity = if (cls.startsWith(".")) pkg + cls else cls
+                }
+            }
+        }
     }
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
@@ -81,6 +108,9 @@ class MoonClickerAccessibilityService : AccessibilityService() {
 
     private fun markDisconnected() {
         if (_instanceFlow.value === this) {
+            AppControlBridge.foregroundAppProvider = null
+            lastForegroundPackage = null
+            lastForegroundActivity = null
             _instanceFlow.value = null
             val now = System.currentTimeMillis()
             lastDisconnectedAtMs = now
