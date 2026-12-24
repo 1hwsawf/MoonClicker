@@ -73,6 +73,18 @@ interface IMoonClickerService {
     boolean setDisplayKeyboardEnabled(int displayId, boolean enabled) = 114;
 
     /**
+     * Sets a virtual display's target frame rate (fps) for power saving.
+     * Values <= 0 clear the limit and restore system default refresh rate.
+     * Applies via Surface.setFrameRate on API 30+ (and persists across in-place resize).
+     */
+    boolean setVirtualDisplayFrameRate(int displayId, float fps) = 117;
+
+    /**
+     * Returns the configured target frame rate (fps) for [displayId]; 0f means unlimited/default.
+     */
+    float getVirtualDisplayFrameRate(int displayId) = 118;
+
+    /**
      * Sets a virtual display's user rotation (Surface.ROTATION_*, 0..3).
      *
      * An app running on the display that declares its own orientation wins: WindowManager

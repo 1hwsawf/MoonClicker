@@ -45,6 +45,7 @@ data class DisplayCardInfo(
     val isMirrorActive: Boolean = false,
     val isManaged: Boolean = false,
     val thumbnail: ImageBitmap? = null,
+    val targetFps: Int = 0,
 ) {
     /** 外部 app 建立的虛擬螢幕；API 29 以下無法判斷類型，會被歸為實體螢幕。 */
     val isExternal: Boolean get() = !isPhysical && !isManaged
@@ -57,7 +58,8 @@ data class DisplaysUiState(
     val displays: List<DisplayCardInfo> = emptyList(),
     val shizukuStatus: ShizukuConnectionStatus = ShizukuConnectionStatus.NOT_RUNNING,
     val isLoading: Boolean = false,
-    val isRefreshing: Boolean = false
+    val isRefreshing: Boolean = false,
+    val defaultMaxFps: Int = 0,
 )
 
 private const val REFRESH_DELAY = 500
@@ -93,7 +95,7 @@ class DisplaysViewModel @Inject constructor(
         )
     }
 
-    val uiState: StateFlow<DisplaysUiState> = combine(
+    private val baseUiState = combine(
         displays,
         shizukuManager.statusFlow,
         isLoading,
@@ -106,6 +108,13 @@ class DisplaysViewModel @Inject constructor(
             isLoading = loading,
             isRefreshing = refreshing
         )
+    }
+
+    val uiState: StateFlow<DisplaysUiState> = combine(
+        baseUiState,
+        appSettings.virtualDisplayMaxFps,
+    ) { state, defaultFps ->
+        state.copy(defaultMaxFps = defaultFps)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -166,6 +175,9 @@ class DisplaysViewModel @Inject constructor(
                                 isMirrorActive = info.isMirrorActive,
                                 isManaged = info.isManaged,
                                 thumbnail = if (!info.isManaged && !info.isMirrorActive) null else thumbnailCache.get(info.displayId),
+                                targetFps = if (info.isManaged) {
+                                    runCatching { service.getVirtualDisplayFrameRate(info.displayId).toInt() }.getOrDefault(0)
+                                } else 0,
                             )
                         }
                     }
@@ -216,11 +228,32 @@ class DisplaysViewModel @Inject constructor(
 
     fun createDisplay(config: DisplayConfig = defaultConfig) {
         viewModelScope.launch {
+            val normalizedFps = DisplayConfig.normalizeFps(config.maxFps)
+            appSettings.setVirtualDisplayMaxFps(normalizedFps)
             shizukuManager.withService { service ->
-                service.createVirtualDisplay(config, appSettings.virtualDeviceEnabled.value)
+                service.createVirtualDisplay(config, appSettings.virtualDeviceEnabled.value, normalizedFps)
             }
             refreshDisplays()
         }
+    }
+
+    fun setDisplayFrameRate(displayId: Int, fps: Int, onResult: (Boolean) -> Unit = {}) {
+        val normalized = DisplayConfig.normalizeFps(fps)
+        viewModelScope.launch {
+            val applied = shizukuManager.withService { service ->
+                service.setVirtualDisplayFrameRate(displayId, normalized.toFloat())
+            }.getOrDefault(false)
+            if (applied) {
+                displays.value = displays.value.map { card ->
+                    if (card.displayId == displayId) card.copy(targetFps = normalized) else card
+                }
+            }
+            onResult(applied)
+        }
+    }
+
+    fun setDefaultMaxFps(fps: Int) {
+        appSettings.setVirtualDisplayMaxFps(fps)
     }
 
     fun destroyDisplay(displayId: Int) {

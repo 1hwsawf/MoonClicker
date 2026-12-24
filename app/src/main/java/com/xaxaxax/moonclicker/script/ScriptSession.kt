@@ -639,6 +639,13 @@ class ScriptSession @Inject constructor(
             if (target is ScriptTarget.NewVirtual && displayId != 0) {
                 runCatching { service.setDisplayKeyboardEnabled(displayId, target.config.keyboard) }
                     .onFailure { Timber.e(it, "setDisplayKeyboardEnabled failed") }
+                val effectiveFps = DisplayConfig.normalizeFps(
+                    if (target.config.maxFps > 0) target.config.maxFps else runCatching { settings.virtualDisplayMaxFps.value }.getOrDefault(0),
+                )
+                if (effectiveFps > 0) {
+                    runCatching { service.setVirtualDisplayFrameRate(displayId, effectiveFps.toFloat()) }
+                        .onFailure { Timber.w(it, "setVirtualDisplayFrameRate failed") }
+                }
             }
         }
 

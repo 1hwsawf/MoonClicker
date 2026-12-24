@@ -34,6 +34,8 @@ data class ScriptMeta(
          * 設成 false 之後，在全螢幕畫面點輸入框也不會出現鍵盤。
          */
         val keyboard: Boolean = true,
+        /** 腳本專屬虛擬屏幀率上限（fps，0 表示跟隨全域設定/不限）。 */
+        val maxFps: Int = 0,
     )
 }
 
@@ -88,6 +90,7 @@ data class Script(
                             height = displayMeta.height,
                             densityDpi = displayMeta.densityDpi,
                             keyboard = displayMeta.keyboard,
+                            maxFps = DisplayConfig.normalizeFps(displayMeta.maxFps),
                         )
                     }
                 },

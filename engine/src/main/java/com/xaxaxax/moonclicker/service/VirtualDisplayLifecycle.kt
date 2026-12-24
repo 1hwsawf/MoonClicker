@@ -39,6 +39,8 @@ private class ManagedDisplay(
     val closeDevice: (() -> Unit)? = null,
     /** 呼叫端給的名字。VirtualDevice 的顯示器名稱由系統決定，對外回報這個才認得出來。 */
     val name: String? = null,
+    /** 目標幀率上限（<= 0f 表示不限/跟隨系統刷新率），用於低幀率省電並在 resize 時自動延續。 */
+    @Volatile var targetFps: Float = 0f,
 ) {
     fun release() {
         display.release()
@@ -204,7 +206,11 @@ internal class VirtualDisplayLifecycle(
             ownsDisplayGroup = managed.ownsDisplayGroup,
             closeDevice = managed.closeDevice,
             name = managed.name,
+            targetFps = managed.targetFps,
         )
+        if (managed.targetFps > 0f) {
+            applySurfaceFrameRate(newSurface, managed.targetFps)
+        }
         glesDistributor.register(displayId, newPtr)
         Timber.d("resizeVirtualDisplay: display $displayId resized to ${width}x${height}@$densityDpi")
         return true
@@ -214,6 +220,53 @@ internal class VirtualDisplayLifecycle(
         vdStore.remove(displayId)?.release()
         glesDistributor.unregister(displayId)?.let { ptr -> glesDistributor.destroyDistributor(ptr) }
         return true
+    }
+
+    /**
+     * 設定虛擬屏目標幀率上限（省電模式）：
+     * - `fps <= 0f` 清除限幀，恢復系統預設刷新率；
+     * - `fps > 0f` 限幅到 `[1f, 120f]` 並透過 `Surface.setFrameRate` 通知 SurfaceFlinger 按目標幀率合成。
+     */
+    fun setVirtualDisplayFrameRate(displayId: Int, fps: Float): Boolean {
+        val managed = vdStore[displayId] ?: return false
+        val normalized = if (fps <= 0f) 0f else fps.coerceIn(1f, 120f)
+        val ptr = glesDistributor.ptrFor(displayId) ?: return false
+        val surface = glesDistributor.getDistributorSurface(ptr) ?: return false
+        val applied = applySurfaceFrameRate(surface, normalized)
+        managed.targetFps = normalized
+        Timber.i("setVirtualDisplayFrameRate: display=%d targetFps=%.1f applied=%b", displayId, normalized, applied)
+        return applied
+    }
+
+    fun getVirtualDisplayFrameRate(displayId: Int): Float =
+        vdStore[displayId]?.targetFps ?: 0f
+
+    private fun applySurfaceFrameRate(surface: Surface, fps: Float): Boolean {
+        if (!surface.isValid) return false
+        return try {
+            val compatibility = if (fps <= 0f) {
+                Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+            } else {
+                Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+            }
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                    surface.setFrameRate(fps, compatibility, Surface.CHANGE_FRAME_RATE_ALWAYS)
+                    true
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                    surface.setFrameRate(fps, compatibility)
+                    true
+                }
+                else -> {
+                    Timber.w("Surface.setFrameRate requires API 30+, current SDK=%d", Build.VERSION.SDK_INT)
+                    false
+                }
+            }
+        } catch (t: Throwable) {
+            Timber.w(t, "applySurfaceFrameRate(fps=%.1f) failed", fps)
+            false
+        }
     }
 
     /**

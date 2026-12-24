@@ -26,6 +26,26 @@ class LocalDisplayFramePump(
     private val sinks = ConcurrentHashMap<IBinder, SinkEntry>()
     private val workerLock = Any()
     @Volatile
+    private var targetFps: Float = 0f
+    @Volatile
+    private var activeIntervalMs: Long = intervalMs
+
+    /** 動態調整本地截屏幀率上限（fps <= 0 恢復預設間隔，低幀率可顯著降低截屏功耗）。 */
+    fun setTargetFps(fps: Float) {
+        if (fps <= 0f) {
+            targetFps = 0f
+            activeIntervalMs = intervalMs
+        } else {
+            val clamped = fps.coerceIn(1f, 60f)
+            targetFps = clamped
+            activeIntervalMs = (1000f / clamped).toLong().coerceIn(30L, 2000L)
+        }
+    }
+
+    fun currentTargetFps(): Float = targetFps
+
+    fun currentIntervalMs(): Long = activeIntervalMs
+    @Volatile
     private var workerGeneration: Long = 0L
     private var worker: Thread? = null
 
@@ -134,7 +154,7 @@ class LocalDisplayFramePump(
 
                 if (workerGeneration != myGen || sinks.isEmpty()) break
                 val elapsed = System.currentTimeMillis() - start
-                val sleepMs = (intervalMs - elapsed).coerceAtLeast(30L)
+                val sleepMs = (activeIntervalMs - elapsed).coerceAtLeast(30L)
                 try {
                     Thread.sleep(sleepMs)
                 } catch (_: InterruptedException) {

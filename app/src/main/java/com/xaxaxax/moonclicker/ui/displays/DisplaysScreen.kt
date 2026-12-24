@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.xaxaxax.moonclicker.R
+import com.xaxaxax.moonclicker.core.DisplayConfig
 import com.xaxaxax.moonclicker.shizuku.ShizukuConnectionStatus
 import com.xaxaxax.moonclicker.ui.component.ShizukuSetupDialog
 import com.xaxaxax.moonclicker.ui.component.ShizukuStatusBar
@@ -143,10 +144,17 @@ fun DisplaysScreen(
             }
         },
         onToggleMirror = { displayId, enable -> viewModel.toggleMirror(displayId, enable) },
-        onCreateDisplay = { width, height, densityDpi ->
+        onCreateDisplay = { width, height, densityDpi, maxFps ->
             viewModel.createDisplay(
-                viewModel.defaultConfig.copy(width = width, height = height, densityDpi = densityDpi)
+                viewModel.defaultConfig.copy(width = width, height = height, densityDpi = densityDpi, maxFps = maxFps)
             )
+        },
+        onSetDisplayFrameRate = { displayId, fps ->
+            viewModel.setDisplayFrameRate(displayId, fps) { ok ->
+                val label = DisplayConfig.formatFpsLabel(fps)
+                val msg = if (ok) "虚拟屏 #$displayId 已切换为 $label" else "虚拟屏 #$displayId 帧率调整失败（需 Android 11+）"
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
         },
         onFabClick = {
             if (!uiState.shizukuStatus.isConnected) {
@@ -173,23 +181,38 @@ internal fun DisplaysScreenContent(
     onDestroyDisplay: (Int) -> Unit,
     onReclaimOrphans: () -> Unit = {},
     onToggleMirror: (Int, Boolean) -> Unit,
-    onCreateDisplay: (width: Int, height: Int, densityDpi: Int) -> Unit,
+    onCreateDisplay: (width: Int, height: Int, densityDpi: Int, maxFps: Int) -> Unit,
+    onSetDisplayFrameRate: (displayId: Int, fps: Int) -> Unit = { _, _ -> },
     onFabClick: () -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val pullRefreshState = rememberPullToRefreshState()
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var fpsDialogTarget by remember { mutableStateOf<DisplayCardInfo?>(null) }
 
     if (showCreateDialog) {
         CreateDisplayDialog(
             defaultWidth = defaultWidth,
             defaultHeight = defaultHeight,
             defaultDensityDpi = defaultDensityDpi,
+            defaultMaxFps = uiState.defaultMaxFps,
             onDismiss = { showCreateDialog = false },
-            onConfirm = { width, height, densityDpi ->
+            onConfirm = { width, height, densityDpi, maxFps ->
                 showCreateDialog = false
-                onCreateDisplay(width, height, densityDpi)
+                onCreateDisplay(width, height, densityDpi, maxFps)
             }
+        )
+    }
+
+    fpsDialogTarget?.let { target ->
+        FrameRatePickerDialog(
+            displayId = target.displayId,
+            currentFps = target.targetFps,
+            onDismiss = { fpsDialogTarget = null },
+            onSelect = { fps ->
+                fpsDialogTarget = null
+                onSetDisplayFrameRate(target.displayId, fps)
+            },
         )
     }
 
@@ -276,6 +299,7 @@ internal fun DisplaysScreenContent(
                             onEnter = { onNavigateToDetail(info.displayId.toString()) },
                             onClose = { onDestroyDisplay(info.displayId) },
                             onToggleMirror = { enable -> onToggleMirror(info.displayId, enable) },
+                            onAdjustFps = { fpsDialogTarget = info },
                         )
                     }
                 }
@@ -306,7 +330,7 @@ private fun PreviewDisplaysScreen() {
             onShizukuAction = {},
             onDestroyDisplay = {},
             onToggleMirror = { _, _ -> },
-            onCreateDisplay = { _, _, _ -> },
+            onCreateDisplay = { _, _, _, _ -> },
             onFabClick = {},
         )
     }
@@ -319,6 +343,7 @@ private fun DisplayCard(
     onEnter: () -> Unit,
     onClose: () -> Unit,
     onToggleMirror: (Boolean) -> Unit,
+    onAdjustFps: () -> Unit = {},
 ) {
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -409,21 +434,37 @@ private fun DisplayCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            AssistChip(
-                onClick = {},
-                enabled = false,
-                label = {
-                    Text(
-                        when {
-                            info.isExternal && info.isMirrorActive -> stringResource(R.string.displays_card_tag_external_mirroring)
-                            info.isExternal -> stringResource(R.string.displays_card_tag_external)
-                            info.isPhysical && info.isMirrorActive -> stringResource(R.string.displays_card_tag_physical_mirroring)
-                            info.isPhysical -> stringResource(R.string.displays_card_tag_physical)
-                            else -> stringResource(R.string.displays_card_tag_service)
-                        }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
+                AssistChip(
+                    onClick = {},
+                    enabled = false,
+                    label = {
+                        Text(
+                            when {
+                                info.isExternal && info.isMirrorActive -> stringResource(R.string.displays_card_tag_external_mirroring)
+                                info.isExternal -> stringResource(R.string.displays_card_tag_external)
+                                info.isPhysical && info.isMirrorActive -> stringResource(R.string.displays_card_tag_physical_mirroring)
+                                info.isPhysical -> stringResource(R.string.displays_card_tag_physical)
+                                else -> stringResource(R.string.displays_card_tag_service)
+                            }
+                        )
+                    },
+                )
+                if (info.isManaged) {
+                    AssistChip(
+                        onClick = onAdjustFps,
+                        label = {
+                            Text(
+                                if (info.targetFps > 0) "${info.targetFps}fps 省电" else "帧率:不限",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        },
                     )
-                },
-            )
+                }
+            }
         }
     }
 }
@@ -433,8 +474,9 @@ private fun CreateDisplayDialog(
     defaultWidth: Int,
     defaultHeight: Int,
     defaultDensityDpi: Int,
+    defaultMaxFps: Int = 0,
     onDismiss: () -> Unit,
-    onConfirm: (width: Int, height: Int, densityDpi: Int) -> Unit,
+    onConfirm: (width: Int, height: Int, densityDpi: Int, maxFps: Int) -> Unit,
 ) {
     val localLabel = stringResource(R.string.displays_preset_local)
     val smallLabel = stringResource(R.string.displays_preset_small)
@@ -451,6 +493,7 @@ private fun CreateDisplayDialog(
     var widthText by rememberSaveable { mutableStateOf(defaultWidth.toString()) }
     var heightText by rememberSaveable { mutableStateOf(defaultHeight.toString()) }
     var dpiText by rememberSaveable { mutableStateOf(defaultDensityDpi.toString()) }
+    var selectedMaxFps by rememberSaveable { mutableStateOf(DisplayConfig.normalizeFps(defaultMaxFps)) }
 
     val widthValid = isValidDisplayDimension(widthText)
     val heightValid = isValidDisplayDimension(heightText)
@@ -519,11 +562,31 @@ private fun CreateDisplayDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp)
                 )
+                Text(
+                    text = "省电帧率上限（低帧率可大幅降耗）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    DisplayConfig.FPS_PRESETS.forEach { fps ->
+                        FilterChip(
+                            selected = selectedMaxFps == fps,
+                            onClick = { selectedMaxFps = fps },
+                            label = { Text(DisplayConfig.formatFpsLabel(fps)) },
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(widthText.toInt(), heightText.toInt(), dpiText.toInt()) },
+                onClick = { onConfirm(widthText.toInt(), heightText.toInt(), dpiText.toInt(), selectedMaxFps) },
                 enabled = widthValid && heightValid && dpiValid
             ) {
                 Text(stringResource(R.string.common_create))
@@ -534,5 +597,47 @@ private fun CreateDisplayDialog(
                 Text(stringResource(R.string.common_cancel))
             }
         }
+    )
+}
+
+@Composable
+private fun FrameRatePickerDialog(
+    displayId: Int,
+    currentFps: Int,
+    onDismiss: () -> Unit,
+    onSelect: (Int) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("虚拟屏 #$displayId 帧率省电") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "挂机脚本推荐 5~15fps，可明显降低 GPU 合成与游戏渲染耗电。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(top = 4.dp),
+                ) {
+                    DisplayConfig.FPS_PRESETS.forEach { fps ->
+                        FilterChip(
+                            selected = currentFps == fps,
+                            onClick = { onSelect(fps) },
+                            label = { Text(DisplayConfig.formatFpsLabel(fps)) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        },
     )
 }

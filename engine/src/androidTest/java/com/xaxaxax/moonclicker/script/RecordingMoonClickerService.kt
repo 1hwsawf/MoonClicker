@@ -174,6 +174,10 @@ internal class RecordingMoonClickerService(
     override fun setDisplayKeyboardEnabled(displayId: Int, enabled: Boolean): Boolean =
         unused("setDisplayKeyboardEnabled")
 
+    override fun setVirtualDisplayFrameRate(displayId: Int, fps: Float): Boolean = false
+
+    override fun getVirtualDisplayFrameRate(displayId: Int): Float = 0f
+
     override fun resizeVirtualDisplay(displayId: Int, width: Int, height: Int, densityDpi: Int): Boolean =
         unused("resizeVirtualDisplay")
 

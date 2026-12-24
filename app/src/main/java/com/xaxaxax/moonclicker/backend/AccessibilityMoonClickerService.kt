@@ -81,6 +81,13 @@ class AccessibilityMoonClickerService(
     override fun resizeVirtualDisplay(displayId: Int, width: Int, height: Int, densityDpi: Int): Boolean = false
     override fun sleepVirtualDisplay(displayId: Int): Boolean = false
     override fun setDisplayKeyboardEnabled(displayId: Int, enabled: Boolean): Boolean = false
+    override fun setVirtualDisplayFrameRate(displayId: Int, fps: Float): Boolean {
+        if (displayId != Display.DEFAULT_DISPLAY) return false
+        framePump.setTargetFps(fps)
+        return true
+    }
+    override fun getVirtualDisplayFrameRate(displayId: Int): Float =
+        if (displayId == Display.DEFAULT_DISPLAY) framePump.currentTargetFps() else 0f
     override fun setDisplayRotation(displayId: Int, rotation: Int): Boolean = false
 
     override fun launchInDisplay(packageName: String, displayId: Int, excludeFromRecents: Boolean): Boolean {

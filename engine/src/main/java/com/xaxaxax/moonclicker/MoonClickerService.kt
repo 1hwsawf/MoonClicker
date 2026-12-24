@@ -170,6 +170,12 @@ class MoonClickerService @JvmOverloads constructor(
     override fun setDisplayKeyboardEnabled(displayId: Int, enabled: Boolean): Boolean =
         displayControl.setDisplayKeyboardEnabled(displayId, enabled)
 
+    override fun setVirtualDisplayFrameRate(displayId: Int, fps: Float): Boolean =
+        virtualDisplayLifecycle.setVirtualDisplayFrameRate(displayId, fps)
+
+    override fun getVirtualDisplayFrameRate(displayId: Int): Float =
+        virtualDisplayLifecycle.getVirtualDisplayFrameRate(displayId)
+
     override fun getVirtualDisplays(): IntArray {
         val internalMirrorVdIds = displayMirroring.internalMirrorDisplayIds()
         return virtualDisplayLifecycle.allDisplayIds().filter { it !in internalMirrorVdIds }.sorted().toIntArray()

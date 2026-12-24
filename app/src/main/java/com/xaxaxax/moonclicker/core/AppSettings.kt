@@ -348,6 +348,18 @@ class AppSettings @Inject constructor(
         _pikafishExpectedSha256.value = clean
     }
 
+    private val _virtualDisplayMaxFps =
+        MutableStateFlow(DisplayConfig.normalizeFps(prefs.getInt(KEY_VIRTUAL_DISPLAY_MAX_FPS, 0)))
+
+    /** 預設虛擬屏幀率上限（0 表示不限，低幀率如 5/10/15fps 可大幅降低掛機耗電）。 */
+    val virtualDisplayMaxFps: StateFlow<Int> = _virtualDisplayMaxFps.asStateFlow()
+
+    fun setVirtualDisplayMaxFps(fps: Int) {
+        val normalized = DisplayConfig.normalizeFps(fps)
+        prefs.edit { putInt(KEY_VIRTUAL_DISPLAY_MAX_FPS, normalized) }
+        _virtualDisplayMaxFps.value = normalized
+    }
+
     companion object {
         private const val PREFS_NAME = "moonclicker_settings"
         private const val KEY_AUTO_FULLSCREEN = "auto_open_fullscreen"
@@ -377,6 +389,7 @@ class AppSettings @Inject constructor(
         private const val KEY_OCR_CUSTOM_DOWNLOAD_URL = "ocr_custom_download_url"
         private const val KEY_PIKAFISH_CUSTOM_DOWNLOAD_URL = "pikafish_custom_download_url"
         private const val KEY_PIKAFISH_EXPECTED_SHA256 = "pikafish_expected_sha256"
+        private const val KEY_VIRTUAL_DISPLAY_MAX_FPS = "virtual_display_max_fps"
 
         /**
          * [Activity.attachBaseContext] 跑在 Hilt 欄位注入完成之前，讀不到 [AppSettings] 實例，

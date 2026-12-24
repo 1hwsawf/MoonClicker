@@ -29,6 +29,7 @@ class ScriptSessionTest {
             every { virtualDeviceEnabled } returns MutableStateFlow(false)
             every { emulatorAdaptMode } returns MutableStateFlow(false)
             every { workMode } returns MutableStateFlow(WorkMode.SHIZUKU)
+            every { virtualDisplayMaxFps } returns MutableStateFlow(0)
         },
         ocrManager = mockk<OcrManager>(relaxed = true),
         logStore = mockk<PersistentLogStore>(relaxed = true),
