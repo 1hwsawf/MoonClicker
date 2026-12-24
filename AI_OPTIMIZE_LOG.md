@@ -1108,3 +1108,12 @@
   - 新增 `cleanupOrphanTemps()` 对称清理中断遗留的 `*.tmp` 与 `url_download_*.part`，并在导入成功/失败/取消全链路写入 `_system_components` 持久化日志。
   - 新增 `CustomComponentManagerSecurityTest` 端到端契约单测。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 06:44 (+09:00) — v1.1.97 (VERSION_CODE=99) [AUD-B11]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B11 [P1] 皮卡鱼 NNUE 解压安全上限、本地导入失败日志、孤儿临时清理与元数据原子落盘**。
+- **交付内容**：
+  - 将 `PikafishNnueManager.extractNnueFromZip` 下沉为可测静态工具，接入 `SafePath.resolve` 路径穿越拦截（`.nnue` 越界抛 `SecurityException`，非 `.nnue` 越界告警跳过），新增 `MAX_ZIP_ENTRIES=1000` 与 `MAX_EXTRACT_BYTES=256MB` 上限及 `closeEntry`/失败删残留保障。
+  - 新增 `copyWithLimit` 加固 `importFromStream` 防无限写入，并在导入失败路径补齐 `NNUE_FAIL` 持久化日志。
+  - 新增 `cleanupOrphanTemps()` 并在 `clearPartialDownload`、`uninstall` 中对称调用与落盘 `NNUE_CLEANUP` / `NNUE_UNINSTALL`；元数据 `readInstalledMeta`/`writeInstalledMeta` 移除静默吞异常并改为临时文件原子落盘。
+  - 新增 `PikafishNnueSecurityTest` 6 项契约单测。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。

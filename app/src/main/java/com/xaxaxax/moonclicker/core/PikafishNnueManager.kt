@@ -2,6 +2,7 @@ package com.xaxaxax.moonclicker.core
 
 import android.content.Context
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.script.SafePath
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -211,10 +212,10 @@ class PikafishNnueManager @Inject constructor(
     suspend fun importFromStream(input: InputStream): Result<PikafishNnueState.Installed> =
         withContext(Dispatchers.IO) {
             val target = targetFile
-            val importPart = File(target.parentFile ?: context.filesDir, "pikafish_import.part")
+            val importPart = File(target.parentFile ?: context.filesDir, IMPORT_PART_NAME)
             try {
                 target.parentFile?.mkdirs()
-                FileOutputStream(importPart).use { out -> input.copyTo(out) }
+                FileOutputStream(importPart).use { out -> copyWithLimit(input, out, MAX_EXTRACT_BYTES) }
                 val configuredSha = appSettings.pikafishExpectedSha256.value.trim().takeIf { it.isNotEmpty() }
                 val installed = finalizeWeightFile(
                     partFile = importPart,
@@ -233,6 +234,11 @@ class PikafishNnueManager @Inject constructor(
             } catch (t: Throwable) {
                 importPart.delete()
                 Timber.e(t, "Pikafish NNUE import failed")
+                persistentLogStore.appendSystem(
+                    LOG_CHANNEL_ID,
+                    "NNUE_FAIL",
+                    "本地导入失败：${t.message ?: t.javaClass.simpleName}",
+                )
                 Result.failure(t)
             }
         }
@@ -305,19 +311,51 @@ class PikafishNnueManager @Inject constructor(
         downloadJob = null
     }
 
-    /** 对称清理未完成的断点续传缓存（`.part` 与 `.part.meta.json`）。 */
+    /** 清理中断遗留的临时文件（解压/导入暂存与未完成的元数据临时文件）。 */
+    fun cleanupOrphanTemps(): Int {
+        val dir = targetFile.parentFile ?: return 0
+        var removed = 0
+        for (name in ORPHAN_TEMP_NAMES) {
+            val f = File(dir, name)
+            if (f.exists() && f.delete()) {
+                removed++
+            }
+        }
+        if (removed > 0) {
+            persistentLogStore.appendSystem(
+                LOG_CHANNEL_ID,
+                "NNUE_CLEANUP",
+                "已清理 $removed 个中断遗留临时文件",
+            )
+        }
+        return removed
+    }
+
+    /** 对称清理未完成的断点续传缓存（`.part` 与 `.part.meta.json`）及遗留临时文件。 */
     fun clearPartialDownload() {
         if (downloadJob?.isActive == true) return
         ResumableMirrorDownloader.clearPartial(partFile)
+        cleanupOrphanTemps()
         _state.value = detectInstalledState()
     }
 
     fun uninstall() {
         cancelDownload()
         scope.launch {
+            val hadTarget = targetFile.exists()
             runCatching { targetFile.delete() }
+                .onFailure { Timber.w(it, "Failed to delete pikafish.nnue") }
             runCatching { installedMetaFile.delete() }
+                .onFailure { Timber.w(it, "Failed to delete pikafish.nnue.meta.json") }
             ResumableMirrorDownloader.clearPartial(partFile)
+            val cleaned = cleanupOrphanTemps()
+            if (hadTarget || cleaned > 0) {
+                persistentLogStore.appendSystem(
+                    LOG_CHANNEL_ID,
+                    "NNUE_UNINSTALL",
+                    "已卸载皮卡鱼权重并清理 $cleaned 个临时文件",
+                )
+            }
             _state.value = detectInstalledState()
         }
     }
@@ -342,13 +380,29 @@ class PikafishNnueManager @Inject constructor(
         if (!f.isFile) return null
         return runCatching {
             json.decodeFromString<InstalledNnueMeta>(f.readText(Charsets.UTF_8))
+        }.onFailure {
+            Timber.w(it, "Failed to read pikafish NNUE metadata: %s", f.absolutePath)
         }.getOrNull()
     }
 
     private fun writeInstalledMeta(meta: InstalledNnueMeta) {
+        val dir = installedMetaFile.parentFile ?: return
+        val tmp = File(dir, META_TMP_NAME)
         runCatching {
-            installedMetaFile.parentFile?.mkdirs()
-            installedMetaFile.writeText(json.encodeToString(meta), Charsets.UTF_8)
+            dir.mkdirs()
+            tmp.writeText(json.encodeToString(meta), Charsets.UTF_8)
+            if (!tmp.renameTo(installedMetaFile)) {
+                tmp.copyTo(installedMetaFile, overwrite = true)
+                tmp.delete()
+            }
+        }.onFailure {
+            tmp.delete()
+            Timber.w(it, "Failed to persist pikafish NNUE metadata")
+            persistentLogStore.appendSystem(
+                LOG_CHANNEL_ID,
+                "NNUE_FAIL",
+                "元数据落盘失败：${it.message ?: it.javaClass.simpleName}",
+            )
         }
     }
 
@@ -390,7 +444,7 @@ class PikafishNnueManager @Inject constructor(
     ): PikafishNnueState.Installed {
         val isZip = hasZipMagic(partFile)
         val workingFile = if (isZip) {
-            val extracted = File(target.parentFile ?: context.filesDir, "pikafish_extracted.part")
+            val extracted = File(target.parentFile ?: context.filesDir, EXTRACTED_PART_NAME)
             extractNnueFromZip(partFile, extracted)
             ResumableMirrorDownloader.clearPartial(partFile)
             extracted
@@ -441,23 +495,7 @@ class PikafishNnueManager @Inject constructor(
         )
     }
 
-    private fun extractNnueFromZip(zipFile: File, outFile: File) {
-        var found = false
-        ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                if (!entry.isDirectory && entry.name.endsWith(".nnue", ignoreCase = true)) {
-                    FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
-                    found = true
-                    break
-                }
-            }
-        }
-        if (!found) {
-            outFile.delete()
-            throw IllegalStateException("压缩包中未找到 .nnue 权重文件")
-        }
-    }
+    // 解压实现已下沉至 companion object.extractNnueFromZip，便于安全契约单测直调。
 
     private fun hasZipMagic(file: File): Boolean {
         if (file.length() < 4L) return false
@@ -506,6 +544,77 @@ class PikafishNnueManager @Inject constructor(
         const val RELEASES_API_URL =
             "https://api.github.com/repos/1hwsawf/luaegg/releases"
         private const val MIN_VALID_NNUE_BYTES = 1_000_000L
-        private const val LOG_CHANNEL_ID = "_pikafish_nnue"
+        internal const val LOG_CHANNEL_ID = "_pikafish_nnue"
+        internal const val MAX_ZIP_ENTRIES = 1_000
+        internal const val MAX_EXTRACT_BYTES = 256L * 1024L * 1024L
+        internal const val IMPORT_PART_NAME = "pikafish_import.part"
+        internal const val EXTRACTED_PART_NAME = "pikafish_extracted.part"
+        internal const val META_TMP_NAME = "pikafish.nnue.meta.json.tmp"
+        private val ORPHAN_TEMP_NAMES = listOf(IMPORT_PART_NAME, EXTRACTED_PART_NAME, META_TMP_NAME)
+
+        internal fun copyWithLimit(input: InputStream, output: OutputStream, maxBytes: Long): Long {
+            val buffer = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw SecurityException("文件体积超过安全上限（>$maxBytes 字节）")
+                }
+                output.write(buffer, 0, read)
+            }
+            return total
+        }
+
+        internal fun extractNnueFromZip(
+            zipFile: File,
+            outFile: File,
+            maxEntries: Int = MAX_ZIP_ENTRIES,
+            maxBytes: Long = MAX_EXTRACT_BYTES,
+        ): String {
+            val stagingDir = outFile.parentFile ?: File(".")
+            var entryCount = 0
+            var matchedEntryName: String? = null
+            try {
+                ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+                    while (true) {
+                        val entry = zis.nextEntry ?: break
+                        try {
+                            entryCount++
+                            if (entryCount > maxEntries) {
+                                throw SecurityException("压缩包条目数超过安全上限（>$maxEntries）")
+                            }
+                            if (entry.isDirectory) continue
+                            val resolved = runCatching { SafePath.resolve(stagingDir, entry.name) }.getOrNull()
+                            if (resolved == null) {
+                                if (entry.name.endsWith(".nnue", ignoreCase = true)) {
+                                    throw SecurityException("检测到非法压缩包路径：${entry.name}")
+                                }
+                                Timber.w("Skipping unsafe zip entry: %s", entry.name)
+                                continue
+                            }
+                            if (entry.name.endsWith(".nnue", ignoreCase = true)) {
+                                outFile.parentFile?.mkdirs()
+                                FileOutputStream(outFile).use { fos ->
+                                    copyWithLimit(zis, fos, maxBytes)
+                                }
+                                matchedEntryName = entry.name
+                                break
+                            }
+                        } finally {
+                            zis.closeEntry()
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                outFile.delete()
+                throw t
+            }
+            return matchedEntryName ?: run {
+                outFile.delete()
+                throw IllegalStateException("压缩包中未找到 .nnue 权重文件")
+            }
+        }
     }
 }
