@@ -1030,3 +1030,11 @@
   2. 更新 `engine/.../script/ScriptHost.kt`：在 `cancelActiveCalls()` 与 `close()` 中对称调用 `deviceBridge.close()`，确保脚本停止或强停时立即停止提示音并释放音频资源。
   3. 新增 `app/src/test/.../script/DeviceBridgeExtendedTest.kt`：完整覆盖亮灭屏、音量/亮度读写与权限拦截、网络类型、提示音播放/停止/释放及空上下文降级的端到端契约单测。
 - **验证结果**：`bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `DeviceBridgeExtendedTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。
+
+### 2026-12-24 22:00 — M3-10 [P1] `fs.*` 沙盒文件读写模块（`v1.1.86` / `VERSION_CODE=88`）
+- **背景与目标**：`AUDIT_BACKLOG.md` 存量缺陷已全部清零，按路线图推进 `AI_ROADMAP.md` M3-10，为脚本提供严格锁定在脚本目录内的沙盒文件读写、列目录、哈希校验与安全 ZIP 压缩/解压能力。
+- **核心改动**：
+  1. 新增 `engine/.../script/ScriptFileSystem.kt`：实现与 `SafePath` 同源的规范路径防穿越校验，拒绝绝对路径、`..` 逃逸、空字节注入与删除沙盒根目录；对称提供 `read_text`/`write_text`/`append_text`（原子临时文件落盘）、`read_bytes`/`write_bytes`（纯 Kotlin Base64）、`exists`/`stat`/`list`/`mkdir`/`delete`/`rename`/`copy`、`hash`（MD5/SHA-1/SHA-256/SHA-512）及防 Zip-Slip / Zip-Bomb 与支持取消中断的 `zip`/`unzip`。
+  2. 更新 `engine/.../script/ScriptHost.kt`：集成 `ScriptFileSystem` 并暴露 `@Keep fun fsRequest(...)`，透传 `cancellationToken` 实现停止时秒级中断压缩/解压。
+  3. 新增 `app/src/test/.../script/ScriptFileSystemTest.kt`：覆盖文本/二进制读写持久化、列目录/复制/重命名/递归删除、标准哈希向量、`zip`/`unzip` 往返、恶意 Zip-Slip 拦截、路径穿越拦截与取消中断的端到端契约单测。
+- **验证结果**：`bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `ScriptFileSystemTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。

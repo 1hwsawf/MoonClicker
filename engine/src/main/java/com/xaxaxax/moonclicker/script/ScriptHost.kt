@@ -44,6 +44,7 @@ internal class ScriptHost(
     private val kvStore = ScriptKvStore(scriptDir = scriptDir, globalBaseDir = externalFilesDir)
     private val deviceBridge = DeviceBridge(context = appContext)
     private val httpClient = ScriptHttpClient(scriptDir = scriptDir)
+    private val fileSystem = ScriptFileSystem(scriptDir = scriptDir)
     /** 記住每個 pointer 最後的位置，這樣 [pointerUp] 才知道要在哪裡放開。 */
     private val lastPoint = HashMap<Int, Pair<Int, Int>>()
 
@@ -306,10 +307,15 @@ internal class ScriptHost(
             onDefaultRemoved = { removedKey -> onData(removedKey, null) },
         )
 
-    /** 供 Lua `device.*` 扩展 API 读取剪贴板、电量、屏幕尺寸、震动与设备信息。 */
+    /** 供 Lua `device.*` 扩展 API 读取剪贴板、电量、屏幕尺寸、震动、亮灭屏、音量亮度、网络与提示音。 */
     @Keep
     fun deviceRequest(action: String, arg1: String?, arg2: String?): ByteArray =
         deviceBridge.dispatch(action, arg1, arg2)
+
+    /** 供 Lua `fs.*` 沙盒文件读写模块安全执行目录内文本/二进制读写、列目录、哈希与 ZIP 压缩/解压。 */
+    @Keep
+    fun fsRequest(action: String, path: String?, arg1: String?, arg2: String?): ByteArray =
+        fileSystem.dispatch(action, path, arg1, arg2, cancellationToken)
 
     override fun close() {
         runCatching { uciManager.close() }.onFailure { Timber.e(it, "uciManager.close failed") }
