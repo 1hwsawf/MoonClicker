@@ -48,6 +48,7 @@ internal class ScriptHost(
     private val appControlBridge = AppControlBridge(service = service, displayId = displayId, context = appContext)
     private val cryptoBridge = ScriptCryptoBridge()
     private val wsClient = ScriptWebSocketClient()
+    private val multiTouchBridge = MultiTouchGestureBridge(service = service, displayId = displayId)
     /** 記住每個 pointer 最後的位置，這樣 [pointerUp] 才知道要在哪裡放開。 */
     private val lastPoint = HashMap<Int, Pair<Int, Int>>()
 
@@ -298,6 +299,7 @@ internal class ScriptHost(
         runCatching { uciManager.close() }.onFailure { Timber.w(it, "cancelActiveCalls uciManager.close failed") }
         runCatching { deviceBridge.close() }.onFailure { Timber.w(it, "cancelActiveCalls deviceBridge.close failed") }
         runCatching { wsClient.close() }.onFailure { Timber.w(it, "cancelActiveCalls wsClient.close failed") }
+        runCatching { multiTouchBridge.close() }.onFailure { Timber.w(it, "cancelActiveCalls multiTouchBridge.close failed") }
     }
 
     /** 供 Lua `data.*` 读写本地持久化 KV 存储（UTF-8 JSON 协议）。 */
@@ -336,10 +338,16 @@ internal class ScriptHost(
     fun wsRequest(action: String, arg1: String?, arg2: String?, arg3: String?): ByteArray =
         wsClient.dispatch(action, arg1, arg2, arg3, cancellationToken)
 
+    /** 供 Lua `input.pinch` / `input.rotate` / `input.multi_touch` 编排多指并发触控手势与对称抬起清理。 */
+    @Keep
+    fun multiTouchRequest(action: String, payloadJson: String?): ByteArray =
+        multiTouchBridge.dispatch(action, payloadJson, cancellationToken)
+
     override fun close() {
         runCatching { uciManager.close() }.onFailure { Timber.e(it, "uciManager.close failed") }
         runCatching { deviceBridge.close() }.onFailure { Timber.e(it, "deviceBridge.close failed") }
         runCatching { wsClient.close() }.onFailure { Timber.e(it, "wsClient.close failed") }
+        runCatching { multiTouchBridge.close() }.onFailure { Timber.e(it, "multiTouchBridge.close failed") }
         lastPoint.keys.toList().forEach { pointerId ->
             runCatching { pointerUp(pointerId) }.onFailure { Timber.e(it, "pointerUp($pointerId) failed") }
         }

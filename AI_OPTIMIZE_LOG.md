@@ -1065,3 +1065,11 @@
   - 接入 `ScriptHost.wsRequest` 并在 `cancelActiveCalls`/`close` 中对称清理所有活跃连接；内置编辑器补充 `ws.connect` 快捷补全。
   - 新增 `ScriptWebSocketClientTest` 本地回环 RFC 6455 服务端端到端契约单测。
 - **验证与发版**：通过 `:engine:testDebugUnitTest`、`scripts/verify_gates.sh` 四道质量门禁，并构建已签名 `arm64-v8a` Release APK（`AutoLua_20261225_v1.1.91-arm64-release.apk`，含完整 3 个原生 `.so` 且通过 `apksigner verify`），按用户偏好直接随聊天交付（不上传 APK 至网盘）。
+
+### 2026-12-25 01:41 (+09:00) — v1.1.92 (VERSION_CODE=94) [M2-7]
+- **目标**：`AI_ROADMAP.md` **M2-7 [P2] 多点触控手势支持 (`input.pinch` / `input.multi_touch`)**（至此 `AI_ROADMAP.md` 中所有纯 Kotlin/JVM 项均已 100% 清零，剩余项均为 Native C++/NDK 编译项）。
+- **交付内容**：
+  - 新增 `MultiTouchGestureBridge`，基于 `IMoonClickerService.multiTouchSwipe` 实现 Smoothstep 双指缩放 `pinch`、双指旋转 `rotate`、最多 10 指错峰并发 `multi_touch` 及 `release`/`release_all`/`active_pointers` 对称释放。
+  - 接入 `ScriptHost.multiTouchRequest` 并在 `cancelActiveCalls`/`close` 中强制抬起所有在途/按住指针，防止幽灵触点；内置编辑器补充 `input.pinch` 快捷补全。
+  - 新增 `MultiTouchGestureBridgeTest` 覆盖缩放/旋转几何精度、多指按住对称释放与取消令牌中断抬起。
+- **验证**：`:engine:testDebugUnitTest` 与 `scripts/verify_gates.sh` 四道质量门禁全量通过。

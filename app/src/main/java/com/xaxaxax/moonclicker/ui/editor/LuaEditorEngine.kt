@@ -310,6 +310,7 @@ val LUA_QUICK_SNIPPETS: List<LuaQuickSnippet> = listOf(
     LuaQuickSnippet("color.find", "color.find(0xFFFFFF, \"10|0|0x000000\", 16)", cursorBackOffset = 0),
     LuaQuickSnippet("node.text", "node.text(\"\"):clickable(true):waitFor(5000)", cursorBackOffset = 32),
     LuaQuickSnippet("input.tap", "input.human_tap(540, 960)", cursorBackOffset = 0),
+    LuaQuickSnippet("input.pinch", "input.pinch(540, 960, 80, 240, 350)", cursorBackOffset = 0),
     LuaQuickSnippet("sleep", "sleep(500)", cursorBackOffset = 1),
     LuaQuickSnippet("log", "log(\"\")", cursorBackOffset = 2),
     LuaQuickSnippet("data.get", "data.get(\"key\", \"\")", cursorBackOffset = 2),

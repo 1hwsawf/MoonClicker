@@ -30,7 +30,7 @@
 - [x] **M2-4 [P1] Root `screencap` 原始帧直读加速**（v1.1.74 已上线：新增 `RootRawScreencapDecoder` 与 `RootScreencapEngine` 零拷贝直读 12/16 字节头原始帧并复用 `BitmapFramePool`，支持熔断降级 `screencap -p` 与周期探活恢复及 `PersistentLogStore` 落盘）：跳过 PNG 编解码，将 Root 截屏耗时从 ~300ms 压低至 ~40ms。
 - [x] **M2-5 [P1] 虚拟屏旋转/分辨率变更坐标自校准**（v1.1.77 已上线：新增 `DisplayCalibrationCoordinator` 负责显示器基线/实时几何同步、旋转/缩放点与 ROI 自校准及 JSONL 历史持久化，`VirtualDisplays` 补齐 `rotation` 读取，`ScriptSession` 对称挂载 `DisplayManager.DisplayListener` 并在旋转或 `resizeVirtualDisplay` 后向运行中脚本写入 `[CALIBRATION]` 日志通知，`WorkbenchMcpRoutes` 的 `verify_display_coordinates` 同步透出实时校准态与重投影坐标，附端到端契约单测）：`VirtualDisplays` 旋转或变更尺寸后自动同步逻辑坐标并通知运行中脚本。
 - [x] **M2-6 [P1] `ScriptRuntime` 启动前画面与镜像预检**（v1.1.57 已上线：新增 `DisplayPreflightChecker` 校验目标显示器存在性、主屏镜像激活与 Surface 有效帧尺寸，并在 Surface 未就绪或引擎启动失败时对称释放镜像租约，同步开放 MCP 只读 `preflight_display` 工具与 `DisplayPreflightCheckerTest`）：启动脚本前校验目标显示器的镜像与 Surface 状态，避免空帧死等超时。
-- [ ] **M2-7 [P2] 多点触控手势支持 (`input.pinch` / `input.multi_touch`)**：支持双指缩放与多指并发触控轨迹注入。
+- [x] **M2-7 [P2] 多点触控手势支持 (`input.pinch` / `input.multi_touch`)**（v1.1.92 已上线：新增 `MultiTouchGestureBridge` 并接入 `ScriptHost.multiTouchRequest` 与 `cancelActiveCalls`/`close` 对称抬起清理，基于 `IMoonClickerService.multiTouchSwipe` 支持 Smoothstep 双指缩放 `pinch`、双指旋转 `rotate` 与最多 10 指错峰并发 `multi_touch`，支持 `keep=true` 保持按压及 `release`/`release_all`/`active_pointers` 对称状态管理与取消令牌中断安全抬起，附端到端契约单测）：支持双指缩放与多指并发触控轨迹注入。
 
 ## M3 实战级 Lua 自动化生态
 - [x] **M3-1 拟人化防检测触控引擎（Native C++）**：新增 `input.human_tap`、`input.human_swipe` 与 `input.bezier_points`。
