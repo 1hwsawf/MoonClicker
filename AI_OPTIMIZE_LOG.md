@@ -904,3 +904,10 @@
   2. 集成至 `RootMoonClickerService.kt` 与 `ShizukuManager.kt`：复用 `BitmapFramePool` 写入像素、帧泵间隔由 200ms 提升至 100ms、将 RAW↔PNG 切换事件落盘至 `PersistentLogStore`（`_system_channel`），并在 `debug()` 暴露实时耗时与命中统计。
   3. 新增 `RootRawScreencapDecoderTest.kt`（4 组端到端契约单测）。
 - **验证结果**：`scripts/verify_gates.sh` 全部 4 道质量门禁通过（`:app` `412/412` 通过，0 失败）。
+
+### 2026-12-24 — `v1.1.75` (`VERSION_CODE=77`)：修复脚本详情页下滑卡死、移除手机端源码编辑器并优化四分页交互
+- **根因定位**：① 原 `ScriptDetailScreen` 下方包含全量同步高亮渲染的 `LuaHighlightedCodeViewer` 与非虚拟化模板图列表，在大型 Lua 脚本下滑时阻塞主线程；② `ScriptDetailViewModel` 原先在主线程 `combine` 中每次日志刷新都重复执行 `TemplateStore.scanOrphans`、`store.readSource` 与 `ScriptVariableRule.parse`；③ `LazyColumn` 内嵌套了 `Column.verticalScroll` 日志与历史框。
+- **核心改动**：
+  1. 重构 `ScriptDetailViewModel.kt`：将全部磁盘读取、变量解析、模板扫描与孤儿检测下沉至独立 `scriptDiskFlow.flowOn(Dispatchers.IO)`，预计算 `TemplateFileSummary`（相对路径与文件大小），与高频日志/状态流完全解耦。
+  2. 重构 `ScriptDetailScreen.kt`：按用户需求彻底移除手机端 Lua 源码编辑器与高亮代码区；改为「顶部常驻运行状态与启停卡片 + 日志 / 参数 / 定时 / 模板四分页」布局，彻底消除嵌套 `verticalScroll`，日志与模板图片全部采用 `LazyColumn` 原生虚拟化 `items` 渲染。
+- **验证结果**：`scripts/verify_gates.sh` 全部 4 道质量门禁通过，`:app` 412/412 单测通过。

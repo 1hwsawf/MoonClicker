@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,12 +53,29 @@ import timber.log.Timber
 import java.io.File
 import javax.inject.Inject
 
+data class TemplateFileSummary(
+    val file: File,
+    val relativePath: String,
+    val sizeKb: Long,
+)
+
+private data class ScriptDiskSnapshot(
+    val script: Script?,
+    val variables: List<ScriptVariable>,
+    val schedule: ScriptSchedule?,
+    val templates: List<File>,
+    val templateSummaries: List<TemplateFileSummary>,
+    val orphanTemplates: List<OrphanTemplateImage>,
+    val staleTemplateEntries: List<String>,
+)
+
 data class ScriptDetailUiState(
     val script: Script? = null,
     val source: String? = null,
     val variables: List<ScriptVariable> = emptyList(),
     val schedule: ScriptSchedule? = null,
     val templates: List<File> = emptyList(),
+    val templateSummaries: List<TemplateFileSummary> = emptyList(),
     val orphanTemplates: List<OrphanTemplateImage> = emptyList(),
     val staleTemplateEntries: List<String> = emptyList(),
     val sharedData: Map<String, Any> = emptyMap(),
@@ -88,7 +106,9 @@ class ScriptDetailViewModel @Inject constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
-    private val scriptContentFlow = combine(
+    // 所有磁盘读取、变量解析、模板扫描与孤儿检测全部隔离到 Dispatchers.IO，
+    // 彻底避免日志刷新或页面滚动时阻塞主线程引发卡顿/ANR。
+    private val scriptDiskFlow = combine(
         store.scripts,
         store.sourceRevision,
         templateRevision,
@@ -96,8 +116,30 @@ class ScriptDetailViewModel @Inject constructor(
     ) { scripts, _, _, schedule ->
         val script = scripts.firstOrNull { it.id == scriptId }
         val source = script?.let(store::readSource)
-        Triple(script, source, schedule)
-    }
+        val variables = source?.let(ScriptVariableRule::parse).orEmpty()
+        val templates = script?.let(store::templates).orEmpty()
+        val summaries = if (script == null) {
+            emptyList()
+        } else {
+            templates.map { file ->
+                TemplateFileSummary(
+                    file = file,
+                    relativePath = runCatching { file.toRelativeString(script.dir) }.getOrDefault(file.name),
+                    sizeKb = (file.length() / 1024L).coerceAtLeast(1L),
+                )
+            }
+        }
+        val orphanReport = script?.let { TemplateStore.scanOrphans(it.dir).getOrNull() }
+        ScriptDiskSnapshot(
+            script = script,
+            variables = variables,
+            schedule = schedule,
+            templates = templates,
+            templateSummaries = summaries,
+            orphanTemplates = orphanReport?.orphanFiles.orEmpty(),
+            staleTemplateEntries = orphanReport?.staleMetaEntries.orEmpty(),
+        )
+    }.flowOn(Dispatchers.IO)
 
     private val historyPairFlow = combine(
         runHistoryStore.historyFlow(scriptId, limit = 20),
@@ -110,21 +152,21 @@ class ScriptDetailViewModel @Inject constructor(
     ) { logs, (history, stats) -> Triple(logs, history, stats) }
 
     val uiState: StateFlow<ScriptDetailUiState> = combine(
-        scriptContentFlow,
+        scriptDiskFlow,
         session.stateOf(scriptId),
         session.sharedData(scriptId),
         virtualDisplays,
         runtimePairFlow,
-    ) { (script, source, schedule), sessionState, sharedData, displays, (logs, history, stats) ->
-        val orphanReport = script?.let { TemplateStore.scanOrphans(it.dir).getOrNull() }
+    ) { disk, sessionState, sharedData, displays, (logs, history, stats) ->
         ScriptDetailUiState(
-            script = script,
-            source = source,
-            variables = source?.let(ScriptVariableRule::parse).orEmpty(),
-            schedule = schedule,
-            templates = script?.let(store::templates).orEmpty(),
-            orphanTemplates = orphanReport?.orphanFiles.orEmpty(),
-            staleTemplateEntries = orphanReport?.staleMetaEntries.orEmpty(),
+            script = disk.script,
+            source = null,
+            variables = disk.variables,
+            schedule = disk.schedule,
+            templates = disk.templates,
+            templateSummaries = disk.templateSummaries,
+            orphanTemplates = disk.orphanTemplates,
+            staleTemplateEntries = disk.staleTemplateEntries,
             sharedData = sharedData,
             session = sessionState,
             virtualDisplays = displays,

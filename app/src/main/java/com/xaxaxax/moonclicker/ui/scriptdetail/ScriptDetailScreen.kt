@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -77,6 +79,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import java.io.File
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import com.xaxaxax.moonclicker.engine.state.EngineRunState
@@ -84,7 +89,6 @@ import com.xaxaxax.moonclicker.script.LuaErrorFormatter
 import com.xaxaxax.moonclicker.script.CronExpression
 import com.xaxaxax.moonclicker.script.ScheduleMode
 import android.content.Intent
-import androidx.compose.foundation.verticalScroll
 import com.xaxaxax.moonclicker.script.RunExitReason
 import com.xaxaxax.moonclicker.script.ScriptLogExporter
 import com.xaxaxax.moonclicker.script.ScriptRunHistoryFormatter
@@ -94,16 +98,24 @@ import com.xaxaxax.moonclicker.script.ScriptVariable
 import com.xaxaxax.moonclicker.script.ScriptVariableRule
 import com.xaxaxax.moonclicker.script.VarRuleType
 import com.xaxaxax.moonclicker.ui.component.Section
-import com.xaxaxax.moonclicker.ui.editor.LuaCodeEditor
-import com.xaxaxax.moonclicker.ui.editor.LuaHighlightedCodeViewer
 import com.xaxaxax.moonclicker.ui.scripts.TargetPicker
 import com.xaxaxax.moonclicker.ui.theme.MonoFontFamily
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private enum class ScriptDetailTab(val title: String) {
+    OVERVIEW("运行与日志"),
+    PARAMS("参数"),
+    SCHEDULE("定时"),
+    TEMPLATES("模板"),
+}
+
 /**
- * 脚本详情与编辑页：支持运行/停止、定时运行配置、可视化变量规则与参数修改、以及内嵌 Lua 源码编辑。
+ * 脚本详情页：面向手机端日常运行与管理优化。
+ * - 顶部固定状态与启停操作卡片，一键运行/停止/选屏运行；
+ * - 下方采用「运行与日志 / 参数 / 定时 / 模板」四分页结构，彻底移除手机端源码编辑器与嵌套滚动容器，
+ *   全部列表项原生虚拟化渲染，杜绝长脚本或大量日志/模板下滑卡死。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -118,10 +130,8 @@ fun ScriptDetailScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showClearLogsConfirm by remember { mutableStateOf(false) }
     var previewImageFile by remember { mutableStateOf<File?>(null) }
-
-    // 源码编辑状态
-    var isEditingSource by remember { mutableStateOf(false) }
-    var sourceDraft by remember(uiState.source) { mutableStateOf(uiState.source.orEmpty()) }
+    var selectedTab by remember { mutableStateOf(ScriptDetailTab.OVERVIEW) }
+    var logFilter by remember { mutableStateOf("") }
 
     // 变量规则编辑状态
     val varDrafts = remember { mutableStateListOf<ScriptVariable>() }
@@ -186,6 +196,9 @@ fun ScriptDetailScreen(
 
     val script = uiState.script
     val isThisRunning = uiState.session.isRunning
+    val filteredLogs = remember(uiState.logs, logFilter) {
+        ScriptLogExporter.filterLines(uiState.logs, logFilter)
+    }
 
     Scaffold(
         topBar = {
@@ -221,54 +234,102 @@ fun ScriptDetailScreen(
             return@Scaffold
         }
 
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(padding),
         ) {
-            item {
-                Row(
+            // 顶部紧凑操作与状态卡片（常驻可见，无需翻页即可启停）
+            ElevatedCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (isThisRunning) {
-                        OutlinedButton(onClick = viewModel::stop) {
-                            Icon(Icons.Default.Stop, contentDescription = null)
-                            Text(stringResource(R.string.script_detail_stop))
-                        }
-                    } else {
-                        val canRun = script.uniqueId != null
-                        OutlinedButton(onClick = { viewModel.run() }, enabled = canRun) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Text(stringResource(R.string.script_detail_run))
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                viewModel.refreshDisplays()
-                                showTargetPicker = true
-                            },
-                            enabled = canRun,
-                        ) {
-                            Text(stringResource(R.string.script_detail_run_on))
-                        }
-                    }
-                }
-                if (script.uniqueId == null) {
-                    Text(
-                        text = stringResource(R.string.scripts_missing_unique_id_badge),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                }
-            }
-
-            item {
-                Section(stringResource(R.string.common_status)) {
                     val runErr = (uiState.session.runState as? EngineRunState.Error)?.message
                         ?: uiState.session.startFailure?.takeIf { !uiState.session.isRunning }
+                    val stats = uiState.runStats
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = statusText(uiState),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when {
+                                    isThisRunning -> MaterialTheme.colorScheme.primary
+                                    runErr != null -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                            if (stats != null && stats.totalRuns > 0) {
+                                Text(
+                                    text = "已运行 ${stats.totalRuns} 次 · 成功率 ${stats.successRatePercent}% · 均耗 ${ScriptRunHistoryFormatter.formatDuration(stats.averageDurationMs)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else if (uiState.schedule?.enabled == true) {
+                                Text(
+                                    text = "定时已开启：${uiState.schedule?.effectiveCron().orEmpty()}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (isThisRunning) {
+                            Button(
+                                onClick = viewModel::stop,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Default.Stop, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.script_detail_stop))
+                            }
+                        } else {
+                            val canRun = script.uniqueId != null
+                            Button(
+                                onClick = { viewModel.run() },
+                                enabled = canRun,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.script_detail_run))
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.refreshDisplays()
+                                    showTargetPicker = true
+                                },
+                                enabled = canRun,
+                            ) {
+                                Text(stringResource(R.string.script_detail_run_on))
+                            }
+                        }
+                    }
+
+                    if (script.uniqueId == null) {
+                        Text(
+                            text = stringResource(R.string.scripts_missing_unique_id_badge),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+
                     if (runErr != null) {
                         LuaErrorDiagnosticCard(
                             rawError = runErr,
@@ -278,464 +339,237 @@ fun ScriptDetailScreen(
                                 Toast.makeText(context, "已复制错误堆栈与源码上下文", Toast.LENGTH_SHORT).show()
                             },
                         )
-                    } else {
-                        Text(
-                            text = statusText(uiState),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
                     }
                 }
             }
 
-            // 运行历史统计与退出原因
-            item {
-                val stats = uiState.runStats
-                Section("运行统计与历史 (${stats?.totalRuns ?: 0})") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (stats == null || stats.totalRuns == 0) {
+            // 四分页导航栏
+            PrimaryTabRow(selectedTabIndex = selectedTab.ordinal) {
+                ScriptDetailTab.entries.forEach { tab ->
+                    val label = when (tab) {
+                        ScriptDetailTab.OVERVIEW -> "日志"
+                        ScriptDetailTab.PARAMS -> if (varDrafts.isNotEmpty()) "参数(${varDrafts.size})" else "参数"
+                        ScriptDetailTab.SCHEDULE -> if (schedEnabled) "定时●" else "定时"
+                        ScriptDetailTab.TEMPLATES -> if (uiState.templateSummaries.isNotEmpty()) "模板(${uiState.templateSummaries.size})" else "模板"
+                    }
+                    Tab(
+                        selected = selectedTab == tab,
+                        onClick = { selectedTab = tab },
+                        text = { Text(label, maxLines = 1) },
+                    )
+                }
+            }
+
+            // 每个分页均使用独立扁平 LazyColumn（零嵌套 verticalScroll），丝滑无卡死
+            when (selectedTab) {
+                ScriptDetailTab.OVERVIEW -> {
+                    val displayedLogs = remember(filteredLogs) { filteredLogs.asReversed() }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        item(key = "log_controls") {
+                            Section("运行日志 (${filteredLogs.size}/${uiState.logs.size})") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = logFilter,
+                                        onValueChange = { logFilter = it },
+                                        label = { Text("过滤日志关键词") },
+                                        placeholder = { Text("输入关键词快速筛选...") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            enabled = filteredLogs.isNotEmpty(),
+                                            onClick = {
+                                                val exportText = ScriptLogExporter.formatExportText(
+                                                    scriptName = uiState.script?.name ?: "",
+                                                    scriptId = uiState.script?.id ?: "",
+                                                    lines = filteredLogs,
+                                                )
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                cm?.setPrimaryClip(ClipData.newPlainText("MoonClicker Script Log", exportText))
+                                                Toast.makeText(context, "已复制 ${filteredLogs.size} 行日志", Toast.LENGTH_SHORT).show()
+                                            },
+                                        ) { Text("复制") }
+                                        OutlinedButton(
+                                            enabled = filteredLogs.isNotEmpty(),
+                                            onClick = { viewModel.exportLogs(filteredLogs) },
+                                        ) { Text("导出本地") }
+                                        OutlinedButton(
+                                            enabled = filteredLogs.isNotEmpty(),
+                                            onClick = {
+                                                val exportText = ScriptLogExporter.formatExportText(
+                                                    scriptName = uiState.script?.name ?: "",
+                                                    scriptId = uiState.script?.id ?: "",
+                                                    lines = filteredLogs,
+                                                )
+                                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_SUBJECT, "MoonClicker 日志 - ${uiState.script?.name ?: ""}")
+                                                    putExtra(Intent.EXTRA_TEXT, exportText)
+                                                }
+                                                runCatching {
+                                                    context.startActivity(Intent.createChooser(sendIntent, "分享脚本运行日志"))
+                                                }.onFailure {
+                                                    Toast.makeText(context, "无法唤起系统分享", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                        ) { Text("分享") }
+                                        TextButton(
+                                            enabled = uiState.logs.isNotEmpty(),
+                                            onClick = { showClearLogsConfirm = true },
+                                        ) { Text("清空") }
+                                    }
+                                    if (displayedLogs.isEmpty()) {
+                                        Text(
+                                            text = if (uiState.logs.isEmpty()) "脚本运行后将在此实时显示日志输出（最新在上）" else "无匹配该关键词的日志行",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 原生虚拟化逐行渲染日志（无嵌套滚动，2000 行同样丝滑）
+                        itemsIndexed(
+                            items = displayedLogs,
+                            key = { idx, _ -> "log_$idx" },
+                        ) { _, line ->
+                            val isErr = line.contains("[错误]") || line.contains("ERROR", ignoreCase = true)
                             Text(
-                                text = "暂无运行历史记录，脚本执行后将自动统计耗时、来源与退出原因",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            Text(
-                                text = "总计 ${stats.totalRuns} 次 · 成功率 ${stats.successRatePercent}% · 平均耗时 ${ScriptRunHistoryFormatter.formatDuration(stats.averageDurationMs)} · 异常 ${stats.crashCount} 次",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            Column(
+                                text = line,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 180.dp)
-                                    .background(
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                        shape = RoundedCornerShape(8.dp),
-                                    )
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                uiState.runHistory.take(10).forEach { rec ->
-                                    val isErr = rec.exitReason == RunExitReason.CRASH || rec.exitReason == RunExitReason.START_FAILED
-                                    val summary = buildString {
-                                        append(ScriptRunHistoryFormatter.formatTime(rec.startedAtMs))
-                                        append(" · ").append(rec.triggerSource.label)
-                                        append(" · ").append(rec.exitReason.label)
-                                        append(" · ").append(ScriptRunHistoryFormatter.formatDuration(rec.durationMs))
-                                        if (!rec.errorSummary.isNullOrBlank()) {
-                                            append(" · ").append(rec.errorSummary)
+                                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                            )
+                        }
+
+                        if (uiState.sharedData.isNotEmpty()) {
+                            item(key = "shared_data") {
+                                Section(stringResource(R.string.script_detail_shared_data)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        uiState.sharedData.forEach { (key, value) ->
+                                            Text(
+                                                text = "$key = $value",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontFamily = MonoFontFamily,
+                                            )
                                         }
                                     }
-                                    Text(
-                                        text = summary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                                    )
                                 }
                             }
-                            OutlinedButton(onClick = viewModel::clearRunHistory) {
-                                Text("清空历史")
+                        }
+
+                        item(key = "history_header") {
+                            val stats = uiState.runStats
+                            Section("最近运行记录 (${stats?.totalRuns ?: 0})") {
+                                if (stats == null || stats.totalRuns == 0) {
+                                    Text(
+                                        text = "暂无运行历史记录",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "成功 ${stats.successRatePercent}% · 异常 ${stats.crashCount} 次",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        TextButton(onClick = viewModel::clearRunHistory) {
+                                            Text("清空历史")
+                                        }
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-            }
 
-            // 运行日志查看、过滤、导出与快速分享
-            item {
-                var logFilter by remember { mutableStateOf("") }
-                val filteredLogs = remember(uiState.logs, logFilter) {
-                    ScriptLogExporter.filterLines(uiState.logs, logFilter)
-                }
-                Section("运行日志 (${filteredLogs.size}/${uiState.logs.size})") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (uiState.logFilePath.isNotBlank()) {
+                        items(
+                            items = uiState.runHistory.take(10),
+                            key = { rec -> "hist_${rec.startedAtMs}_${rec.durationMs}" },
+                        ) { rec ->
+                            val isErr = rec.exitReason == RunExitReason.CRASH || rec.exitReason == RunExitReason.START_FAILED
+                            val summary = buildString {
+                                append(ScriptRunHistoryFormatter.formatTime(rec.startedAtMs))
+                                append(" · ").append(rec.triggerSource.label)
+                                append(" · ").append(rec.exitReason.label)
+                                append(" · ").append(ScriptRunHistoryFormatter.formatDuration(rec.durationMs))
+                                if (!rec.errorSummary.isNullOrBlank()) {
+                                    append(" · ").append(rec.errorSummary)
+                                }
+                            }
                             Text(
-                                text = "已本地持久化保存（重启不自动清除）：${uiState.logFilePath}",
+                                text = summary,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        OutlinedTextField(
-                            value = logFilter,
-                            onValueChange = { logFilter = it },
-                            label = { Text("过滤日志关键词") },
-                            placeholder = { Text("输入关键词快速筛选...") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (filteredLogs.isEmpty()) {
-                            Text(
-                                text = if (uiState.logs.isEmpty()) "脚本运行后将在此实时显示日志输出" else "无匹配该关键词的日志行",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            Column(
+                                color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 220.dp)
-                                    .background(
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                        shape = RoundedCornerShape(8.dp),
-                                    )
-                                    .verticalScroll(rememberScrollState())
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                filteredLogs.forEach { line ->
-                                    val isErr = line.contains("[错误]") || line.contains("ERROR", ignoreCase = true)
-                                    Text(
-                                        text = line,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                        color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                                    )
-                                }
-                            }
+                                    .padding(horizontal = 16.dp, vertical = 3.dp),
+                            )
                         }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            OutlinedButton(
-                                enabled = filteredLogs.isNotEmpty(),
-                                onClick = {
-                                    val exportText = ScriptLogExporter.formatExportText(
-                                        scriptName = uiState.script?.name ?: "",
-                                        scriptId = uiState.script?.id ?: "",
-                                        lines = filteredLogs,
-                                    )
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    cm?.setPrimaryClip(ClipData.newPlainText("MoonClicker Script Log", exportText))
-                                    Toast.makeText(context, "已复制 ${filteredLogs.size} 行日志", Toast.LENGTH_SHORT).show()
-                                },
-                            ) { Text("复制") }
-                            OutlinedButton(
-                                enabled = filteredLogs.isNotEmpty(),
-                                onClick = { viewModel.exportLogs(filteredLogs) },
-                            ) { Text("导出本地") }
-                            OutlinedButton(
-                                enabled = filteredLogs.isNotEmpty(),
-                                onClick = {
-                                    val exportText = ScriptLogExporter.formatExportText(
-                                        scriptName = uiState.script?.name ?: "",
-                                        scriptId = uiState.script?.id ?: "",
-                                        lines = filteredLogs,
-                                    )
-                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, "MoonClicker 日志 - ${uiState.script?.name ?: ""}")
-                                        putExtra(Intent.EXTRA_TEXT, exportText)
-                                    }
-                                    runCatching {
-                                        context.startActivity(Intent.createChooser(sendIntent, "分享脚本运行日志"))
-                                    }.onFailure {
-                                        Toast.makeText(context, "无法唤起系统分享", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                            ) { Text("分享") }
-                            TextButton(
-                                enabled = uiState.logs.isNotEmpty(),
-                                onClick = { showClearLogsConfirm = true },
-                            ) { Text("清空") }
+
+                        item(key = "overview_spacer") {
+                            Spacer(Modifier.height(24.dp))
                         }
                     }
                 }
-            }
 
-            // Cronjob 定时运行模块
-            item {
-                Section("定时运行与事件自启动") {
-                    val cronPreview = remember(schedCron) { CronExpression.parse(schedCron) }
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("开启定时自动运行", style = MaterialTheme.typography.bodyMedium)
-                            Switch(
-                                checked = schedEnabled,
-                                onCheckedChange = { schedEnabled = it },
-                            )
-                        }
-                        OutlinedTextField(
-                            value = schedCron,
-                            onValueChange = { schedCron = it },
-                            label = { Text("Cron 表达式（分 时 日 月 周）") },
-                            placeholder = { Text("0 8 * * *") },
-                            singleLine = true,
-                            isError = cronPreview.isFailure,
-                            textStyle = TextStyle(fontFamily = MonoFontFamily),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            text = "语法：分(0-59) 时(0-23) 日(1-31) 月(1-12) 周(0-6，0为周日)，支持 * / , -",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            listOf(
-                                "每15分" to "*/15 * * * *",
-                                "每30分" to "*/30 * * * *",
-                                "每小时" to "0 * * * *",
-                                "每天8点" to "0 8 * * *",
-                                "工作日9点" to "0 9 * * 1-5",
-                            ).forEach { (label, expr) ->
-                                OutlinedButton(onClick = { schedCron = expr }) {
-                                    Text(label)
-                                }
-                            }
-                        }
-                        if (cronPreview.isFailure) {
-                            Text(
-                                text = cronPreview.exceptionOrNull()?.message ?: "Cron 表达式无效",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        } else {
-                            val nextMs = cronPreview.getOrNull()?.nextTriggerAfter(System.currentTimeMillis())
-                            if (nextMs != null) {
-                                val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm (EEE)", Locale.getDefault())
-                                Text(
-                                    text = "预计下次触发：${fmt.format(Date(nextMs))}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("开启定时自动停止", style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = schedStopEnabled, onCheckedChange = { schedStopEnabled = it })
-                        }
-                        val stopCronPreview = remember(schedStopCron) { CronExpression.parse(schedStopCron) }
-                        if (schedStopEnabled) {
-                            OutlinedTextField(
-                                value = schedStopCron,
-                                onValueChange = { schedStopCron = it },
-                                label = { Text("停止 Cron 表达式（分 时 日 月 周）") },
-                                placeholder = { Text("0 22 * * *") },
-                                singleLine = true,
-                                isError = stopCronPreview.isFailure,
-                                textStyle = TextStyle(fontFamily = MonoFontFamily),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (stopCronPreview.isFailure) {
-                                Text(
-                                    text = stopCronPreview.exceptionOrNull()?.message ?: "停止 Cron 表达式无效",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            } else {
-                                val nextStopMs = stopCronPreview.getOrNull()?.nextTriggerAfter(System.currentTimeMillis())
-                                if (nextStopMs != null) {
-                                    val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm (EEE)", Locale.getDefault())
+                ScriptDetailTab.PARAMS -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        item(key = "params_header") {
+                            Section("脚本运行参数") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
-                                        text = "预计下次停止：${fmt.format(Date(nextStopMs))}",
+                                        text = "自动识别脚本顶部可调参数与 -- @var 规则，修改后点击保存即可同步生效。",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.secondary,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { showAddVarDialog = true }) {
+                                            Icon(Icons.Default.Add, contentDescription = null)
+                                            Text("新增参数")
+                                        }
+                                        if (varDrafts.isNotEmpty() || uiState.variables.isNotEmpty()) {
+                                            Button(onClick = { viewModel.saveVariables(varDrafts.toList()) }) {
+                                                Text("保存参数")
+                                            }
+                                        }
+                                    }
+                                    if (varDrafts.isEmpty()) {
+                                        Text(
+                                            text = "当前脚本未检测到顶层可调参数。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }
-                        OutlinedTextField(
-                            value = schedMaxDurationText,
-                            onValueChange = { input -> schedMaxDurationText = input.filter { it.isDigit() }.take(4) },
-                            label = { Text("单次最长运行时长（分钟，留空或 0 不限）") },
-                            placeholder = { Text("例如 60") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("并发冲突策略（显示器忙或脚本已在运行）", style = MaterialTheme.typography.bodySmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ScheduleConflictPolicy.entries.forEach { policy ->
-                                    FilterChip(
-                                        selected = schedConflictPolicy == policy,
-                                        onClick = { schedConflictPolicy = policy },
-                                        label = { Text(policy.label) },
-                                    )
-                                }
-                            }
-                            if ((uiState.schedule?.queuedAtMs ?: 0L) > 0L) {
-                                Text(
-                                    text = "当前有排队中的定时触发，等待目标空闲后自动执行",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("循环重复执行", style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = schedRepeat, onCheckedChange = { schedRepeat = it })
-                        }
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Text(
-                            text = "事件触发自启动开关",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = "无需依赖定时点，满足下方任一系统事件时即可自动启动本脚本。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("连接 WiFi 时自动启动", style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = schedTriggerWifi, onCheckedChange = { schedTriggerWifi = it })
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("连接蓝牙设备时自动启动", style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = schedTriggerBluetooth, onCheckedChange = { schedTriggerBluetooth = it })
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("开始充电时自动启动", style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = schedTriggerPower, onCheckedChange = { schedTriggerPower = it })
-                        }
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Text(
-                            text = "执行条件、失败重试与结果通知",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("仅在充电时允许定时触发", style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = schedRequireCharging, onCheckedChange = { schedRequireCharging = it })
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("仅在连接 Wi-Fi 时允许定时触发", style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = schedRequireWifi, onCheckedChange = { schedRequireWifi = it })
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("定时执行结果系统通知", style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = schedNotifyOnResult, onCheckedChange = { schedNotifyOnResult = it })
-                        }
-                        Text(
-                            text = "启动失败自动重试次数",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            listOf(0, 1, 2, 3, 5).forEach { count ->
-                                FilterChip(
-                                    selected = schedMaxRetryCount == count,
-                                    onClick = { schedMaxRetryCount = count },
-                                    label = { Text(if (count == 0) "不重试" else "${count}次") },
-                                )
-                            }
-                        }
-                        if (schedMaxRetryCount > 0) {
-                            Text(
-                                text = "自动重试间隔",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                listOf(30 to "30秒", 60 to "1分钟", 180 to "3分钟", 300 to "5分钟").forEach { (sec, label) ->
-                                    FilterChip(
-                                        selected = schedRetryDelaySeconds == sec,
-                                        onClick = { schedRetryDelaySeconds = sec },
-                                        label = { Text(label) },
-                                    )
-                                }
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                enabled = (!schedEnabled || cronPreview.isSuccess) && (!schedStopEnabled || stopCronPreview.isSuccess),
-                                onClick = {
-                                    viewModel.saveCronSchedule(
-                                        enabled = schedEnabled,
-                                        cronExpression = schedCron,
-                                        repeat = schedRepeat,
-                                        stopEnabled = schedStopEnabled,
-                                        stopCronExpression = schedStopCron,
-                                        maxDurationMinutes = schedMaxDurationText.toIntOrNull() ?: 0,
-                                        conflictPolicy = schedConflictPolicy,
-                                        triggerOnWifiConnected = schedTriggerWifi,
-                                        triggerOnBluetoothConnected = schedTriggerBluetooth,
-                                        triggerOnPowerConnected = schedTriggerPower,
-                                        requireCharging = schedRequireCharging,
-                                        requireWifi = schedRequireWifi,
-                                        maxRetryCount = schedMaxRetryCount,
-                                        retryDelaySeconds = schedRetryDelaySeconds,
-                                        notifyOnResult = schedNotifyOnResult,
-                                    )
-                                }
-                            ) {
-                                Text("保存定时与自启动")
-                            }
-                            if (uiState.schedule != null) {
-                                OutlinedButton(onClick = viewModel::removeSchedule) {
-                                    Text("清除")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
 
-            // 可视化变量规则与参数修改模块
-            item {
-                Section("变量规则与参数") {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "自动识别脚本顶部变量与 -- @var 规则，修改后点击保存即可同步写回 main.lua。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (varDrafts.isEmpty()) {
-                            Text(
-                                text = "当前脚本尚未检测到顶层简单变量，可点击下方「新增变量规则」添加。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            varDrafts.forEachIndexed { idx, variable ->
+                        itemsIndexed(
+                            items = varDrafts,
+                            key = { _, v -> "var_${v.name}" },
+                        ) { idx, variable ->
+                            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
                                 VariableRuleCard(
                                     variable = variable,
                                     onValueChange = { newVal ->
@@ -746,200 +580,419 @@ fun ScriptDetailScreen(
                                 )
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { showAddVarDialog = true }) {
-                                Icon(Icons.Default.Add, contentDescription = null)
-                                Text("新增变量规则")
-                            }
-                            if (varDrafts.isNotEmpty() || uiState.variables.isNotEmpty()) {
-                                Button(onClick = { viewModel.saveVariables(varDrafts.toList()) }) {
-                                    Text("保存参数")
-                                }
-                            }
+
+                        item(key = "params_spacer") {
+                            Spacer(Modifier.height(24.dp))
                         }
                     }
                 }
-            }
 
-            if (uiState.sharedData.isNotEmpty()) {
-                item {
-                    Section(stringResource(R.string.script_detail_shared_data)) {
-                        Column {
-                            uiState.sharedData.forEach { (key, value) ->
-                                Text(
-                                    text = "$key = $value",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = MonoFontFamily,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                Section("${stringResource(R.string.script_detail_templates)} (${uiState.templates.size})") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = "保存位置：${script.dir.absolutePath}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(
-                                onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    cm?.setPrimaryClip(ClipData.newPlainText("Script Dir", script.dir.absolutePath))
-                                    Toast.makeText(context, "已复制脚本截图目录路径", Toast.LENGTH_SHORT).show()
-                                },
-                            ) { Text("复制路径") }
-                        }
-                        if (uiState.orphanTemplates.isNotEmpty() || uiState.staleTemplateEntries.isNotEmpty()) {
-                            val orphanBytes = uiState.orphanTemplates.sumOf { it.sizeBytes }
-                            val orphanKb = (orphanBytes / 1024L).coerceAtLeast(if (orphanBytes > 0) 1L else 0L)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = "发现 ${uiState.orphanTemplates.size} 个未引用孤儿图（${orphanKb} KB）、${uiState.staleTemplateEntries.size} 条失效登记",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = viewModel::cleanupOrphanTemplates) {
-                                    Text("一键清理")
-                                }
-                            }
-                        }
-                        if (uiState.templates.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.script_detail_no_templates),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            uiState.templates.forEach { file ->
-                                val sizeKb = (file.length() / 1024L).coerceAtLeast(1L)
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { previewImageFile = file }
-                                        .padding(vertical = 4.dp, horizontal = 2.dp),
-                                ) {
-                                    AsyncImage(
-                                        model = file,
-                                        contentDescription = file.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(56.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = file.toRelativeString(script.dir),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontFamily = MonoFontFamily,
+                ScriptDetailTab.SCHEDULE -> {
+                    val cronPreview = remember(schedCron) { CronExpression.parse(schedCron) }
+                    val stopCronPreview = remember(schedStopCron) { CronExpression.parse(schedStopCron) }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        item(key = "schedule_section") {
+                            Section("定时运行与事件自启动") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text("开启定时自动运行", style = MaterialTheme.typography.bodyMedium)
+                                        Switch(
+                                            checked = schedEnabled,
+                                            onCheckedChange = { schedEnabled = it },
                                         )
+                                    }
+                                    OutlinedTextField(
+                                        value = schedCron,
+                                        onValueChange = { schedCron = it },
+                                        label = { Text("Cron 表达式（分 时 日 月 周）") },
+                                        placeholder = { Text("0 8 * * *") },
+                                        singleLine = true,
+                                        isError = cronPreview.isFailure,
+                                        textStyle = TextStyle(fontFamily = MonoFontFamily),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Text(
+                                        text = "语法：分(0-59) 时(0-23) 日(1-31) 月(1-12) 周(0-6，0为周日)，支持 * / , -",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        listOf(
+                                            "每15分" to "*/15 * * * *",
+                                            "每30分" to "*/30 * * * *",
+                                            "每小时" to "0 * * * *",
+                                            "每天8点" to "0 8 * * *",
+                                            "工作日9点" to "0 9 * * 1-5",
+                                        ).forEach { (label, expr) ->
+                                            OutlinedButton(onClick = { schedCron = expr }) {
+                                                Text(label)
+                                            }
+                                        }
+                                    }
+                                    if (cronPreview.isFailure) {
                                         Text(
-                                            text = "${sizeKb} KB · 点击大图预览",
+                                            text = cronPreview.exceptionOrNull()?.message ?: "Cron 表达式无效",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    } else {
+                                        val nextMs = remember(schedCron) {
+                                            cronPreview.getOrNull()?.nextTriggerAfter(System.currentTimeMillis())
+                                        }
+                                        if (nextMs != null) {
+                                            val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm (EEE)", Locale.getDefault()) }
+                                            Text(
+                                                text = "预计下次触发：${fmt.format(Date(nextMs))}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text("开启定时自动停止", style = MaterialTheme.typography.bodyMedium)
+                                        Switch(checked = schedStopEnabled, onCheckedChange = { schedStopEnabled = it })
+                                    }
+                                    if (schedStopEnabled) {
+                                        OutlinedTextField(
+                                            value = schedStopCron,
+                                            onValueChange = { schedStopCron = it },
+                                            label = { Text("停止 Cron 表达式（分 时 日 月 周）") },
+                                            placeholder = { Text("0 22 * * *") },
+                                            singleLine = true,
+                                            isError = stopCronPreview.isFailure,
+                                            textStyle = TextStyle(fontFamily = MonoFontFamily),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        if (stopCronPreview.isFailure) {
+                                            Text(
+                                                text = stopCronPreview.exceptionOrNull()?.message ?: "停止 Cron 表达式无效",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                        } else {
+                                            val nextStopMs = remember(schedStopCron) {
+                                                stopCronPreview.getOrNull()?.nextTriggerAfter(System.currentTimeMillis())
+                                            }
+                                            if (nextStopMs != null) {
+                                                val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm (EEE)", Locale.getDefault()) }
+                                                Text(
+                                                    text = "预计下次停止：${fmt.format(Date(nextStopMs))}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.secondary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = schedMaxDurationText,
+                                        onValueChange = { input -> schedMaxDurationText = input.filter { it.isDigit() }.take(4) },
+                                        label = { Text("单次最长运行时长（分钟，留空或 0 不限）") },
+                                        placeholder = { Text("例如 60") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("并发冲突策略（显示器忙或脚本已在运行）", style = MaterialTheme.typography.bodySmall)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            ScheduleConflictPolicy.entries.forEach { policy ->
+                                                FilterChip(
+                                                    selected = schedConflictPolicy == policy,
+                                                    onClick = { schedConflictPolicy = policy },
+                                                    label = { Text(policy.label) },
+                                                )
+                                            }
+                                        }
+                                        if ((uiState.schedule?.queuedAtMs ?: 0L) > 0L) {
+                                            Text(
+                                                text = "当前有排队中的定时触发，等待目标空闲后自动执行",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text("循环重复执行", style = MaterialTheme.typography.bodyMedium)
+                                        Switch(checked = schedRepeat, onCheckedChange = { schedRepeat = it })
+                                    }
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                    Text(
+                                        text = "事件触发自启动开关",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text(
+                                        text = "无需依赖定时点，满足下方任一系统事件时即可自动启动本脚本。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text("连接 WiFi 时自动启动", style = MaterialTheme.typography.bodyMedium)
+                                        Switch(checked = schedTriggerWifi, onCheckedChange = { schedTriggerWifi = it })
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text("连接蓝牙设备时自动启动", style = MaterialTheme.typography.bodyMedium)
+                                        Switch(checked = schedTriggerBluetooth, onCheckedChange = { schedTriggerBluetooth = it })
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text("开始充电时自动启动", style = MaterialTheme.typography.bodyMedium)
+                                        Switch(checked = schedTriggerPower, onCheckedChange = { schedTriggerPower = it })
+                                    }
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                    Text(
+                                        text = "执行条件、失败重试与结果通知",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text("仅在充电时允许定时触发", style = MaterialTheme.typography.bodyMedium)
+                                        Switch(checked = schedRequireCharging, onCheckedChange = { schedRequireCharging = it })
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text("仅在连接 Wi-Fi 时允许定时触发", style = MaterialTheme.typography.bodyMedium)
+                                        Switch(checked = schedRequireWifi, onCheckedChange = { schedRequireWifi = it })
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text("定时执行结果系统通知", style = MaterialTheme.typography.bodyMedium)
+                                        Switch(checked = schedNotifyOnResult, onCheckedChange = { schedNotifyOnResult = it })
+                                    }
+                                    Text(
+                                        text = "启动失败自动重试次数",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        listOf(0, 1, 2, 3, 5).forEach { count ->
+                                            FilterChip(
+                                                selected = schedMaxRetryCount == count,
+                                                onClick = { schedMaxRetryCount = count },
+                                                label = { Text(if (count == 0) "不重试" else "${count}次") },
+                                            )
+                                        }
+                                    }
+                                    if (schedMaxRetryCount > 0) {
+                                        Text(
+                                            text = "自动重试间隔",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            listOf(30 to "30秒", 60 to "1分钟", 180 to "3分钟", 300 to "5分钟").forEach { (sec, label) ->
+                                                FilterChip(
+                                                    selected = schedRetryDelaySeconds == sec,
+                                                    onClick = { schedRetryDelaySeconds = sec },
+                                                    label = { Text(label) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            enabled = (!schedEnabled || cronPreview.isSuccess) && (!schedStopEnabled || stopCronPreview.isSuccess),
+                                            onClick = {
+                                                viewModel.saveCronSchedule(
+                                                    enabled = schedEnabled,
+                                                    cronExpression = schedCron,
+                                                    repeat = schedRepeat,
+                                                    stopEnabled = schedStopEnabled,
+                                                    stopCronExpression = schedStopCron,
+                                                    maxDurationMinutes = schedMaxDurationText.toIntOrNull() ?: 0,
+                                                    conflictPolicy = schedConflictPolicy,
+                                                    triggerOnWifiConnected = schedTriggerWifi,
+                                                    triggerOnBluetoothConnected = schedTriggerBluetooth,
+                                                    triggerOnPowerConnected = schedTriggerPower,
+                                                    requireCharging = schedRequireCharging,
+                                                    requireWifi = schedRequireWifi,
+                                                    maxRetryCount = schedMaxRetryCount,
+                                                    retryDelaySeconds = schedRetryDelaySeconds,
+                                                    notifyOnResult = schedNotifyOnResult,
+                                                )
+                                            },
+                                        ) {
+                                            Text("保存定时与自启动")
+                                        }
+                                        if (uiState.schedule != null) {
+                                            OutlinedButton(onClick = viewModel::removeSchedule) {
+                                                Text("清除")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item(key = "schedule_spacer") {
+                            Spacer(Modifier.height(24.dp))
+                        }
+                    }
+                }
+
+                ScriptDetailTab.TEMPLATES -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        item(key = "templates_header") {
+                            Section("${stringResource(R.string.script_detail_templates)} (${uiState.templateSummaries.size})") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "目录：${script.dir.absolutePath}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                cm?.setPrimaryClip(ClipData.newPlainText("Script Dir", script.dir.absolutePath))
+                                                Toast.makeText(context, "已复制脚本截图目录路径", Toast.LENGTH_SHORT).show()
+                                            },
+                                        ) { Text("复制路径") }
+                                    }
+                                    if (uiState.orphanTemplates.isNotEmpty() || uiState.staleTemplateEntries.isNotEmpty()) {
+                                        val orphanBytes = uiState.orphanTemplates.sumOf { it.sizeBytes }
+                                        val orphanKb = (orphanBytes / 1024L).coerceAtLeast(if (orphanBytes > 0) 1L else 0L)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = "发现 ${uiState.orphanTemplates.size} 个未引用孤儿图（${orphanKb} KB）、${uiState.staleTemplateEntries.size} 条失效登记",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TextButton(onClick = viewModel::cleanupOrphanTemplates) {
+                                                Text("一键清理")
+                                            }
+                                        }
+                                    }
+                                    if (uiState.templateSummaries.isEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.script_detail_no_templates),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
-                                    IconButton(
-                                        onClick = { shareImageFile(context, file) },
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Share,
-                                            contentDescription = "分享图片",
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { viewModel.deleteTemplateImage(file) },
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Delete,
-                                            contentDescription = "删除图片",
-                                        )
-                                    }
                                 }
                             }
                         }
-                    }
-                }
-            }
 
-            item {
-                Section(stringResource(R.string.script_detail_source)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!isEditingSource) {
-                                OutlinedButton(
-                                    onClick = {
-                                        sourceDraft = uiState.source.orEmpty()
-                                        isEditingSource = true
-                                    }
-                                ) {
-                                    Icon(Icons.Default.Edit, contentDescription = null)
-                                    Text("编辑源码")
-                                }
-                            } else {
-                                Button(
-                                    onClick = {
-                                        viewModel.saveSource(sourceDraft)
-                                        isEditingSource = false
-                                    }
-                                ) {
-                                    Text("保存源码")
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        sourceDraft = uiState.source.orEmpty()
-                                        isEditingSource = false
-                                    }
-                                ) {
-                                    Text("取消")
-                                }
-                            }
-                        }
-                        if (isEditingSource) {
-                            LuaCodeEditor(
-                                value = sourceDraft,
-                                onValueChange = { sourceDraft = it },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } else {
-                            val src = uiState.source
-                            if (src != null) {
-                                LuaHighlightedCodeViewer(
-                                    code = src,
-                                    modifier = Modifier.fillMaxWidth(),
+                        // 原生虚拟化逐项渲染模板图片，几十/上百张模板图下滑零卡顿
+                        items(
+                            items = uiState.templateSummaries,
+                            key = { it.relativePath },
+                        ) { summary ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { previewImageFile = summary.file }
+                                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                            ) {
+                                AsyncImage(
+                                    model = summary.file,
+                                    contentDescription = summary.file.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
                                 )
-                            } else {
-                                Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = stringResource(R.string.script_detail_missing_source),
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = summary.relativePath,
+                                        style = MaterialTheme.typography.bodyMedium,
                                         fontFamily = MonoFontFamily,
-                                        modifier = Modifier.padding(12.dp),
+                                    )
+                                    Text(
+                                        text = "${summary.sizeKb} KB · 点击大图预览",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { shareImageFile(context, summary.file) },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Share,
+                                        contentDescription = "分享图片",
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.deleteTemplateImage(summary.file) },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "删除图片",
                                     )
                                 }
                             }
+                        }
+
+                        item(key = "templates_spacer") {
+                            Spacer(Modifier.height(24.dp))
                         }
                     }
                 }
