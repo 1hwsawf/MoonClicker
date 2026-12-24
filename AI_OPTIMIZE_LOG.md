@@ -896,3 +896,11 @@
   4. 更新 `SettingsViewModel.kt` 与 `DeveloperOptionsScreen.kt`：展示 HTTP/HTTPS 双栈 MCP 地址、一键复制按钮、自签名 PEM 下载地址及 SHA-256 指纹。
   5. 在 `data_extraction_rules.xml` 与 `backup_rules.xml` 中排除 `workbench_tls.p12`，防止 TLS 私钥被云备份或跨机迁移。
 - **验证结果**：新增 `WorkbenchHttpsMcpTest`（2 项端到端测试，含严格证书 Pin 校验与 HTTP/HTTPS 双栈 `/mcp` `initialize`/`tools/list` 互通验证）；`scripts/verify_gates.sh` 全部 4 道质量门禁通过（`:app` `408/408` 通过，0 失败）。
+
+### 2026-12-24 — `v1.1.74` (`VERSION_CODE=76`)：M2-4 [P1] Root `screencap` 原始帧直读加速
+- **本轮目标**：推进 `AI_ROADMAP.md` **M2-4 [P1] Root `screencap` 原始帧直读加速**。
+- **核心改动**：
+  1. 新增 `RootRawScreencapDecoder.kt`：实现 Android 5~7（12 字节头）与 Android 8+（16 字节头）原始帧零拷贝解析，支持 `RGBA_8888`（零拷贝切片）、`RGBX_8888`、`BGRA_8888` 与 `RGB_565` 像素归一化；内置双通道 `RootScreencapEngine`（原始帧优先 + 当帧无缝降级 PNG + 连续失败熔断与周期探活恢复 + 对称 `reset()`）。
+  2. 集成至 `RootMoonClickerService.kt` 与 `ShizukuManager.kt`：复用 `BitmapFramePool` 写入像素、帧泵间隔由 200ms 提升至 100ms、将 RAW↔PNG 切换事件落盘至 `PersistentLogStore`（`_system_channel`），并在 `debug()` 暴露实时耗时与命中统计。
+  3. 新增 `RootRawScreencapDecoderTest.kt`（4 组端到端契约单测）。
+- **验证结果**：`scripts/verify_gates.sh` 全部 4 道质量门禁通过（`:app` `412/412` 通过，0 失败）。

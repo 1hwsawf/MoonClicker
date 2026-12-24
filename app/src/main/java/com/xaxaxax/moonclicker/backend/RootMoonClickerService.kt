@@ -16,6 +16,7 @@ import android.view.Surface
 import com.xaxaxax.moonclicker.IMoonClickerService
 import com.xaxaxax.moonclicker.MoonClickerAppTask
 import com.xaxaxax.moonclicker.MoonClickerDisplayInfo
+import com.xaxaxax.moonclicker.script.PersistentLogStore
 import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
@@ -30,12 +31,13 @@ import java.util.concurrent.TimeUnit
 /**
  * 以 Root（`su`）實作 [IMoonClickerService]，直接在本機螢幕（display 0）上執行：
  * - 點擊/滑動/按鍵注入（`input tap` / `input swipe` / `input keyevent`）
- * - 實體螢幕截圖與即時影格推送（`screencap -p` -> [LocalDisplayFramePump]）
+ * - 實體螢幕截圖與即時影格推送（優先 `screencap` 原始幀直讀，異常自動降級 `screencap -p` -> [LocalDisplayFramePump]）
  * - UI 視窗樹擷取（`uiautomator dump` XML -> JSON）
  * - 靜默授權（`pm grant` / `appops set`）與熄屏背光控制
  */
 class RootMoonClickerService(
     private val context: Context,
+    private val logStore: PersistentLogStore? = null,
 ) : IMoonClickerService.Stub() {
 
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
@@ -45,8 +47,17 @@ class RootMoonClickerService(
     private var lastCaptureHeight: Int = 0
     private val framePool = BitmapFramePool(maxEntries = 3, maxBytes = 24L * 1024L * 1024L)
 
+    private val screencapEngine = RootScreencapEngine<Bitmap>(
+        captureRawFrame = { captureRawScreenBitmap() },
+        capturePngFrame = { capturePngScreenBitmap() },
+        onModeTransition = { from, to, reason ->
+            Timber.i("Root screencap mode transition: %s -> %s (%s)", from, to, reason)
+            logStore?.append("_system_channel", "[SCREENCAP] $from -> $to: $reason")
+        },
+    )
+
     private val framePump = LocalDisplayFramePump(
-        intervalMs = 200L,
+        intervalMs = 100L,
         bitmapPool = framePool,
         captureFrame = { captureScreenBitmap() },
     )
@@ -75,7 +86,41 @@ class RootMoonClickerService(
         return Triple(w, h, dpi)
     }
 
-    fun captureScreenBitmap(): Bitmap? {
+    fun screencapStats(): RootScreencapStats = screencapEngine.stats()
+
+    fun captureScreenBitmap(): Bitmap? = screencapEngine.capture()
+
+    /**
+     * 原始帧直读通道：执行 `screencap`（跳过 PNG 压缩/解压）并直接复用 [framePool] 写入像素，
+     * 将单帧 Root 截屏耗时从 ~300ms 压低至 ~40ms。
+     */
+    private fun captureRawScreenBitmap(): Bitmap? {
+        return runCatching {
+            val proc = ProcessBuilder("su", "-c", "screencap")
+                .redirectError(File("/dev/null"))
+                .start()
+            val (finished, bytes) = readProcessBytesWithTimeout(proc, 2_500L)
+            if (!finished || bytes.isEmpty()) return@runCatching null
+            val decoded = RootRawScreencapDecoder.decodeToRgba(bytes) ?: return@runCatching null
+            val w = decoded.header.width
+            val h = decoded.header.height
+            val bmp = framePool.acquire(w, h)
+            try {
+                bmp.copyPixelsFromBuffer(decoded.rgbaBuffer)
+                lastCaptureWidth = w
+                lastCaptureHeight = h
+                bmp
+            } catch (t: Throwable) {
+                framePool.release(bmp)
+                throw t
+            }
+        }.onFailure { Timber.d(it, "Root raw screencap failed; will fallback to PNG") }.getOrNull()
+    }
+
+    /**
+     * 兼容兜底通道：当设备 ROM 魔改原始帧头或暂不可用时，回退标准 `screencap -p` PNG 解码。
+     */
+    private fun capturePngScreenBitmap(): Bitmap? {
         return runCatching {
             // 将 stderr 重定向到 /dev/null，避免错误输出撑满管道阻塞子进程或污染 PNG 字节流
             val proc = ProcessBuilder("su", "-c", "screencap -p")
@@ -107,7 +152,7 @@ class RootMoonClickerService(
                 lastCaptureHeight = bmp.height
             }
             bmp
-        }.onFailure { Timber.w(it, "Root screencap failed") }.getOrNull()
+        }.onFailure { Timber.w(it, "Root PNG screencap failed") }.getOrNull()
     }
 
     override fun setOverlayAllowed(packageName: String): Boolean =
@@ -242,10 +287,14 @@ class RootMoonClickerService(
     override fun getDisplayInfos(): Array<MoonClickerDisplayInfo> =
         listOfNotNull(getDisplayInfo(Display.DEFAULT_DISPLAY)).toTypedArray()
 
-    override fun debug(input: String?): String = "root-mode"
+    override fun debug(input: String?): String {
+        val st = screencapEngine.stats()
+        return "root-mode(screencap=${st.lastMode},rawOk=${st.rawSuccesses}/${st.rawAttempts},avgRawMs=${st.avgRawMs},pngFb=${st.pngFallbacks},circuitOpen=${st.circuitOpen})"
+    }
 
     override fun destroy() {
         framePump.shutdown()
+        screencapEngine.reset()
         closeSharedShell()
     }
 

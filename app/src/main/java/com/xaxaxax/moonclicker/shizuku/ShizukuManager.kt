@@ -72,7 +72,7 @@ class ShizukuManager(
     private val _rootGranted = MutableStateFlow(false)
 
     private val _shizukuServiceFlow = MutableStateFlow<IMoonClickerService?>(null)
-    private val rootService: RootMoonClickerService by lazy { RootMoonClickerService(context) }
+    private val rootService: RootMoonClickerService by lazy { RootMoonClickerService(context, persistentLogStore) }
     private val accessibilityService: AccessibilityMoonClickerService by lazy { AccessibilityMoonClickerService(context) }
 
     val preferredWorkModeFlow: StateFlow<WorkMode> =
