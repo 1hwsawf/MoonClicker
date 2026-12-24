@@ -46,7 +46,7 @@
 - [x] **M3-11 [P1] `http.*` 高级网络能力扩展**（v1.1.83 已上线：新增纯 Kotlin 零依赖 `ScriptHttpClient` 并接入 `ScriptHost.httpRequest`，向后兼容既有 `http.*` API 同时支持独立连接/读取超时、`X-MC-Download-To` 沙盒流式原子下载、`X-MC-Multipart-File` 表单文件上传、`<scriptDir>/.moonclicker_cookies.json` Cookie 持久化与对称清空、`X-MC-Proxy` HTTP/SOCKS/直连代理配置及取消令牌即时中断，附基于本地 HttpServer 的端到端契约单测）：支持自定义超时、流式文件下载/multipart 上传、Cookie 持久化与代理配置。
 - [x] **M3-12 [P1] 脚本生命周期钩子 (`on_stop` / `on_pause` / `on_error`)**（v1.1.82 已上线：新增 `ScriptLifecycleHookParser` 与 `ScriptLifecycleHookDispatcher` 并全链路接入 `ScriptSession` 暂停/恢复/停止/异常退出事件，支持 `-- @hook` 与 `-- @on_stop`/`@on_pause`/`@on_resume`/`@on_error` 声明式钩子执行系统通知、HTTP/HTTPS Webhook、私有 KV 写入与对称清理、日志落盘及 `_lifecycle.*` 状态快照持久化，附端到端契约单测）：允许脚本在停止、暂停或异常退出前执行清理或通知。
 - [x] **M3-13 [P1] `ui.*` 动态脚本配置表单 API**（v1.1.81 已上线：`ScriptVariableRule` 扩展支持 `ui.form`/`ui.config` 声明式表单与 `switch`/`slider`/`dropdown`/`text` 别名解析及原地回写，新增 `FloatingParamFormController` 并在 `FloatingControlService` 落地「调参」悬浮窗面板，支持开关/步进数值/下拉选项即时修改、对称重置草稿与保存落盘至 `main.lua` + 私有 KV `ui_param.*` + `PersistentLogStore` 审计，附端到端契约单测）：支持脚本声明开关、滑块、下拉框并在启动前或悬浮窗中即时调参。
-- [ ] **M3-14 [P2] `crypto.*` 常用编解码与哈希模块**：内置 Base64、MD5、SHA256、HMAC、URL 编解码。
+- [x] **M3-14 [P2] `crypto.*` 常用编解码与哈希模块**（v1.1.90 已上线：新增纯 JVM `ScriptCryptoBridge` 并接入 `ScriptHost.cryptoRequest` 与内置编辑器快捷补全，支持 Base64 标准/URL-Safe、Hex、RFC 3986 URL 对称编解码，MD5/SHA-1/SHA-256/SHA-512 哈希，HMAC 签名与恒定时间 `verify_hmac`/`constant_time_equals` 防侧信道校验，以及有界 `random_hex`/`uuid`，附 RFC 测试向量契约单测）：内置 Base64、MD5、SHA256、HMAC、URL 编解码。
 - [ ] **M3-15 [P2] `ws.*` WebSocket 实时通信客户端**：支持脚本与云端中控或桌面端双向实时通信。
 - [x] **M3-16 [P2] 内置实战示例脚本库扩充 (`BundledExamples`)**：补充多点找色、拟人点击、OCR、节点查找与 HTTP 模板。
 

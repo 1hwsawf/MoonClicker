@@ -46,6 +46,7 @@ internal class ScriptHost(
     private val httpClient = ScriptHttpClient(scriptDir = scriptDir)
     private val fileSystem = ScriptFileSystem(scriptDir = scriptDir)
     private val appControlBridge = AppControlBridge(service = service, displayId = displayId, context = appContext)
+    private val cryptoBridge = ScriptCryptoBridge()
     /** 記住每個 pointer 最後的位置，這樣 [pointerUp] 才知道要在哪裡放開。 */
     private val lastPoint = HashMap<Int, Pair<Int, Int>>()
 
@@ -322,6 +323,11 @@ internal class ScriptHost(
     @Keep
     fun appRequest(action: String, arg1: String?, arg2: String?): ByteArray =
         appControlBridge.dispatch(action, arg1, arg2)
+
+    /** 供 Lua `crypto.*` 模块执行 Base64/Hex/URL 对称编解码、MD5/SHA 哈希、HMAC 签名校验与安全随机数。 */
+    @Keep
+    fun cryptoRequest(action: String, arg1: String?, arg2: String?, arg3: String?, arg4: String?): ByteArray =
+        cryptoBridge.dispatch(action, arg1, arg2, arg3, arg4)
 
     override fun close() {
         runCatching { uciManager.close() }.onFailure { Timber.e(it, "uciManager.close failed") }

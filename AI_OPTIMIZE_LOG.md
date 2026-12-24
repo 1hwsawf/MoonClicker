@@ -1049,3 +1049,11 @@
 - **修改文件清单**：`engine/src/main/java/com/xaxaxax/moonclicker/script/AppControlBridge.kt`, `engine/src/test/java/com/xaxaxax/moonclicker/script/AppControlBridgeTest.kt`, `engine/src/main/java/com/xaxaxax/moonclicker/script/ScriptHost.kt`, `app/src/main/java/com/xaxaxax/moonclicker/backend/MoonClickerAccessibilityService.kt`, `AI_ROADMAP.md`, `version.properties`, `AI_OPTIMIZE_LOG.md`
 - **验证结果**：`:engine:testDebugUnitTest`、`:app:testDebugUnitTest`、静态代码卫生检查与 `:app:assembleDebug` 全部通过。
 - **下一轮接力计划**：推进 **M3-14 [P2] `crypto.*` 常用编解码与哈希模块**（Base64、MD5、SHA256、HMAC、URL 编解码，纯 Kotlin 零依赖 + 端到端契约单测）。
+
+### 2026-12-24 23:55 (+09:00) — v1.1.90 (VERSION_CODE=92) [M3-14]
+- **目标**：`AI_ROADMAP.md` **M3-14 [P2] `crypto.*` 常用编解码与哈希模块**（`AUDIT_BACKLOG.md` 已 100% 清零）。
+- **交付内容**：
+  - 新增纯 JVM `ScriptCryptoBridge`，提供对称编解码（Base64 标准/URL-Safe、Hex、RFC 3986 URL）、摘要哈希（MD5/SHA-1/SHA-256/SHA-512）、HMAC 签名与恒定时间 `verify_hmac` / `constant_time_equals`、以及有界 `random_hex` / `uuid`，内置 16MB 输入上限防 OOM 与结构化 JSON 错误返回。
+  - 在 `ScriptHost.cryptoRequest` 接入桥接入口，并在 `LuaEditorEngine` 补充 `crypto.sha256` / `crypto.hmac` 快捷补全。
+  - 新增 `ScriptCryptoBridgeTest` 覆盖 RFC 2104/3986/4231 测试向量、对称往返与畸形输入边界。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁（含 `:engine:testDebugUnitTest`、`:app:testDebugUnitTest`、`:app:assembleDebug`）全量通过。

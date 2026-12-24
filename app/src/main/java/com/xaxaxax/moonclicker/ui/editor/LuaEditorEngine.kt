@@ -313,6 +313,8 @@ val LUA_QUICK_SNIPPETS: List<LuaQuickSnippet> = listOf(
     LuaQuickSnippet("sleep", "sleep(500)", cursorBackOffset = 1),
     LuaQuickSnippet("log", "log(\"\")", cursorBackOffset = 2),
     LuaQuickSnippet("data.get", "data.get(\"key\", \"\")", cursorBackOffset = 2),
+    LuaQuickSnippet("crypto.sha256", "crypto.sha256(\"\")", cursorBackOffset = 2),
+    LuaQuickSnippet("crypto.hmac", "crypto.hmac_sha256(\"key\", \"\")", cursorBackOffset = 2),
     LuaQuickSnippet("uci.bestmove", "uci.bestmove(fen, 1000)", cursorBackOffset = 0),
     LuaQuickSnippet("if..end", "if  then\n  \nend", cursorBackOffset = 12),
     LuaQuickSnippet("for..end", "for i = 1, 10 do\n  \nend", cursorBackOffset = 4),
