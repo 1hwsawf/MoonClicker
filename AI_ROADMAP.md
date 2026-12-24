@@ -44,7 +44,7 @@
 - [ ] **M3-9 [P1] `device.*` 系统状态与控制扩展**：新增亮灭屏/锁屏检测、音量/亮度读写、网络类型查询与本地提示音播放。
 - [ ] **M3-10 [P1] `fs.*` 沙盒文件读写模块**：基于 `SafePath` 限制在脚本目录内，提供安全二进制/文本读写、列目录、文件哈希与 ZIP 解压。
 - [ ] **M3-11 [P1] `http.*` 高级网络能力扩展**：支持自定义超时、流式文件下载/multipart 上传、Cookie 持久化与代理配置。
-- [ ] **M3-12 [P1] 脚本生命周期钩子 (`on_stop` / `on_pause` / `on_error`)**：允许脚本在停止、暂停或异常退出前执行清理或通知。
+- [x] **M3-12 [P1] 脚本生命周期钩子 (`on_stop` / `on_pause` / `on_error`)**（v1.1.82 已上线：新增 `ScriptLifecycleHookParser` 与 `ScriptLifecycleHookDispatcher` 并全链路接入 `ScriptSession` 暂停/恢复/停止/异常退出事件，支持 `-- @hook` 与 `-- @on_stop`/`@on_pause`/`@on_resume`/`@on_error` 声明式钩子执行系统通知、HTTP/HTTPS Webhook、私有 KV 写入与对称清理、日志落盘及 `_lifecycle.*` 状态快照持久化，附端到端契约单测）：允许脚本在停止、暂停或异常退出前执行清理或通知。
 - [x] **M3-13 [P1] `ui.*` 动态脚本配置表单 API**（v1.1.81 已上线：`ScriptVariableRule` 扩展支持 `ui.form`/`ui.config` 声明式表单与 `switch`/`slider`/`dropdown`/`text` 别名解析及原地回写，新增 `FloatingParamFormController` 并在 `FloatingControlService` 落地「调参」悬浮窗面板，支持开关/步进数值/下拉选项即时修改、对称重置草稿与保存落盘至 `main.lua` + 私有 KV `ui_param.*` + `PersistentLogStore` 审计，附端到端契约单测）：支持脚本声明开关、滑块、下拉框并在启动前或悬浮窗中即时调参。
 - [ ] **M3-14 [P2] `crypto.*` 常用编解码与哈希模块**：内置 Base64、MD5、SHA256、HMAC、URL 编解码。
 - [ ] **M3-15 [P2] `ws.*` WebSocket 实时通信客户端**：支持脚本与云端中控或桌面端双向实时通信。

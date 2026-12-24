@@ -989,3 +989,19 @@
   - `bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `FloatingParamFormControllerTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。
 - **【遗留/下一步建议】**
   - 继续推进 `AI_ROADMAP.md` 剩余高价值纯 Kotlin 垂直切片（如将 `ScreenOffAfkManager` 与 `GlesDistributor` 低功耗节流打通，或评估 M3-12 脚本生命周期钩子）。
+
+### 2026-12-24 18:28 (+09:00)
+- **【时间】** 2026-12-24 18:28 (+09:00)
+- **【优先级】** P1 生态能力推进（M3-12 脚本生命周期钩子 `on_stop`/`on_pause`/`on_error`）
+- **【改动摘要】** 完成路线图 M3-12 垂直切片：新增纯 JVM 可测模块 `ScriptLifecycleHooks`（`ScriptLifecycleHookParser` + `ScriptLifecycleHookDispatcher`）并全链路接入 `ScriptSession` 的暂停、恢复、停止与异常退出事件——（1）支持 `-- @hook <event> <action>` 及快捷写法 `-- @on_stop`/`@on_pause`/`@on_resume`/`@on_error` 声明 `notify`、`webhook`（限 http/https 协议、3 秒超时）、`kv_set`、`kv_clear`（对称清理）与 `log` 动作及 `{{script}}`/`{{reason}}`/`{{error}}`/`{{duration_s}}` 模板渲染；（2）每次生命周期流转自动原子写入 `_lifecycle.*` 快照至脚本私有 KV 并在 `PersistentLogStore` 落盘审计，单条钩子失败严格隔离；（3）新增 `ScriptLifecycleHooksTest` 端到端契约单测。版本号递增至 `1.1.82` (`VERSION_CODE=84`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptLifecycleHooks.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptSession.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptLifecycleHooksTest.kt`
+  - `AI_ROADMAP.md`
+  - `version.properties`
+  - `AI_OPTIMIZE_LOG.md`
+- **【验证结果】**
+  - `bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `ScriptLifecycleHooksTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。
+- **【遗留/下一步建议】**
+  - 继续推进 `AI_ROADMAP.md` 剩余纯 Kotlin/JVM 高价值垂直切片（如 M3-11 `http.*` 高级网络能力扩展或 M3-8 `app.*` 应用控制扩展）。

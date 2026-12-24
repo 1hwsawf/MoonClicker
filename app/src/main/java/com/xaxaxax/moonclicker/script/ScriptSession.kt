@@ -107,6 +107,10 @@ class ScriptSession @Inject constructor(
     private data class Run(val script: Script, val displayId: Int, val engine: ScriptEngine)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val lifecycleHookDispatcher = ScriptLifecycleHookDispatcher(
+        logStore = logStore,
+        onNotify = { title, text -> notifier.showScriptMessage(title, text) },
+    )
 
     /** 每支腳本最後一次執行，以腳本 id 為鍵。結束後留著，畫面才看得到結局。 */
     private val runs = MutableStateFlow<Map<String, Run>>(emptyMap())
@@ -456,6 +460,31 @@ class ScriptSession @Inject constructor(
             val durStr = finished?.let { ScriptRunHistoryFormatter.formatDuration(it.durationMs) } ?: "0s"
             val suffix = errSummary?.let { " | $it" }.orEmpty()
             logStore.appendSystem(scriptId, "SESSION", "脚本结束 (${reason.label}, 耗时 $durStr)$suffix")
+            val durationMs = finished?.durationMs ?: 0L
+            if (terminal is EngineRunState.Error) {
+                lifecycleHookDispatcher.dispatch(
+                    LifecycleHookContext(
+                        scriptId = scriptId,
+                        scriptName = script.name,
+                        scriptDir = script.dir,
+                        event = LifecycleHookEvent.ON_ERROR,
+                        reason = reason.label,
+                        errorMessage = errSummary.orEmpty(),
+                        durationMs = durationMs,
+                    ),
+                )
+            }
+            lifecycleHookDispatcher.dispatch(
+                LifecycleHookContext(
+                    scriptId = scriptId,
+                    scriptName = script.name,
+                    scriptDir = script.dir,
+                    event = LifecycleHookEvent.ON_STOP,
+                    reason = reason.label,
+                    errorMessage = errSummary.orEmpty(),
+                    durationMs = durationMs,
+                ),
+            )
             val stillRunningOnDisplay = runs.value.values.any {
                 it.script.id != scriptId && it.displayId == displayId && it.engine.isRunning
             }
@@ -577,19 +606,44 @@ class ScriptSession @Inject constructor(
 
     fun pause(scriptId: String? = null) {
         runs.value.filterKeys { scriptId == null || it == scriptId }.values
-            .filter { it.engine.isRunning }.forEach { it.engine.pause() }
+            .filter { it.engine.isRunning }.forEach { run ->
+                run.engine.pause()
+                dispatchLifecycleHookAsync(run.script, LifecycleHookEvent.ON_PAUSE, reason = "已暂停")
+            }
     }
 
     fun resume(scriptId: String? = null) {
         runs.value.filterKeys { scriptId == null || it == scriptId }.values
-            .filter { it.engine.isRunning }.forEach { it.engine.resume() }
+            .filter { it.engine.isRunning }.forEach { run ->
+                run.engine.resume()
+                dispatchLifecycleHookAsync(run.script, LifecycleHookEvent.ON_RESUME, reason = "已恢复")
+            }
     }
 
     fun togglePauseAll() {
         val active = runs.value.values.filter { it.engine.isRunning }
         if (active.isEmpty()) return
         val shouldPause = active.none { it.engine.isPaused.value }
-        active.forEach { it.engine.setPaused(shouldPause) }
+        val event = if (shouldPause) LifecycleHookEvent.ON_PAUSE else LifecycleHookEvent.ON_RESUME
+        val reason = if (shouldPause) "已暂停" else "已恢复"
+        active.forEach { run ->
+            run.engine.setPaused(shouldPause)
+            dispatchLifecycleHookAsync(run.script, event, reason = reason)
+        }
+    }
+
+    private fun dispatchLifecycleHookAsync(script: Script, event: LifecycleHookEvent, reason: String) {
+        scope.launch {
+            lifecycleHookDispatcher.dispatch(
+                LifecycleHookContext(
+                    scriptId = script.id,
+                    scriptName = script.name,
+                    scriptDir = script.dir,
+                    event = event,
+                    reason = reason,
+                ),
+            )
+        }
     }
 
     fun activeDisplayId(): Int? =
