@@ -1084,3 +1084,11 @@
   - 将 OCR（`ocr-pack-arm64-v8a-zip`）与皮卡鱼权重（`pikafish-nnue`）的默认优先下载源接入 AutoLua 官方接口（`https://lua.24356.ccwu.cc/extensions/...` / `https://24356.ccwu.cc/extensions/...`），并保留 GitHub 镜像/官方源自动回退。
   - 将默认脚本订阅切换为 `https://24356.ccwu.cc/scripts/feed.xml`（自动回退 `https://lua.24356.ccwu.cc/scripts/feed.xml` 并平滑迁移旧默认订阅），新增 Atom 1.0 XML 解析器与内网/回环 `enclosure` 链接自动重写为公网 origin，补充 `ScriptSubscriptionAtomFeedTest` 端到端单测。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 03:45 (+09:00) — v1.1.94 (VERSION_CODE=96) [AUD-B8]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B8 [P1] 远程脚本订阅全生命周期对称治理与 MCP 闭环**。
+- **交付内容**：
+  - 在 `ScriptSubscriptionManager` 新增 `requireHttpUrl` 协议白名单校验（拒绝 `file://` 等非法协议与控制字符）、`addSubscription(syncNow)` 可选即时同步以及 `SUB_ADD`/`SUB_UPDATE`/`SUB_REMOVE` 持久化事件日志落盘，并将 `removeSubscription` 升级为返回 `Boolean` 对称反馈是否存在。
+  - 在 `WorkbenchServer`、`WorkbenchMcpRoutes` 与 `McpAuditAndErrors` 新增对称 MCP 工具 `add_subscription`、`remove_subscription`、`rollback_subscription_script`（含 `SafePath` 路径穿越拦截），在 `list_subscriptions` 输出可用回滚快照摘要，并将三者接入 `McpAuditStore.AUDITED_WRITE_TOOLS` 与 `SUBSCRIPTION` 审计分类。
+  - 新增 `WorkbenchSubscriptionMcpTest` 端到端契约单测，并更新 `McpSchemaContractTest` 对称性断言与 `docs/mcp-schema-snapshot.json`（52 个工具）。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。

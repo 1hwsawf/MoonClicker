@@ -245,8 +245,12 @@ class ScriptSubscriptionManager internal constructor(
         )
     }
 
-    suspend fun addSubscription(name: String, url: String): Pair<ScriptSubscription, UrlImportSummary> {
-        val cleanUrl = url.trim()
+    suspend fun addSubscription(
+        name: String,
+        url: String,
+        syncNow: Boolean = true,
+    ): Pair<ScriptSubscription, UrlImportSummary> {
+        val cleanUrl = requireHttpUrl(url)
         val displayName = name.trim().ifEmpty { inferNameFromUrl(cleanUrl) }
         val existing = _subscriptions.value.firstOrNull {
             it.url.trimEnd('/').equals(cleanUrl.trimEnd('/'), ignoreCase = true)
@@ -261,13 +265,25 @@ class ScriptSubscriptionManager internal constructor(
             _subscriptions.value + sub
         }
         save(updatedList)
-        val summary = syncSubscription(sub.id)
+        logEvent(
+            if (existing != null) "SUB_UPDATE" else "SUB_ADD",
+            "${sub.name} (id=${sub.id}, url=${sub.url}, syncNow=$syncNow)",
+        )
+        val summary = if (syncNow) {
+            syncSubscription(sub.id)
+        } else {
+            UrlImportSummary(emptyList(), emptyList())
+        }
         val latest = _subscriptions.value.firstOrNull { it.id == sub.id } ?: sub
         return latest to summary
     }
 
-    fun removeSubscription(id: String) {
-        save(_subscriptions.value.filterNot { it.id == id })
+    fun removeSubscription(id: String): Boolean {
+        val cleanId = id.trim()
+        val existing = _subscriptions.value.firstOrNull { it.id == cleanId } ?: return false
+        save(_subscriptions.value.filterNot { it.id == cleanId })
+        logEvent("SUB_REMOVE", "${existing.name} (id=${existing.id}, url=${existing.url})")
+        return true
     }
 
     /**
@@ -1052,6 +1068,25 @@ class ScriptSubscriptionManager internal constructor(
         const val DEFAULT_SUBSCRIPTION_FALLBACK_URL = "https://lua.24356.ccwu.cc/scripts/feed.xml"
         private const val LEGACY_DEFAULT_SUBSCRIPTION_URL = "https://github.com/1hwsawf/luaegg"
         const val SUBSCRIPTION_LOG_ID = "_system_subscription"
+
+        /** 校验订阅 URL 必须为合法的 http/https 地址，拒绝 file:// 等危险协议或控制字符。 */
+        fun requireHttpUrl(rawUrl: String): String {
+            val clean = rawUrl.trim()
+            if (clean.isEmpty()) throw IllegalArgumentException("订阅链接不能为空")
+            if (clean.any { it.isISOControl() || it.isWhitespace() }) {
+                throw IllegalArgumentException("订阅链接包含非法空白或控制字符")
+            }
+            val parsed = runCatching { URL(clean) }.getOrNull()
+                ?: throw IllegalArgumentException("订阅链接格式非法: $clean")
+            val scheme = parsed.protocol.lowercase()
+            if (scheme != "http" && scheme != "https") {
+                throw IllegalArgumentException("仅支持 http:// 或 https:// 订阅链接，拒绝协议: $scheme")
+            }
+            if (parsed.host.isNullOrBlank()) {
+                throw IllegalArgumentException("订阅链接缺少有效主机名: $clean")
+            }
+            return clean
+        }
 
         private val ATOM_ENTRY_REGEX = Regex("""<entry\b[^>]*>([\s\S]*?)</entry>""", RegexOption.IGNORE_CASE)
         private val ATOM_TAG_TITLE_REGEX = Regex("""<title\b[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)

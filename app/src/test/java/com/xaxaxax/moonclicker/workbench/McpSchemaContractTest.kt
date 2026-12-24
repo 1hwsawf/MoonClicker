@@ -257,6 +257,8 @@ class McpSchemaContractTest {
                 "list_crash_reports" to "clear_crash_reports",
                 "get_mcp_audit_logs" to "clear_mcp_audit_logs",
                 "set_boot_autostart" to "cancel_boot_autostart",
+                "add_subscription" to "remove_subscription",
+                "sync_subscription" to "rollback_subscription_script",
             )
             for ((a, b) in requiredPairs) {
                 assertTrue("Symmetry violation: missing '$a'", a in seenNames)

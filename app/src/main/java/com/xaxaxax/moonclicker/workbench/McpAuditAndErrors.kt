@@ -223,7 +223,10 @@ class McpAuditStore private constructor(
             "remove_script_variable",
             "recover_channel",
             "reclaim_orphan_displays",
+            "add_subscription",
+            "remove_subscription",
             "sync_subscription",
+            "rollback_subscription_script",
             "clear_black_overlay",
             "clear_script_run_history",
             "clear_crash_reports",
@@ -244,6 +247,7 @@ class McpAuditStore private constructor(
             toolName == "tap" || toolName == "swipe" -> "INPUT"
             toolName.contains("audit") -> "AUDIT"
             toolName.contains("boot_autostart") -> "BOOT_AUTOSTART"
+            toolName.contains("subscription") -> "SUBSCRIPTION"
             else -> "SYSTEM"
         }
 

@@ -1091,6 +1091,69 @@ private class McpTools(
                                 if (!sub.lastError.isNullOrBlank()) append(" lastError=${sub.lastError}")
                             }
                         }
+                        val rollbacks = subscriptionController.listRollbackSnapshots()
+                        if (rollbacks.isNotEmpty()) {
+                            append("\nrollbackSnapshots:")
+                            rollbacks.forEach { (sid, snaps) ->
+                                append("\n  $sid: ${snaps.size} snapshot(s) latest=${snaps.firstOrNull()?.snapshotId.orEmpty()}")
+                            }
+                        }
+                        if (recentLogs.isNotEmpty()) {
+                            append("\nrecentLogs:")
+                            for (line in recentLogs) append("\n  $line")
+                        }
+                    }
+                )
+            }
+
+            tool(
+                "add_subscription",
+                "Add or update a remote script subscription (Atom XML feed, GitHub repo, or zip/lua URL) and optionally sync immediately.",
+                {
+                    string("url", "HTTP/HTTPS subscription URL (e.g. Atom feed.xml, GitHub repo, or direct zip/lua URL).", required = true)
+                    string("name", "Optional display name for the subscription. Inferred from URL when omitted.")
+                    bool("syncNow", "Whether to immediately sync after saving (default true).")
+                },
+            ) { args ->
+                val rawUrl = args.requireString("url")
+                val cleanUrl = ScriptSubscriptionManager.requireHttpUrl(rawUrl)
+                val name = args.string("name").orEmpty()
+                val syncNow = args.bool("syncNow") ?: true
+                val (sub, summary) = subscriptionController.addSubscription(
+                    name = name,
+                    url = cleanUrl,
+                    syncNow = syncNow,
+                )
+                val recentLogs = logStore?.readLines(ScriptSubscriptionManager.SUBSCRIPTION_LOG_ID, limit = 10).orEmpty()
+                text(
+                    buildString {
+                        append("id=${sub.id} name=${sub.name} url=${sub.url} syncNow=$syncNow")
+                        if (syncNow) {
+                            append(" imported=${summary.importedIds} rolledBack=${summary.rolledBackIds} errors=${summary.errors}")
+                        }
+                        if (recentLogs.isNotEmpty()) {
+                            append("\nrecentLogs:")
+                            for (line in recentLogs) append("\n  $line")
+                        }
+                    }
+                )
+            }
+
+            tool(
+                "remove_subscription",
+                "Remove a configured remote script subscription by id and record the removal in persisted subscription logs.",
+                { string("id", "Subscription id to remove.", required = true) },
+            ) { args ->
+                val id = args.requireString("id").trim()
+                if (id.isEmpty()) throw IllegalArgumentException("id must not be blank")
+                val removed = subscriptionController.removeSubscription(id)
+                if (!removed) {
+                    throw NoSuchElementException("Subscription not found: $id")
+                }
+                val recentLogs = logStore?.readLines(ScriptSubscriptionManager.SUBSCRIPTION_LOG_ID, limit = 10).orEmpty()
+                text(
+                    buildString {
+                        append("removed=$id")
                         if (recentLogs.isNotEmpty()) {
                             append("\nrecentLogs:")
                             for (line in recentLogs) append("\n  $line")
@@ -1110,6 +1173,34 @@ private class McpTools(
                 text(
                     buildString {
                         append("imported=${summary.importedIds} rolledBack=${summary.rolledBackIds} errors=${summary.errors}")
+                        if (recentLogs.isNotEmpty()) {
+                            append("\nrecentLogs:")
+                            for (line in recentLogs) append("\n  $line")
+                        }
+                    }
+                )
+            }
+
+            tool(
+                "rollback_subscription_script",
+                "Roll back a script updated via subscription to a persisted rollback snapshot (defaults to the most recent snapshot).",
+                {
+                    string("scriptId", "Target script id to roll back.", required = true)
+                    string("snapshotId", "Optional specific rollback snapshot id. Omit to restore the latest snapshot.")
+                },
+            ) { args ->
+                val scriptId = args.requireString("scriptId").trim()
+                if (scriptId.isEmpty()) throw IllegalArgumentException("scriptId must not be blank")
+                SafePath.resolve(scriptsRoot, scriptId)
+                val snapshotId = args.string("snapshotId")?.trim()?.takeIf { it.isNotEmpty() }
+                val result = subscriptionController.rollbackScript(scriptId = scriptId, snapshotId = snapshotId)
+                val restored = result.getOrElse { err ->
+                    throw NoSuchElementException(err.message ?: "Rollback failed for script: $scriptId")
+                }
+                val recentLogs = logStore?.readLines(ScriptSubscriptionManager.SUBSCRIPTION_LOG_ID, limit = 10).orEmpty()
+                text(
+                    buildString {
+                        append("scriptId=$scriptId restoredSnapshot=${restored.snapshotId} files=${restored.restoredFileCount} digest=${restored.restoredDigest.take(12)}")
                         if (recentLogs.isNotEmpty()) {
                             append("\nrecentLogs:")
                             for (line in recentLogs) append("\n  $line")

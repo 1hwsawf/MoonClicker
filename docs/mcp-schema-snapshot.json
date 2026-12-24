@@ -1,7 +1,18 @@
 {
     "schemaVersion": 1,
-    "toolCount": 49,
+    "toolCount": 52,
     "tools": [
+        {
+            "name": "add_subscription",
+            "properties": {
+                "name": "string",
+                "syncNow": "boolean",
+                "url": "string"
+            },
+            "required": [
+                "url"
+            ]
+        },
         {
             "name": "cancel_boot_autostart",
             "properties": {
@@ -278,6 +289,15 @@
             ]
         },
         {
+            "name": "remove_subscription",
+            "properties": {
+                "id": "string"
+            },
+            "required": [
+                "id"
+            ]
+        },
+        {
             "name": "repl_eval",
             "properties": {
                 "code": "string",
@@ -301,6 +321,16 @@
                 "scriptId": "string"
             },
             "required": []
+        },
+        {
+            "name": "rollback_subscription_script",
+            "properties": {
+                "scriptId": "string",
+                "snapshotId": "string"
+            },
+            "required": [
+                "scriptId"
+            ]
         },
         {
             "name": "save_script_template",

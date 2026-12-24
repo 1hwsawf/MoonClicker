@@ -134,11 +134,25 @@ interface DisplayReclaimController {
     suspend fun reclaimOrphans(includeAllIdle: Boolean = true): DisplayReclaimResult
 }
 
-/** 脚本订阅同步与中断恢复控制器（供 MCP 与测试复用）。 */
+/** 脚本订阅全生命周期（增/删/查/同步/回滚/中断恢复）控制器（供 MCP 与测试复用）。 */
 interface SubscriptionController {
     fun listSubscriptions(): List<ScriptSubscription>
     suspend fun syncSubscription(id: String? = null): UrlImportSummary
     fun recoverInterrupted(): List<TransactionRecoveryRecord>
+    suspend fun addSubscription(
+        name: String,
+        url: String,
+        syncNow: Boolean = true,
+    ): Pair<ScriptSubscription, UrlImportSummary> =
+        throw UnsupportedOperationException("addSubscription not configured")
+    fun removeSubscription(id: String): Boolean = false
+    fun listRollbackSnapshots(scriptId: String? = null): Map<String, List<com.xaxaxax.moonclicker.script.ScriptRollbackSnapshot>> =
+        emptyMap()
+    suspend fun rollbackScript(
+        scriptId: String,
+        snapshotId: String? = null,
+    ): Result<com.xaxaxax.moonclicker.script.ScriptRollbackResult> =
+        Result.failure(UnsupportedOperationException("rollbackScript not configured"))
 }
 
 /** 悬浮窗、全屏镜像与熄屏黑屏遮罩双向状态控制器（供 MCP 与测试复用）。 */
@@ -413,6 +427,25 @@ class WorkbenchServer @Inject constructor(
                                 else subscriptionManager.syncSubscription(id)
                             override fun recoverInterrupted(): List<TransactionRecoveryRecord> =
                                 subscriptionManager.recoverInterruptedUpdates()
+                            override suspend fun addSubscription(
+                                name: String,
+                                url: String,
+                                syncNow: Boolean,
+                            ): Pair<ScriptSubscription, UrlImportSummary> =
+                                subscriptionManager.addSubscription(name = name, url = url, syncNow = syncNow)
+                            override fun removeSubscription(id: String): Boolean =
+                                subscriptionManager.removeSubscription(id)
+                            override fun listRollbackSnapshots(scriptId: String?): Map<String, List<com.xaxaxax.moonclicker.script.ScriptRollbackSnapshot>> =
+                                if (scriptId.isNullOrBlank()) {
+                                    subscriptionManager.listAllRollbackSnapshots()
+                                } else {
+                                    mapOf(scriptId to subscriptionManager.listRollbackSnapshots(scriptId))
+                                }
+                            override suspend fun rollbackScript(
+                                scriptId: String,
+                                snapshotId: String?,
+                            ): Result<com.xaxaxax.moonclicker.script.ScriptRollbackResult> =
+                                subscriptionManager.rollbackScript(scriptId = scriptId, snapshotId = snapshotId)
                         },
                         overlayStateController = object : OverlayStateController {
                             override fun state(): OverlayMirrorState = overlayCoordinator.state.value
