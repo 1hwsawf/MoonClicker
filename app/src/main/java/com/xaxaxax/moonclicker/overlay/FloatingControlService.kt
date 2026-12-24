@@ -16,7 +16,6 @@ import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
@@ -69,7 +68,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import javax.inject.Inject
-import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 
 /**
@@ -96,9 +94,6 @@ class FloatingControlService : Service() {
 
     private lateinit var logController: FloatingLogConsoleController
     private lateinit var paramFormController: FloatingParamFormController
-    private val colorPickerController = FloatingColorPickerController(maxSamples = 8)
-    private val cropController = FloatingRegionCropController()
-    private val nodePickerController = FloatingNodePickerController()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -116,7 +111,7 @@ class FloatingControlService : Service() {
     private var lastScriptActiveRunning: Boolean = false
     private var currentDockedEdge: DockEdge = DockEdge.LEFT
 
-    // 展开态：多屏预览 / 实时日志 / 实时取色 + 四键极简卡片
+    // 展开态：多虚拟屏检测切换预览 / 实时日志 / 即时调参 + 四键极简卡片
     private var expandedCard: LinearLayout? = null
     private var modeTabsRow: LinearLayout? = null
     private var screenTabsScroll: HorizontalScrollView? = null
@@ -124,15 +119,6 @@ class FloatingControlService : Service() {
     private var previewContainer: FrameLayout? = null
     private var previewImageView: ImageView? = null
     private var previewPlaceholder: TextView? = null
-    private var colorPickerBar: LinearLayout? = null
-    private var colorSwatchDot: View? = null
-    private var colorStatusText: TextView? = null
-    private var cropOverlayView: CropSelectionOverlayView? = null
-    private var cropActionBar: LinearLayout? = null
-    private var cropStatusText: TextView? = null
-    private var nodeOverlayView: NodeHighlightOverlayView? = null
-    private var nodeActionBar: LinearLayout? = null
-    private var nodeStatusText: TextView? = null
     private var logPanel: LinearLayout? = null
     private var paramsPanel: LinearLayout? = null
     private var paramsListContainer: LinearLayout? = null
@@ -649,23 +635,7 @@ class FloatingControlService : Service() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             )
         }
-        val cropOverlay = CropSelectionOverlayView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            )
-            visibility = View.GONE
-        }
-        val nodeOverlay = NodeHighlightOverlayView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            )
-            visibility = View.GONE
-        }
         previewBox.addView(previewImg)
-        previewBox.addView(cropOverlay)
-        previewBox.addView(nodeOverlay)
         previewBox.addView(placeholder)
 
         // 底部：极简四键控制栏（运行 / 暂停 / 停止 / 隐藏）
@@ -728,7 +698,7 @@ class FloatingControlService : Service() {
         controlBar.addView(btnStop, btnLp)
         controlBar.addView(btnHide, btnLp)
 
-        // 模式切换栏（画面 / 日志 / 取色）
+        // 模式切换栏（画面 / 日志 / 调参）
         val modeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -770,202 +740,6 @@ class FloatingControlService : Service() {
             }
         }
         a11yRecoveryBanner = recoveryBanner
-
-        // 取色器状态与操作栏（仅在取色模式显示）
-        val swatchDot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply {
-                marginEnd = dp(6)
-            }
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0xFF334155.toInt())
-                setStroke(dp(1), 0x88FFFFFF.toInt())
-            }
-        }
-        val colorStatus = TextView(this).apply {
-            text = "点画面取色 · 0点"
-            setTextColor(0xFFE2E8F0.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = Typeface.MONOSPACE
-            maxLines = 1
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val colorInfoRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(4) }
-            addView(swatchDot)
-            addView(colorStatus)
-        }
-        val colorActionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(buildMiniPill("复制Lua", 0xFF0EA5E9.toInt()) {
-                wakeCapsule()
-                val snippet = colorPickerController.buildLuaSnippet()
-                if (snippet == null) {
-                    Toast.makeText(this@FloatingControlService, "请先点击画面取色", Toast.LENGTH_SHORT).show()
-                } else {
-                    copyToClipboard("MoonClicker Color Lua", snippet)
-                    Toast.makeText(this@FloatingControlService, "已复制 color.find 代码（${colorPickerController.samples.size}点）", Toast.LENGTH_SHORT).show()
-                }
-            })
-            addView(buildMiniPill("撤销", 0x33FFFFFF) {
-                wakeCapsule()
-                colorPickerController.undoLast()
-                updateColorPickerUi()
-            })
-            addView(buildMiniPill("清空", 0x33FFFFFF) {
-                wakeCapsule()
-                colorPickerController.clear()
-                updateColorPickerUi()
-            })
-        }
-        val colorBar = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            background = GradientDrawable().apply {
-                setColor(0xFF0F172A.toInt())
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), 0x26FFFFFF)
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(8) }
-            addView(colorInfoRow)
-            addView(colorActionRow)
-        }
-
-        // 区域框选截图与模板裁剪操作栏（仅在框选模式显示）
-        val cropStatus = TextView(this).apply {
-            text = "在画面拖动框选区域 · 保存模板 PNG 与 ROI"
-            setTextColor(0xFFE2E8F0.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = Typeface.MONOSPACE
-            maxLines = 1
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(4) }
-        }
-        val cropBtnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(buildMiniPill("保存模板", 0xFF10B981.toInt()) {
-                wakeCapsule()
-                saveCroppedTemplateFromPreview()
-            })
-            addView(buildMiniPill("复制ROI", 0xFF0EA5E9.toInt()) {
-                wakeCapsule()
-                val roiLua = cropController.formatRoiLuaTable()
-                if (roiLua == null) {
-                    Toast.makeText(this@FloatingControlService, "请先在画面拖动框选区域", Toast.LENGTH_SHORT).show()
-                } else {
-                    copyToClipboard("MoonClicker ROI", roiLua)
-                    Toast.makeText(this@FloatingControlService, "已复制 ROI 表：$roiLua", Toast.LENGTH_SHORT).show()
-                }
-            })
-            addView(buildMiniPill("复制Lua", 0x33FFFFFF) {
-                wakeCapsule()
-                val snippet = cropController.formatFindTemplateLuaSnippet()
-                if (snippet == null) {
-                    Toast.makeText(this@FloatingControlService, "请先在画面拖动框选区域", Toast.LENGTH_SHORT).show()
-                } else {
-                    copyToClipboard("MoonClicker Vision Lua", snippet)
-                    Toast.makeText(this@FloatingControlService, "已复制 vision.find 代码", Toast.LENGTH_SHORT).show()
-                }
-            })
-            addView(buildMiniPill("清空", 0x33FFFFFF) {
-                wakeCapsule()
-                cropController.clear()
-                updateRegionCropUi()
-            })
-        }
-        val cropBar = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            background = GradientDrawable().apply {
-                setColor(0xFF0F172A.toInt())
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), 0x26FFFFFF)
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(8) }
-            addView(cropStatus)
-            addView(cropBtnRow)
-        }
-
-        // 无障碍节点树实时拾取器操作栏（仅在节点模式显示）
-        val nodeStatus = TextView(this).apply {
-            text = "点画面拾取节点 · 自动拉取无障碍树"
-            setTextColor(0xFFE2E8F0.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            typeface = Typeface.MONOSPACE
-            maxLines = 2
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(4) }
-        }
-        val nodeBtnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(buildMiniPill("刷新树", 0x33FFFFFF) {
-                wakeCapsule()
-                refreshNodeTreeFromActiveSource(notifyUser = true)
-            })
-            addView(buildMiniPill("父节点", 0x33FFFFFF) {
-                wakeCapsule()
-                val parent = nodePickerController.selectParent()
-                if (parent == null) {
-                    Toast.makeText(this@FloatingControlService, "请先点击画面选中节点", Toast.LENGTH_SHORT).show()
-                } else {
-                    updateNodePickerUi()
-                }
-            })
-            addView(buildMiniPill("复制node", 0xFF0EA5E9.toInt()) {
-                wakeCapsule()
-                val snippet = nodePickerController.buildNodeLuaSnippet(withClick = true)
-                if (snippet == null) {
-                    Toast.makeText(this@FloatingControlService, "请先点击画面选中节点", Toast.LENGTH_SHORT).show()
-                } else {
-                    copyToClipboard("MoonClicker Node Lua", snippet)
-                    selectedScriptId?.let { sid ->
-                        logStore.appendSystem(sid, "NODE_PICKER", "复制节点代码：${nodePickerController.selectedNode?.boundsText.orEmpty()}")
-                    }
-                    Toast.makeText(this@FloatingControlService, "已复制 node.* 链式代码", Toast.LENGTH_SHORT).show()
-                }
-            })
-            addView(buildMiniPill("清空", 0x33FFFFFF) {
-                wakeCapsule()
-                nodePickerController.clear()
-                updateNodePickerUi()
-            })
-        }
-        val nodeBar = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            background = GradientDrawable().apply {
-                setColor(0xFF0F172A.toInt())
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), 0x26FFFFFF)
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(8) }
-            addView(nodeStatus)
-            addView(nodeBtnRow)
-        }
 
         // 实时日志控制台面板（仅在日志模式显示）
         val filterBtn = buildMiniPill(logController.filter.label, 0x33FFFFFF) {
@@ -1067,9 +841,6 @@ class FloatingControlService : Service() {
         card.addView(recoveryBanner)
         card.addView(hudBar)
         card.addView(previewBox)
-        card.addView(colorBar)
-        card.addView(cropBar)
-        card.addView(nodeBar)
         val paramsStatus = TextView(this).apply {
             text = "即时调参（开关/数值/下拉）"
             setTextColor(0xFF94A3B8.toInt())
@@ -1157,15 +928,6 @@ class FloatingControlService : Service() {
         previewContainer = previewBox
         previewImageView = previewImg
         previewPlaceholder = placeholder
-        colorPickerBar = colorBar
-        colorSwatchDot = swatchDot
-        colorStatusText = colorStatus
-        cropOverlayView = cropOverlay
-        cropActionBar = cropBar
-        cropStatusText = cropStatus
-        nodeOverlayView = nodeOverlay
-        nodeActionBar = nodeBar
-        nodeStatusText = nodeStatus
         logPanel = logBox
         logFilterBtn = filterBtn
         logPauseBtn = pauseLogBtn
@@ -1212,7 +974,7 @@ class FloatingControlService : Service() {
         }
 
         attachDragAndTapHandler(capsule, container, params, toggleOnTap = true)
-        attachPreviewInteractionHandler(previewBox, container, params)
+        attachDragAndTapHandler(previewBox, container, params, toggleOnTap = false)
 
         runCatching {
             windowManager.addView(container, params)
@@ -1572,361 +1334,28 @@ class FloatingControlService : Service() {
     }
 
     private fun applyPanelModeState() {
-        val showPreview = panelMode == FloatingPanelMode.PREVIEW ||
-            panelMode == FloatingPanelMode.COLOR_PICKER ||
-            panelMode == FloatingPanelMode.REGION_CROP ||
-            panelMode == FloatingPanelMode.NODE_PICKER
+        val showPreview = panelMode == FloatingPanelMode.PREVIEW
         screenTabsScroll?.visibility = if (showPreview) View.VISIBLE else View.GONE
         previewContainer?.visibility = if (showPreview) View.VISIBLE else View.GONE
-        colorPickerBar?.visibility = if (panelMode == FloatingPanelMode.COLOR_PICKER) View.VISIBLE else View.GONE
-        cropOverlayView?.visibility = if (panelMode == FloatingPanelMode.REGION_CROP) View.VISIBLE else View.GONE
-        cropActionBar?.visibility = if (panelMode == FloatingPanelMode.REGION_CROP) View.VISIBLE else View.GONE
-        nodeOverlayView?.visibility = if (panelMode == FloatingPanelMode.NODE_PICKER) View.VISIBLE else View.GONE
-        nodeActionBar?.visibility = if (panelMode == FloatingPanelMode.NODE_PICKER) View.VISIBLE else View.GONE
         logPanel?.visibility = if (panelMode == FloatingPanelMode.LOGS) View.VISIBLE else View.GONE
         paramsPanel?.visibility = if (panelMode == FloatingPanelMode.PARAMS) View.VISIBLE else View.GONE
 
         if (!expanded) return
-        if (showPreview) {
-            stopLogStreamLoop()
-            if (previewJob == null) startPreviewLoop()
-            if (panelMode == FloatingPanelMode.COLOR_PICKER) updateColorPickerUi()
-            if (panelMode == FloatingPanelMode.REGION_CROP) updateRegionCropUi()
-            if (panelMode == FloatingPanelMode.NODE_PICKER) {
-                updateNodePickerUi()
-                if (nodePickerController.nodeCount == 0) {
-                    refreshNodeTreeFromActiveSource(notifyUser = false)
-                }
+        when (panelMode) {
+            FloatingPanelMode.PREVIEW -> {
+                stopLogStreamLoop()
+                if (previewJob == null) startPreviewLoop()
             }
-        } else if (panelMode == FloatingPanelMode.LOGS) {
-            stopPreviewLoop()
-            startLogStreamLoop()
-        } else if (panelMode == FloatingPanelMode.PARAMS) {
-            stopPreviewLoop()
-            stopLogStreamLoop()
-            refreshParamsPanelView(reloadFromDisk = true)
-        }
-    }
-
-    private fun sampleColorAtPreviewPoint(touchX: Float, touchY: Float) {
-        val bmp = currentPreviewBitmap
-        val imgView = previewImageView
-        if (bmp == null || bmp.isRecycled || imgView == null) {
-            Toast.makeText(this, "等待画面加载后再取色", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val mapped = FloatingColorPickerController.mapFitCenterTouchToPixel(
-            touchX = touchX,
-            touchY = touchY,
-            viewWidth = imgView.width,
-            viewHeight = imgView.height,
-            bitmapWidth = bmp.width,
-            bitmapHeight = bmp.height,
-            logicalFrameWidth = currentPreviewLogicalW.takeIf { it > 0 } ?: bmp.width,
-            logicalFrameHeight = currentPreviewLogicalH.takeIf { it > 0 } ?: bmp.height,
-        ) ?: return
-        val (bmpCoord, frameCoord) = mapped
-        val pixel = bmp.getPixel(bmpCoord.first, bmpCoord.second)
-        val sample = colorPickerController.addSample(frameCoord.first, frameCoord.second, pixel)
-        updateColorPickerUi()
-        Toast.makeText(
-            this,
-            "已采点 (${sample.x},${sample.y}) ${sample.rgb.hex}",
-            Toast.LENGTH_SHORT,
-        ).show()
-    }
-
-    private fun updateColorPickerUi() {
-        val last = colorPickerController.lastSample
-        val count = colorPickerController.samples.size
-        if (last == null) {
-            (colorSwatchDot?.background as? GradientDrawable)?.setColor(0xFF334155.toInt())
-            colorStatusText?.text = "点画面取色 · 0点"
-        } else {
-            val rgbColor = Color.rgb(last.rgb.r, last.rgb.g, last.rgb.b)
-            (colorSwatchDot?.background as? GradientDrawable)?.setColor(rgbColor)
-            colorStatusText?.text = "(${last.x},${last.y}) ${last.rgb.hex} · ${count}点"
-        }
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun attachPreviewInteractionHandler(
-        target: View,
-        container: View,
-        params: WindowManager.LayoutParams,
-    ) {
-        var initialX = 0
-        var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
-        var cropStartX = 0f
-        var cropStartY = 0f
-        var moved = false
-
-        target.setOnTouchListener { _, event ->
-            if (panelMode == FloatingPanelMode.REGION_CROP) {
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        wakeCapsule()
-                        cropStartX = event.x
-                        cropStartY = event.y
-                        true
-                    }
-                    MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
-                        updateCropSelectionFromDrag(cropStartX, cropStartY, event.x, event.y)
-                        if (event.action == MotionEvent.ACTION_UP) {
-                            scheduleIdleDim()
-                        }
-                        true
-                    }
-                    else -> false
-                }
-            } else {
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        wakeCapsule()
-                        initialX = params.x
-                        initialY = params.y
-                        initialTouchX = event.rawX
-                        initialTouchY = event.rawY
-                        moved = false
-                        true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = (event.rawX - initialTouchX).toInt()
-                        val dy = (event.rawY - initialTouchY).toInt()
-                        if (abs(dx) > 6 || abs(dy) > 6) moved = true
-                        val maxX = (resources.displayMetrics.widthPixels - container.width.coerceAtLeast(dp(56))).coerceAtLeast(0)
-                        val navSafeBottom = dp(96)
-                        val maxY = (resources.displayMetrics.heightPixels - container.height.coerceAtLeast(dp(44)) - navSafeBottom)
-                            .coerceAtLeast(dp(24))
-                        params.x = (initialX + dx).coerceIn(0, maxX)
-                        params.y = (initialY + dy).coerceIn(dp(24), maxY)
-                        runCatching { windowManager.updateViewLayout(container, params) }
-                        true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        if (!moved) {
-                            when (panelMode) {
-                                FloatingPanelMode.COLOR_PICKER -> sampleColorAtPreviewPoint(event.x, event.y)
-                                FloatingPanelMode.NODE_PICKER -> pickNodeAtPreviewPoint(event.x, event.y)
-                                else -> Unit
-                            }
-                        } else {
-                            persistCurrentExpandedPosition(container, params)
-                        }
-                        scheduleIdleDim()
-                        true
-                    }
-                    else -> false
-                }
+            FloatingPanelMode.LOGS -> {
+                stopPreviewLoop()
+                startLogStreamLoop()
+            }
+            FloatingPanelMode.PARAMS -> {
+                stopPreviewLoop()
+                stopLogStreamLoop()
+                refreshParamsPanelView(reloadFromDisk = true)
             }
         }
-    }
-
-    private fun updateCropSelectionFromDrag(startX: Float, startY: Float, endX: Float, endY: Float) {
-        val bmp = currentPreviewBitmap
-        val imgView = previewImageView
-        if (bmp == null || bmp.isRecycled || imgView == null) return
-        val logicalW = currentPreviewLogicalW.takeIf { it > 0 } ?: bmp.width
-        val logicalH = currentPreviewLogicalH.takeIf { it > 0 } ?: bmp.height
-        cropController.updateDragSelection(
-            startX = startX,
-            startY = startY,
-            endX = endX,
-            endY = endY,
-            viewWidth = imgView.width,
-            viewHeight = imgView.height,
-            bitmapWidth = bmp.width,
-            bitmapHeight = bmp.height,
-            logicalFrameWidth = logicalW,
-            logicalFrameHeight = logicalH,
-        )
-        updateRegionCropUi()
-    }
-
-    private fun updateRegionCropUi() {
-        val sel = cropController.selection
-        cropOverlayView?.updateSelection(sel)
-        cropStatusText?.text = if (sel == null) {
-            "拖动画面框选模板区域 · 保存 PNG + ROI"
-        } else {
-            val savedSuffix = cropController.lastSavedTemplateName?.let { " · $it" }.orEmpty()
-            "ROI (${sel.roi.x},${sel.roi.y}) ${sel.roi.w}×${sel.roi.h}$savedSuffix"
-        }
-    }
-
-    private fun saveCroppedTemplateFromPreview() {
-        val sel = cropController.selection
-        if (sel == null) {
-            Toast.makeText(this, "请先在画面拖动框选区域", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val scriptId = selectedScriptId ?: scriptStore.scripts.value.firstOrNull()?.id
-        if (scriptId.isNullOrBlank()) {
-            Toast.makeText(this, "请先创建或选中一个脚本后再保存模板", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val targetDisplay = selectedDisplayId
-        val logicalW = currentPreviewLogicalW.takeIf { it > 0 } ?: currentPreviewBitmap?.width ?: 0
-        val logicalH = currentPreviewLogicalH.takeIf { it > 0 } ?: currentPreviewBitmap?.height ?: 0
-        val fallbackCopy = currentPreviewBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
-            runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
-        }
-
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                val fullFrame = shizukuManager.withService { svc ->
-                    captureFrame(svc, targetDisplay, maxEdge = 0)
-                }.getOrNull()?.getOrNull()
-                val sourceBmp = fullFrame?.bitmap ?: fallbackCopy
-                val srcLogicalW = fullFrame?.width?.takeIf { it > 0 } ?: logicalW
-                val srcLogicalH = fullFrame?.height?.takeIf { it > 0 } ?: logicalH
-                try {
-                    if (sourceBmp == null || sourceBmp.isRecycled) {
-                        return@withContext Result.failure(IllegalStateException("当前画面尚未就绪，无法裁剪模板"))
-                    }
-                    val cropRect = FloatingRegionCropController.computeBitmapCropForLogicalRoi(
-                        roi = sel.roi,
-                        logicalFrameWidth = srcLogicalW.coerceAtLeast(1),
-                        logicalFrameHeight = srcLogicalH.coerceAtLeast(1),
-                        sourceBitmapWidth = sourceBmp.width,
-                        sourceBitmapHeight = sourceBmp.height,
-                    ) ?: return@withContext Result.failure(IllegalStateException("选区尺寸无效"))
-
-                    val cropped = Bitmap.createBitmap(sourceBmp, cropRect.x, cropRect.y, cropRect.w, cropRect.h)
-                    val pngBytes = try {
-                        ByteArrayOutputStream().use { out ->
-                            cropped.compress(Bitmap.CompressFormat.PNG, 100, out)
-                            out.toByteArray()
-                        }
-                    } finally {
-                        cropped.recycle()
-                    }
-                    val name = FloatingRegionCropController.nextTemplateFileName()
-                    cropController.saveCroppedTemplate(
-                        scriptsRoot = scriptStore.root,
-                        scriptId = scriptId,
-                        templateName = name,
-                        pngBytes = pngBytes,
-                        overwrite = false,
-                    )
-                } finally {
-                    fullFrame?.bitmap?.recycle()
-                    if (fallbackCopy != null && fallbackCopy !== fullFrame?.bitmap) {
-                        fallbackCopy.recycle()
-                    }
-                }
-            }
-            result.onSuccess { info ->
-                logStore.appendSystem(
-                    scriptId,
-                    "CROP_TEMPLATE",
-                    "悬浮窗框选保存模板 ${info.relativePath}（ROI=${sel.roi.x},${sel.roi.y},${sel.roi.w},${sel.roi.h}，${info.sizeBytes}B）",
-                )
-                updateRegionCropUi()
-                Toast.makeText(
-                    this@FloatingControlService,
-                    "已保存模板 ${info.relativePath}（含 ROI）",
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }.onFailure { err ->
-                Toast.makeText(
-                    this@FloatingControlService,
-                    "保存模板失败：${err.message ?: "未知错误"}",
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
-        }
-    }
-
-    private fun refreshNodeTreeFromActiveSource(
-        notifyUser: Boolean,
-        onLoaded: (() -> Unit)? = null,
-    ) {
-        val targetDisplay = selectedDisplayId
-        scope.launch {
-            val treeJson = withContext(Dispatchers.IO) {
-                val a11y = MoonClickerAccessibilityService.instanceFlow.value
-                if (targetDisplay == 0 && a11y != null) {
-                    runCatching { a11y.dumpViewTreeJson() }.getOrNull()
-                } else {
-                    shizukuManager.withService { svc ->
-                        svc.getViewTree(targetDisplay)
-                    }.getOrNull() ?: a11y?.let { runCatching { it.dumpViewTreeJson() }.getOrNull() }
-                }
-            }
-            if (treeJson.isNullOrBlank()) {
-                nodeStatusText?.text = "无法读取节点树（请开启无障碍或 Shizuku）"
-                if (notifyUser) {
-                    Toast.makeText(this@FloatingControlService, "未获取到节点树，请检查无障碍服务或 Shizuku", Toast.LENGTH_SHORT).show()
-                }
-                return@launch
-            }
-            val count = nodePickerController.loadFromViewTreeJson(treeJson)
-            updateNodePickerUi()
-            if (notifyUser) {
-                Toast.makeText(this@FloatingControlService, "已刷新无障碍节点树（共 $count 节点）", Toast.LENGTH_SHORT).show()
-            }
-            onLoaded?.invoke()
-        }
-    }
-
-    private fun pickNodeAtPreviewPoint(touchX: Float, touchY: Float) {
-        val bmp = currentPreviewBitmap
-        val imgView = previewImageView
-        if (bmp == null || bmp.isRecycled || imgView == null) {
-            Toast.makeText(this, "等待画面加载后再拾取节点", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val logicalW = currentPreviewLogicalW.takeIf { it > 0 } ?: bmp.width
-        val logicalH = currentPreviewLogicalH.takeIf { it > 0 } ?: bmp.height
-        val mapped = FloatingColorPickerController.mapFitCenterTouchToPixel(
-            touchX = touchX,
-            touchY = touchY,
-            viewWidth = imgView.width,
-            viewHeight = imgView.height,
-            bitmapWidth = bmp.width,
-            bitmapHeight = bmp.height,
-            logicalFrameWidth = logicalW,
-            logicalFrameHeight = logicalH,
-        ) ?: return
-        val (_, frameCoord) = mapped
-        val performPick = {
-            val hit = nodePickerController.pickAt(frameCoord.first, frameCoord.second)
-            updateNodePickerUi()
-            if (hit == null) {
-                Toast.makeText(this, "该坐标 (${frameCoord.first},${frameCoord.second}) 未命中节点，可点刷新树", Toast.LENGTH_SHORT).show()
-            }
-        }
-        if (nodePickerController.nodeCount == 0) {
-            refreshNodeTreeFromActiveSource(notifyUser = false, onLoaded = performPick)
-        } else {
-            performPick()
-        }
-    }
-
-    private fun updateNodePickerUi() {
-        val node = nodePickerController.selectedNode
-        nodeStatusText?.text = nodePickerController.formatInspectSummary()
-        val bmp = currentPreviewBitmap
-        val imgView = previewImageView
-        if (node == null || bmp == null || bmp.isRecycled || imgView == null) {
-            nodeOverlayView?.updateHighlight(null, null)
-            return
-        }
-        val logicalW = currentPreviewLogicalW.takeIf { it > 0 } ?: bmp.width
-        val logicalH = currentPreviewLogicalH.takeIf { it > 0 } ?: bmp.height
-        val rect = FloatingNodePickerController.mapNodeToViewRect(
-            node = node,
-            viewWidth = imgView.width,
-            viewHeight = imgView.height,
-            bitmapWidth = bmp.width,
-            bitmapHeight = bmp.height,
-            logicalFrameWidth = logicalW,
-            logicalFrameHeight = logicalH,
-        )
-        nodeOverlayView?.updateHighlight(rect, node.shortClassName)
     }
 
     private fun buildMiniPill(label: String, bgColor: Int, onClick: () -> Unit): TextView =
@@ -2150,8 +1579,19 @@ class FloatingControlService : Service() {
             Toast.makeText(this, "暂无可运行的脚本", Toast.LENGTH_SHORT).show()
             return
         }
-        scriptSession.start(target, scriptSession.defaultTargetFor(target), triggerSource = com.xaxaxax.moonclicker.script.RunTriggerSource.FLOATING)
-        Toast.makeText(this, "已启动：${target.name}", Toast.LENGTH_SHORT).show()
+        val runTarget = if (selectedDisplayId > 0 && selectedDisplayId in availableDisplayIds) {
+            com.xaxaxax.moonclicker.script.ScriptTarget.ExistingVirtual(selectedDisplayId)
+        } else {
+            scriptSession.defaultTargetFor(target)
+        }
+        scriptSession.start(target, runTarget, triggerSource = com.xaxaxax.moonclicker.script.RunTriggerSource.FLOATING)
+        val screenSuffix = if (runTarget is com.xaxaxax.moonclicker.script.ScriptTarget.ExistingVirtual) {
+            val idx = availableDisplayIds.indexOf(runTarget.displayId)
+            if (idx >= 0) "（屏${idx + 1}）" else ""
+        } else {
+            ""
+        }
+        Toast.makeText(this, "已启动：${target.name}$screenSuffix", Toast.LENGTH_SHORT).show()
     }
 
     private fun removeOverlay() {
@@ -2274,115 +1714,6 @@ class FloatingControlService : Service() {
 
         fun setActiveTint(color: Int) {
             iconView.setTint(color)
-        }
-    }
-
-    /** 悬浮窗预览区上的区域框选遮罩视图（暗化选区外区域 + 青色高亮边框）。 */
-    private class CropSelectionOverlayView(context: Context) : View(context) {
-        private var selection: FloatingCropSelection? = null
-        private val scrimPaint = Paint().apply {
-            color = 0x77000000
-            style = Paint.Style.FILL
-        }
-        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF38BDF8.toInt()
-            style = Paint.Style.STROKE
-            strokeWidth = 2f * context.resources.displayMetrics.density
-        }
-        private val cornerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF7DD3FC.toInt()
-            style = Paint.Style.STROKE
-            strokeWidth = 3f * context.resources.displayMetrics.density
-            strokeCap = Paint.Cap.ROUND
-        }
-
-        fun updateSelection(next: FloatingCropSelection?) {
-            selection = next
-            invalidate()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val sel = selection ?: return
-            val l = sel.viewLeft.coerceIn(0f, width.toFloat())
-            val t = sel.viewTop.coerceIn(0f, height.toFloat())
-            val r = sel.viewRight.coerceIn(l, width.toFloat())
-            val b = sel.viewBottom.coerceIn(t, height.toFloat())
-
-            // 四周暗化遮罩
-            canvas.drawRect(0f, 0f, width.toFloat(), t, scrimPaint)
-            canvas.drawRect(0f, b, width.toFloat(), height.toFloat(), scrimPaint)
-            canvas.drawRect(0f, t, l, b, scrimPaint)
-            canvas.drawRect(r, t, width.toFloat(), b, scrimPaint)
-
-            // 选区青色边框与四角标线
-            canvas.drawRect(l, t, r, b, borderPaint)
-            val tick = minOf(12f * resources.displayMetrics.density, (r - l) / 3f, (b - t) / 3f)
-            if (tick > 2f) {
-                canvas.drawLine(l, t, l + tick, t, cornerPaint)
-                canvas.drawLine(l, t, l, t + tick, cornerPaint)
-                canvas.drawLine(r, t, r - tick, t, cornerPaint)
-                canvas.drawLine(r, t, r, t + tick, cornerPaint)
-                canvas.drawLine(l, b, l + tick, b, cornerPaint)
-                canvas.drawLine(l, b, l, b - tick, cornerPaint)
-                canvas.drawLine(r, b, r - tick, b, cornerPaint)
-                canvas.drawLine(r, b, r, b - tick, cornerPaint)
-            }
-        }
-    }
-
-    /** 悬浮窗预览区上的无障碍节点高亮视图（高亮命中元素边框与类名徽标）。 */
-    private class NodeHighlightOverlayView(context: Context) : View(context) {
-        private var rect: FloatArray? = null
-        private var label: String? = null
-        private val density = context.resources.displayMetrics.density
-        private val fillPaint = Paint().apply {
-            color = 0x33F59E0B
-            style = Paint.Style.FILL
-        }
-        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFF59E0B.toInt()
-            style = Paint.Style.STROKE
-            strokeWidth = 2f * density
-        }
-        private val tagBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xDDF59E0B.toInt()
-            style = Paint.Style.FILL
-        }
-        private val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF0F172A.toInt()
-            textSize = 9f * density
-            typeface = Typeface.MONOSPACE
-        }
-
-        fun updateHighlight(nextRect: FloatArray?, nextLabel: String?) {
-            rect = nextRect
-            label = nextLabel
-            invalidate()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val r = rect ?: return
-            if (r.size < 4) return
-            canvas.drawRect(r[0], r[1], r[2], r[3], fillPaint)
-            canvas.drawRect(r[0], r[1], r[2], r[3], borderPaint)
-            val tag = label?.takeIf { it.isNotBlank() } ?: return
-            val tw = tagTextPaint.measureText(tag)
-            val th = 12f * density
-            val pad = 3f * density
-            val tagTop = (r[1] - th - pad).coerceAtLeast(0f)
-            val tagLeft = r[0].coerceIn(0f, (width - tw - pad * 2).coerceAtLeast(0f))
-            canvas.drawRoundRect(
-                tagLeft,
-                tagTop,
-                tagLeft + tw + pad * 2,
-                tagTop + th + pad,
-                3f * density,
-                3f * density,
-                tagBgPaint,
-            )
-            canvas.drawText(tag, tagLeft + pad, tagTop + th - 1f * density, tagTextPaint)
         }
     }
 

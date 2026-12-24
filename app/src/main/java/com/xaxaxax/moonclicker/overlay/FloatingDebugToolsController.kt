@@ -22,13 +22,10 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** 悬浮窗展开面板模式：多屏画面预览 / 实时日志控制台 / 实时取色器 / 区域框选裁剪 / 节点拾取器。 */
+/** 悬浮窗展开面板模式：精简为多虚拟屏画面预览 / 实时日志 / 即时调参（移除取色、框选与节点拾取）。 */
 enum class FloatingPanelMode(val label: String) {
     PREVIEW("画面"),
     LOGS("日志"),
-    COLOR_PICKER("取色"),
-    REGION_CROP("框选"),
-    NODE_PICKER("节点"),
     PARAMS("调参"),
 }
 

@@ -22,6 +22,15 @@ class FloatingDebugToolsControllerTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun panelModes_onlyExposeMinimalScreenLogsAndParams() {
+        assertEquals(
+            listOf(FloatingPanelMode.PREVIEW, FloatingPanelMode.LOGS, FloatingPanelMode.PARAMS),
+            FloatingPanelMode.entries,
+        )
+        assertEquals(listOf("画面", "日志", "调参"), FloatingPanelMode.entries.map { it.label })
+    }
+
+    @Test
     fun logConsole_readsFiltersPausesAndClearsSymmetrically() {
         val logStore = PersistentLogStore.forDirectory(tempFolder.newFolder("floating_logs"))
         val controller = FloatingLogConsoleController(logStore, maxLines = 50)
