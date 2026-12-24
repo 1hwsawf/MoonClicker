@@ -12,6 +12,7 @@ import com.xaxaxax.moonclicker.permission.SystemHealthFormatter
 import com.xaxaxax.moonclicker.permission.SystemHealthService
 import com.xaxaxax.moonclicker.script.ScriptStartOutcome
 import com.xaxaxax.moonclicker.script.CronExpression
+import com.xaxaxax.moonclicker.script.BootAutoStartCoordinator
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.RunExitReason
 import com.xaxaxax.moonclicker.script.ScriptRunHistoryFormatter
@@ -100,10 +101,11 @@ fun Route.mcpRoutes(
     displayPreflightController: DisplayPreflightController? = null,
     auditStore: McpAuditStore? = null,
     calibrationCoordinator: DisplayCalibrationCoordinator? = null,
+    bootAutoStartController: BootAutoStartController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
     onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, runHistoryController, crashReportController, displayPreflightController, auditStore, calibrationCoordinator, onScriptSourceChanged, onTemplateChanged)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, runHistoryController, crashReportController, displayPreflightController, auditStore, calibrationCoordinator, bootAutoStartController, onScriptSourceChanged, onTemplateChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -166,7 +168,7 @@ private val MCP_INSTRUCTIONS = """
     Use list_script_assets, get_script_asset, save_script_template, crop_script_template, delete_script_template, and cleanup_orphan_templates to inspect, crop from live display, save, delete, or clean up orphan script templates (supports script://<scriptId>/<path> URIs and templates.json ROIs).
     Use script_logs to read persisted script logs (with optional keyword filter), get_script_schedule / set_script_schedule / remove_script_schedule to manage symmetric scheduled start/stop/maxDuration rules, and get_script_variables / set_script_variable / remove_script_variable to inspect and tune script @var parameters.
     Call get_health_status before remote automation to inspect active work mode, Shizuku/Root/Accessibility channel readiness, permissions, and battery/thermal protection state.
-    Use verify_multi_color to test multi-point color specs against a live display screenshot or script:// asset, preflight_display to verify display/mirror/Surface readiness, and read_script_source / push_and_run_script to inspect or hot-push and run Lua scripts.
+    Use verify_multi_color to test multi-point color specs against a live display screenshot or script:// asset, preflight_display to verify display/mirror/Surface readiness, read_script_source / push_and_run_script to inspect or hot-push and run Lua scripts, and get_boot_autostart / set_boot_autostart / cancel_boot_autostart to manage boot auto-start config and network-gated script launch.
 """.trimIndent()
 
 private fun rpcResult(id: JsonElement, result: JsonElement) = buildJsonObject {
@@ -211,6 +213,7 @@ private class McpTools(
     private val displayPreflightController: DisplayPreflightController? = null,
     private val auditStore: McpAuditStore? = null,
     private val calibrationCoordinator: DisplayCalibrationCoordinator? = null,
+    private val bootAutoStartController: BootAutoStartController? = null,
     private val onScriptSourceChanged: (String) -> Unit = {},
     private val onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
@@ -1463,6 +1466,66 @@ private class McpTools(
                 text("Cleared MCP audit logs")
             }
         }
+
+        if (bootAutoStartController != null) {
+            tool(
+                "get_boot_autostart",
+                "Inspect boot auto-start configuration (enabled, requireNetwork, targetScriptId), live launch phase, and recent persisted boot logs.",
+                {
+                    int("logLimit", "Maximum number of recent persisted boot auto-start log lines to include (default 20).")
+                },
+            ) { args ->
+                val logLimit = (args.int("logLimit") ?: 20).coerceIn(1, 200)
+                val snap = bootAutoStartController.snapshot()
+                val recentLogs = logStore?.readLines(BootAutoStartCoordinator.BOOT_LOG_ID, limit = logLimit).orEmpty()
+                text(formatBootAutoStartSnapshot(snap, recentLogs))
+            }
+
+            tool(
+                "set_boot_autostart",
+                "Update boot auto-start configuration: enable/disable boot launch, toggle network-connected gate before script run, or set targetScriptId (empty string = auto-pick first script).",
+                {
+                    bool("enabled", "Whether to automatically launch MoonClicker and run the script after device boot.")
+                    bool("requireNetwork", "Whether to wait for an active internet connection before starting the script (app still launches first).")
+                    string("targetScriptId", "Script folder id to run on boot; pass empty string to clear and auto-select the first script.")
+                },
+            ) { args ->
+                val enabled = args.bool("enabled")
+                val requireNetwork = args.bool("requireNetwork")
+                val targetScriptId = args.string("targetScriptId")?.trim()
+                if (enabled == null && requireNetwork == null && targetScriptId == null) {
+                    throw McpToolException(
+                        McpErrorCode.INVALID_ARGUMENT,
+                        "Provide at least one of: enabled, requireNetwork, targetScriptId",
+                    )
+                }
+                if (!targetScriptId.isNullOrEmpty()) {
+                    val dir = SafePath.resolve(scriptsRoot, targetScriptId)
+                        ?: throw McpToolException(McpErrorCode.SECURITY_VIOLATION, "Invalid scriptId: $targetScriptId")
+                    if (!dir.isDirectory) {
+                        throw McpToolException(McpErrorCode.NOT_FOUND, "Unknown script: $targetScriptId")
+                    }
+                }
+                val snap = bootAutoStartController.updateConfig(
+                    enabled = enabled,
+                    requireNetwork = requireNetwork,
+                    targetScriptId = targetScriptId,
+                )
+                text("Updated boot auto-start\n" + formatBootAutoStartSnapshot(snap, emptyList()))
+            }
+
+            tool(
+                "cancel_boot_autostart",
+                "Symmetrically cancel any in-progress boot auto-start network wait or script launch sequence.",
+                {
+                    string("reason", "Optional cancellation reason for persisted logs (default 'mcp').")
+                },
+            ) { args ->
+                val reason = args.string("reason")?.trim().orEmpty().ifEmpty { "mcp" }
+                val snap = bootAutoStartController.cancel(reason)
+                text("Cancelled boot auto-start (reason=$reason)\n" + formatBootAutoStartSnapshot(snap, emptyList()))
+            }
+        }
     }
 
     val definitions: JsonArray get() = JsonArray(tools.values.map { it.definition })
@@ -1590,6 +1653,18 @@ private class McpTools(
     private fun <T> Result<T>.toolResult(): T = getOrElse { throw ToolError(it.message ?: it.javaClass.simpleName) }
 
     private fun JsonObject.duration(default: Long) = (int("durationMs")?.toLong() ?: default).coerceIn(1, MirrorGesture.MAX_DURATION_MS)
+
+    private fun formatBootAutoStartSnapshot(snap: BootAutoStartSnapshot, recentLogs: List<String>): String = buildString {
+        append("enabled=${snap.enabled} requireNetwork=${snap.requireNetwork} ")
+        append("targetScriptId=${snap.targetScriptId.ifBlank { "<auto>" }}\n")
+        append("phase=${snap.phase.name} (${snap.phase.label}) active=${snap.isActive}")
+        if (!snap.scriptName.isNullOrBlank()) append(" script=${snap.scriptName}")
+        if (snap.detail.isNotBlank()) append("\ndetail=${snap.detail}")
+        if (recentLogs.isNotEmpty()) {
+            append("\nrecentLogs:")
+            for (line in recentLogs) append("\n  $line")
+        }
+    }
 
     private fun formatScheduleSummary(s: ScriptSchedule): String =
         "${s.scriptId}: start=${s.enabled}(${s.effectiveCron()}) stop=${s.stopEnabled}(${s.stopCronExpression.ifBlank { "-" }}) maxDurationMin=${s.maxDurationMinutes} repeat=${s.repeat} conflict=${s.conflictPolicy.name} queueTimeoutMin=${s.queueTimeoutMinutes} queued=${s.queuedAtMs > 0L} events(wifi=${s.triggerOnWifiConnected},bt=${s.triggerOnBluetoothConnected},power=${s.triggerOnPowerConnected}) cond(charging=${s.requireCharging},wifi=${s.requireWifi}) retry(max=${s.maxRetryCount},delaySec=${s.retryDelaySeconds},pending=${s.pendingRetryCount}) notify=${s.notifyOnResult}"

@@ -415,6 +415,11 @@ fun SettingsCategoryScreen(
         null -> {}
     }
 
+    if (category == SettingsCategory.COMPONENTS_AND_ENGINES) {
+        ComponentsAndEnginesHubScreen(onNavigateBack = onNavigateBack)
+        return
+    }
+
     SettingsCategoryContent(
         category = category,
         uiState = uiState,

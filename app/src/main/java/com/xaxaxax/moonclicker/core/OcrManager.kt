@@ -74,6 +74,7 @@ class OcrManager @Inject constructor(
                 officialUrl = official,
                 mode = appSettings.componentMirrorMode.value,
                 customUrl = appSettings.ocrCustomDownloadUrl.value,
+                extraMirrorUrls = DownloadMirrorResolver.AUTOLUA_OCR_MIRROR_URLS,
             )
         }
         download = scope.launch {

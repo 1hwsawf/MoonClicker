@@ -19,6 +19,7 @@
 - [x] **AUD-B4 [P1] MCP 模板裁剪与写入能力对齐**：MCP 仅能读脚本图片，尚未暴露与 `TemplateStore.write` / `delete` 对齐的模板创建与删除工具。
 - [x] **AUD-B5 [P1] 悬浮窗实时日志控制台与取色工具对齐**（v1.1.52 已闭环：新增 `FloatingDebugToolsController`，在 `FloatingControlService` 展开卡片接入「画面 / 日志 / 取色」三模式切换，复用 `PersistentLogStore` 与 `ColorSyntaxHelper` 并通过单测验收）：在悬浮球菜单中落地实时日志面板（复用 `PersistentLogStore`）与实时取色器（复用 `ColorSyntaxHelper`），与 App 端能力一致（同步覆盖 M4-3/M4-4）。
 - [x] **AUD-B6 [P1] MCP 注入通道与权限健康状态查询**：在 MCP 暴露 `get_health_status`（返回当前工作模式、无障碍/Shizuku/Root/电量温控状态），避免远程调用盲目失败。
+- [x] **AUD-B7 [P1] 开机自启配置与状态控制三端对齐（MCP + 统一持久化日志 + 审计闭环）**（v1.1.93 已闭环：`BootAutoStartCoordinator` 新增 `_system_boot` 统一落盘通道避免空 `scriptId` 丢日志，`WorkbenchServer` 与 `WorkbenchMcpRoutes` 暴露对称 `get_boot_autostart` / `set_boot_autostart` / `cancel_boot_autostart` 并接入 `SafePath` 与 `McpAuditStore`）：开机自启（v1.1.87）原仅在 App 设置页可见，需打通 MCP 远程查询/调参/对称取消与持久化日志可观测性。
 
 ## C. 可观测性与持久化底座缺口（黑盒运行 / 重启丢数据）
 - [x] **AUD-C1 [P0] 脚本运行日志默认自动落盘与跨重启可查**：新增 `PersistentLogStore`，`ScriptSession` 与 `ScriptScheduler` 自动落盘写入并滚动裁剪；App 详情页与 MCP `script_logs`（支持关键词过滤）统一读取持久化日志。

@@ -212,6 +212,8 @@ class BootAutoStartCoordinator private constructor(
 
     companion object {
         const val EXTRA_BOOT_AUTO_START = "com.xaxaxax.moonclicker.extra.BOOT_AUTO_START"
+        /** 持久化日志统一键名，跨重启可由 UI 与 MCP `get_boot_autostart` 读取。 */
+        const val BOOT_LOG_ID = "_system_boot"
 
         /** 供 JVM 单元测试构造可完全隔离依赖的协调器实例。 */
         internal fun createForTest(
@@ -371,7 +373,8 @@ internal class AndroidBootAutoStartExecutor(
     }
 
     override fun recordLog(scriptId: String?, tag: String, message: String) {
-        if (!scriptId.isNullOrBlank()) {
+        logStore.appendSystem(BootAutoStartCoordinator.BOOT_LOG_ID, tag, message)
+        if (!scriptId.isNullOrBlank() && scriptId != BootAutoStartCoordinator.BOOT_LOG_ID) {
             logStore.appendSystem(scriptId, tag, message)
         }
         Timber.i("[%s] %s", tag, message)

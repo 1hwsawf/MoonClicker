@@ -1,7 +1,14 @@
 {
     "schemaVersion": 1,
-    "toolCount": 46,
+    "toolCount": 49,
     "tools": [
+        {
+            "name": "cancel_boot_autostart",
+            "properties": {
+                "reason": "string"
+            },
+            "required": []
+        },
         {
             "name": "cleanup_orphan_templates",
             "properties": {
@@ -68,6 +75,13 @@
                 "name": "string",
                 "scriptId": "string",
                 "uri": "string"
+            },
+            "required": []
+        },
+        {
+            "name": "get_boot_autostart",
+            "properties": {
+                "logLimit": "integer"
             },
             "required": []
         },
@@ -329,6 +343,15 @@
             "required": [
                 "scriptId"
             ]
+        },
+        {
+            "name": "set_boot_autostart",
+            "properties": {
+                "enabled": "boolean",
+                "requireNetwork": "boolean",
+                "targetScriptId": "string"
+            },
+            "required": []
         },
         {
             "name": "set_script_schedule",

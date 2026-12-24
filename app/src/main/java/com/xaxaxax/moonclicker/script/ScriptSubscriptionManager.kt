@@ -183,7 +183,16 @@ class ScriptSubscriptionManager internal constructor(
         }
         runCatching {
             val loaded = json.decodeFromString<List<ScriptSubscription>>(file.readText())
-            _subscriptions.value = loaded
+            var migrated = false
+            val normalized = loaded.map { sub ->
+                if (sub.id == DEFAULT_SUBSCRIPTION_ID && sub.url.trim().equals(LEGACY_DEFAULT_SUBSCRIPTION_URL, ignoreCase = true)) {
+                    migrated = true
+                    sub.copy(name = DEFAULT_SUBSCRIPTION_NAME, url = DEFAULT_SUBSCRIPTION_URL)
+                } else {
+                    sub
+                }
+            }
+            if (migrated) save(normalized) else _subscriptions.value = normalized
         }.onFailure {
             Timber.w(it, "Failed to load script_subscriptions.json")
             logEvent("LOAD_ERROR", "订阅配置损坏，已重置为默认源: ${it.message}")
@@ -267,7 +276,10 @@ class ScriptSubscriptionManager internal constructor(
      */
     suspend fun listGitHubZipFiles(rawUrl: String): List<RemoteZipItem> = withContext(Dispatchers.IO) {
         val url = rawUrl.trim().removeSuffix("/")
-        val repoMatch = GITHUB_REPO_REGEX.matchEntire(url) ?: return@withContext emptyList()
+        val repoMatch = GITHUB_REPO_REGEX.matchEntire(url)
+        if (repoMatch == null) {
+            return@withContext listAtomFeedZipFiles(rawUrl.trim())
+        }
         val owner = repoMatch.groupValues[1]
         val repo = repoMatch.groupValues[2].removeSuffix(".git")
         val explicitBranch = repoMatch.groupValues[4].takeIf { it.isNotEmpty() }
@@ -601,10 +613,12 @@ class ScriptSubscriptionManager internal constructor(
         expectedSha256: String? = null,
         versionLabel: String? = null,
         changelog: String? = null,
+        explicitFileName: String? = null,
     ): UrlImportSummary {
-        val bytes = httpGetBytes(url)
-        val pathPart = url.substringBefore('?').substringBefore('#')
-        val fileName = pathPart.substringAfterLast('/').ifEmpty { "script" }
+        val (effectiveUrl, bytes) = fetchWithDefaultFeedFallback(url)
+        val pathPart = effectiveUrl.substringBefore('?').substringBefore('#')
+        val fileName = explicitFileName?.takeIf { it.isNotBlank() }
+            ?: pathPart.substringAfterLast('/').ifEmpty { "script" }
 
         DownloadPayloadVerifier.verifyPayload(
             bytes = bytes,
@@ -636,6 +650,15 @@ class ScriptSubscriptionManager internal constructor(
                     UrlImportSummary(emptyList(), listOf("脚本冲突"))
                 }
             }
+        }
+
+        // Atom XML 订阅源（如 AutoLua 脚本广场 /scripts/feed.xml）
+        val textHead = String(bytes, 0, minOf(bytes.size, 256), Charsets.UTF_8).trimStart()
+        if (fileName.endsWith(".xml", ignoreCase = true) ||
+            textHead.startsWith("<?xml", ignoreCase = true) ||
+            textHead.startsWith("<feed", ignoreCase = true)
+        ) {
+            return importFromAtomFeed(String(bytes, Charsets.UTF_8), effectiveUrl, overwrite)
         }
 
         // JSON 订阅清单
@@ -939,11 +962,202 @@ class ScriptSubscriptionManager internal constructor(
         url = DEFAULT_SUBSCRIPTION_URL,
     )
 
+
+    private fun fetchWithDefaultFeedFallback(url: String, accept: String = "*/*"): Pair<String, ByteArray> {
+        return try {
+            url to httpGetBytes(url, accept = accept)
+        } catch (primaryErr: Throwable) {
+            val trimmed = url.trim()
+            val fallback = when {
+                trimmed.equals(DEFAULT_SUBSCRIPTION_URL, ignoreCase = true) -> DEFAULT_SUBSCRIPTION_FALLBACK_URL
+                trimmed.equals(DEFAULT_SUBSCRIPTION_FALLBACK_URL, ignoreCase = true) -> DEFAULT_SUBSCRIPTION_URL
+                else -> null
+            }
+            if (fallback != null) {
+                logEvent("FEED_FALLBACK", "$trimmed 请求失败，自动切换备用订阅源 $fallback")
+                fallback to httpGetBytes(fallback, accept = accept)
+            } else {
+                throw primaryErr
+            }
+        }
+    }
+
+    private fun listAtomFeedZipFiles(feedUrl: String): List<RemoteZipItem> {
+        if (!feedUrl.startsWith("http://") && !feedUrl.startsWith("https://")) return emptyList()
+        val (effectiveUrl, bytes) = runCatching {
+            fetchWithDefaultFeedFallback(feedUrl, accept = "application/atom+xml, application/xml, text/xml, */*")
+        }.getOrNull() ?: return emptyList()
+        val body = String(bytes, Charsets.UTF_8)
+        val trimmed = body.trimStart()
+        if (!trimmed.startsWith("<?xml", ignoreCase = true) && !trimmed.startsWith("<feed", ignoreCase = true)) {
+            return emptyList()
+        }
+        val entries = parseAtomFeedEntries(body, effectiveUrl)
+        return entries.map { e ->
+            RemoteZipItem(
+                name = e.title.ifBlank { e.suggestedFileName },
+                path = e.suggestedFileName,
+                downloadUrl = e.downloadUrl,
+                sizeBytes = e.lengthBytes.coerceAtLeast(0L),
+            )
+        }
+    }
+
+    private fun importFromAtomFeed(
+        xmlText: String,
+        feedUrl: String,
+        overwrite: Boolean,
+    ): UrlImportSummary {
+        val entries = parseAtomFeedEntries(xmlText, feedUrl)
+        if (entries.isEmpty()) {
+            logEvent("ATOM_EMPTY", "$feedUrl 未解析到可下载脚本条目")
+            return UrlImportSummary(emptyList(), listOf("Atom 订阅源中未找到可下载的脚本包"))
+        }
+        val imported = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        val rolledBack = mutableListOf<String>()
+        for (entry in entries) {
+            val res = runCatching {
+                importSingleFileUrl(
+                    url = entry.downloadUrl,
+                    overwrite = overwrite,
+                    expectedSizeBytes = entry.lengthBytes.takeIf { it > 0L },
+                    explicitFileName = entry.suggestedFileName,
+                )
+            }.getOrElse { err ->
+                UrlImportSummary(emptyList(), listOf("${entry.title}: ${err.message ?: "下载失败"}"))
+            }
+            imported += res.importedIds
+            errors += res.errors
+            rolledBack += res.rolledBackIds
+        }
+        logEvent("ATOM_SYNC", "$feedUrl 共解析 ${entries.size} 个条目，成功导入 ${imported.size} 个")
+        return UrlImportSummary(imported, errors, rolledBack.distinct())
+    }
+
+    data class AtomFeedScriptEntry(
+        val title: String,
+        val downloadUrl: String,
+        val lengthBytes: Long,
+        val author: String = "",
+        val category: String = "",
+        val summary: String = "",
+        val suggestedFileName: String = "script.zip",
+    )
+
     companion object {
         const val DEFAULT_SUBSCRIPTION_ID = "default_luaegg"
-        const val DEFAULT_SUBSCRIPTION_NAME = "luaegg 官方脚本库"
-        const val DEFAULT_SUBSCRIPTION_URL = "https://github.com/1hwsawf/luaegg"
+        const val DEFAULT_SUBSCRIPTION_NAME = "AutoLua 脚本广场"
+        const val DEFAULT_SUBSCRIPTION_URL = "https://24356.ccwu.cc/scripts/feed.xml"
+        const val DEFAULT_SUBSCRIPTION_FALLBACK_URL = "https://lua.24356.ccwu.cc/scripts/feed.xml"
+        private const val LEGACY_DEFAULT_SUBSCRIPTION_URL = "https://github.com/1hwsawf/luaegg"
         const val SUBSCRIPTION_LOG_ID = "_system_subscription"
+
+        private val ATOM_ENTRY_REGEX = Regex("""<entry\b[^>]*>([\s\S]*?)</entry>""", RegexOption.IGNORE_CASE)
+        private val ATOM_TAG_TITLE_REGEX = Regex("""<title\b[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
+        private val ATOM_TAG_SUMMARY_REGEX = Regex("""<summary\b[^>]*>([\s\S]*?)</summary>""", RegexOption.IGNORE_CASE)
+        private val ATOM_TAG_AUTHOR_REGEX = Regex("""<author\b[^>]*>[\s\S]*?<name\b[^>]*>([\s\S]*?)</name>[\s\S]*?</author>""", RegexOption.IGNORE_CASE)
+        private val ATOM_TAG_CATEGORY_REGEX = Regex("""<category\b[^>]*\bterm="([^"]*)"[^>]*/?>""", RegexOption.IGNORE_CASE)
+        private val ATOM_LINK_TAG_REGEX = Regex("""<link\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
+        private val XML_ATTR_REGEX = Regex("([a-zA-Z_:][\\w:.-]*)\\s*=\\s*\"([^\"]*)\"")
+
+        /**
+         * 解析 Atom 1.0 XML 脚本订阅源（如 AutoLua `/scripts/feed.xml`），
+         * 自动将内网/回环 enclosure 链接（如 `http://192.168.10.5:8080/...`）重写为订阅源公网 origin。
+         */
+        fun parseAtomFeedEntries(xmlText: String, feedUrl: String): List<AtomFeedScriptEntry> {
+            val out = mutableListOf<AtomFeedScriptEntry>()
+            for (match in ATOM_ENTRY_REGEX.findAll(xmlText)) {
+                val block = match.groupValues[1]
+                val title = decodeXmlEntities(ATOM_TAG_TITLE_REGEX.find(block)?.groupValues?.get(1).orEmpty()).trim()
+                val summary = decodeXmlEntities(ATOM_TAG_SUMMARY_REGEX.find(block)?.groupValues?.get(1).orEmpty()).trim()
+                val author = decodeXmlEntities(ATOM_TAG_AUTHOR_REGEX.find(block)?.groupValues?.get(1).orEmpty()).trim()
+                val category = decodeXmlEntities(ATOM_TAG_CATEGORY_REGEX.find(block)?.groupValues?.get(1).orEmpty()).trim()
+
+                var enclosureHref: String? = null
+                var enclosureLength = 0L
+                for (linkMatch in ATOM_LINK_TAG_REGEX.findAll(block)) {
+                    val attrs = XML_ATTR_REGEX.findAll(linkMatch.groupValues[1])
+                        .associate { it.groupValues[1].lowercase() to decodeXmlEntities(it.groupValues[2]) }
+                    val rel = attrs["rel"]?.lowercase().orEmpty()
+                    val href = attrs["href"]?.trim().orEmpty()
+                    if (rel == "enclosure" && href.isNotEmpty()) {
+                        enclosureHref = href
+                        enclosureLength = attrs["length"]?.toLongOrNull() ?: 0L
+                        break
+                    }
+                }
+                val rawHref = enclosureHref ?: continue
+                val resolvedUrl = rewriteAtomEnclosureUrl(rawHref, feedUrl)
+                val cleanBaseName = extractScriptNameFromTitle(title)
+                val suggestedFile = if (cleanBaseName.endsWith(".zip", ignoreCase = true)) {
+                    cleanBaseName
+                } else {
+                    "$cleanBaseName.zip"
+                }
+                out += AtomFeedScriptEntry(
+                    title = title.ifBlank { cleanBaseName },
+                    downloadUrl = resolvedUrl,
+                    lengthBytes = enclosureLength,
+                    author = author,
+                    category = category,
+                    summary = summary,
+                    suggestedFileName = suggestedFile,
+                )
+            }
+            return out
+        }
+
+        /** 将内网/回环或相对路径的 enclosure 链接重写为订阅源的公网 origin。 */
+        fun rewriteAtomEnclosureUrl(enclosureUrl: String, feedUrl: String): String {
+            val trimmed = enclosureUrl.trim()
+            val feedParsed = runCatching { URL(feedUrl.trim()) }.getOrNull() ?: return trimmed
+            val feedOrigin = buildString {
+                append(feedParsed.protocol).append("://").append(feedParsed.host)
+                if (feedParsed.port != -1 && feedParsed.port != feedParsed.defaultPort) {
+                    append(':').append(feedParsed.port)
+                }
+            }
+            if (trimmed.startsWith("/")) {
+                return feedOrigin + trimmed
+            }
+            val encParsed = runCatching { URL(trimmed) }.getOrNull() ?: return trimmed
+            val host = encParsed.host.lowercase()
+            if (isPrivateOrLoopbackHost(host) && !isPrivateOrLoopbackHost(feedParsed.host.lowercase())) {
+                val pathAndQuery = buildString {
+                    append(encParsed.path.ifEmpty { "/" })
+                    if (!encParsed.query.isNullOrEmpty()) append('?').append(encParsed.query)
+                }
+                return feedOrigin + pathAndQuery
+            }
+            return trimmed
+        }
+
+        private fun isPrivateOrLoopbackHost(host: String): Boolean {
+            if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0") return true
+            if (host.startsWith("192.168.") || host.startsWith("10.")) return true
+            if (host.startsWith("172.")) {
+                val second = host.removePrefix("172.").substringBefore('.').toIntOrNull()
+                if (second != null && second in 16..31) return true
+            }
+            return false
+        }
+
+        private fun extractScriptNameFromTitle(title: String): String {
+            // 示例："JJ象棋 v1.0.0 [通用]" -> "JJ象棋"
+            val stripped = title
+                .replace(Regex("""\s*\[[^\]]*]\s*$"""), "")
+                .replace(Regex("""\s+v?\d+(?:\.\d+){1,3}\s*$""", RegexOption.IGNORE_CASE), "")
+                .trim()
+            return stripped.ifEmpty { "script" }
+        }
+
+        private fun decodeXmlEntities(s: String): String = s
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
 
         private val ALLOWED_ASSET_EXTENSIONS = setOf("lua", "json", "png", "jpg", "jpeg", "webp", "txt")
 

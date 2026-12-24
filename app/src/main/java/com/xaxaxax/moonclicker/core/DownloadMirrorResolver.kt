@@ -12,8 +12,8 @@ enum class DownloadMirrorMode(
 ) {
     AUTO_MIRROR(
         storageId = "auto_mirror",
-        label = "国内加速镜像",
-        description = "优先走多个国内加速镜像，失败自动切换并回退官方直链",
+        label = "AutoLua 官方源 / 加速镜像",
+        description = "优先走 AutoLua 官方扩展源与国内加速镜像，失败自动切换并回退 GitHub 直链",
     ),
     CUSTOM(
         storageId = "custom",
@@ -36,6 +36,20 @@ enum class DownloadMirrorMode(
  * 下载地址解析器：统一为 OCR 套件、皮卡鱼权重与自定义 URL 组件生成候选下载链路。
  */
 object DownloadMirrorResolver {
+
+    /** AutoLua 自建门户与扩展资源 API 地址（主/备域名自动回退）。 */
+    const val AUTOLUA_PORTAL_PRIMARY_URL = "https://lua.24356.ccwu.cc"
+    const val AUTOLUA_PORTAL_APEX_URL = "https://24356.ccwu.cc"
+
+    val AUTOLUA_OCR_MIRROR_URLS: List<String> = listOf(
+        "$AUTOLUA_PORTAL_PRIMARY_URL/extensions/ocr-pack-arm64-v8a-zip/download",
+        "$AUTOLUA_PORTAL_APEX_URL/extensions/ocr-pack-arm64-v8a-zip/download",
+    )
+
+    val AUTOLUA_PIKAFISH_MIRROR_URLS: List<String> = listOf(
+        "$AUTOLUA_PORTAL_PRIMARY_URL/extensions/pikafish-nnue/download",
+        "$AUTOLUA_PORTAL_APEX_URL/extensions/pikafish-nnue/download",
+    )
 
     /** 常用国内 GitHub Release 加速镜像前缀（按稳定性顺序依次回退）。 */
     val DEFAULT_GITHUB_MIRROR_PREFIXES: List<String> = listOf(

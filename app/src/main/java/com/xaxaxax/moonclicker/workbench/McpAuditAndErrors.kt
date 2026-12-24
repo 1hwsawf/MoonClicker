@@ -228,6 +228,8 @@ class McpAuditStore private constructor(
             "clear_script_run_history",
             "clear_crash_reports",
             "clear_mcp_audit_logs",
+            "set_boot_autostart",
+            "cancel_boot_autostart",
         )
 
         fun shouldAudit(toolName: String, failed: Boolean): Boolean =
@@ -241,6 +243,7 @@ class McpAuditStore private constructor(
             toolName.contains("variable") -> "VARIABLE"
             toolName == "tap" || toolName == "swipe" -> "INPUT"
             toolName.contains("audit") -> "AUDIT"
+            toolName.contains("boot_autostart") -> "BOOT_AUTOSTART"
             else -> "SYSTEM"
         }
 

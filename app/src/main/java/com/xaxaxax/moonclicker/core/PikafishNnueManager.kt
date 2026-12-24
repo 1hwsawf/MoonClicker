@@ -365,6 +365,7 @@ class PikafishNnueManager @Inject constructor(
             officialUrl = DEFAULT_NNUE_RELEASE_URL,
             mode = mode,
             customUrl = custom,
+            extraMirrorUrls = DownloadMirrorResolver.AUTOLUA_PIKAFISH_MIRROR_URLS,
         ).toMutableList()
         if (mode != DownloadMirrorMode.CUSTOM) {
             val apiFallback = runCatching { resolveFallbackApiUrl() }.getOrNull()

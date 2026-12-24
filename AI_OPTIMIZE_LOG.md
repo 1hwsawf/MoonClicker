@@ -1073,3 +1073,14 @@
   - 接入 `ScriptHost.multiTouchRequest` 并在 `cancelActiveCalls`/`close` 中强制抬起所有在途/按住指针，防止幽灵触点；内置编辑器补充 `input.pinch` 快捷补全。
   - 新增 `MultiTouchGestureBridgeTest` 覆盖缩放/旋转几何精度、多指按住对称释放与取消令牌中断抬起。
 - **验证**：`:engine:testDebugUnitTest` 与 `scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 03:05 (+09:00) — v1.1.93 (VERSION_CODE=95) [AUD-B7]
+- **目标**：全仓深度审计新登记并立即闭环 `AUDIT_BACKLOG.md` **AUD-B7 [P1] 开机自启配置与状态控制三端对齐（MCP + 统一持久化日志 + 审计闭环）**。
+- **交付内容**：
+  - 修复 `BootAutoStartCoordinator` 在 `scriptId` 为空时日志未落盘的盲区，新增统一持久化通道 `BOOT_LOG_ID = "_system_boot"`，跨重启可回溯完整开机启动与网络等待轨迹。
+  - 在 `WorkbenchServer` 与 `WorkbenchMcpRoutes` 新增 `BootAutoStartController` 及对称 MCP 工具 `get_boot_autostart`、`set_boot_autostart`（带 `SafePath` 路径穿越拦截与脚本存在性校验）、`cancel_boot_autostart`，并接入 `McpAuditStore.AUDITED_WRITE_TOOLS` 与 `BOOT_AUTOSTART` 审计分类。
+  - 新增 `WorkbenchBootAutoStartMcpTest` 端到端契约单测，并同步更新 `McpSchemaContractTest` 对称校验与 `docs/mcp-schema-snapshot.json` 快照。
+  - 按用户要求重构「扩展组件与引擎」页为模块化卡片布局（`ComponentsAndEnginesHub.kt`，严格沿用 `MoonClickerTheme` 主题色与单色图标），主列表仅展示已安装/下载中组件并支持搜索，将未下载组件与本地/URL 导入统一收纳至右下角 `+` 按钮底部弹窗。
+  - 将 OCR（`ocr-pack-arm64-v8a-zip`）与皮卡鱼权重（`pikafish-nnue`）的默认优先下载源接入 AutoLua 官方接口（`https://lua.24356.ccwu.cc/extensions/...` / `https://24356.ccwu.cc/extensions/...`），并保留 GitHub 镜像/官方源自动回退。
+  - 将默认脚本订阅切换为 `https://24356.ccwu.cc/scripts/feed.xml`（自动回退 `https://lua.24356.ccwu.cc/scripts/feed.xml` 并平滑迁移旧默认订阅），新增 Atom 1.0 XML 解析器与内网/回环 `enclosure` 链接自动重写为公网 origin，补充 `ScriptSubscriptionAtomFeedTest` 端到端单测。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。

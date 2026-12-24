@@ -10,6 +10,7 @@ import com.xaxaxax.moonclicker.core.CrashReportKind
 import com.xaxaxax.moonclicker.engine.ReplResult
 import com.xaxaxax.moonclicker.engine.ReplStatus
 import com.xaxaxax.moonclicker.overlay.OverlayMirrorState
+import com.xaxaxax.moonclicker.script.BootAutoStartPhase
 import com.xaxaxax.moonclicker.script.DisplayPreflightResult
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.ReplChunk
@@ -172,6 +173,21 @@ class McpSchemaContractTest {
                         )
                 },
                 auditStore = auditStore,
+                bootAutoStartController = object : BootAutoStartController {
+                    private val snap = BootAutoStartSnapshot(
+                        enabled = false,
+                        requireNetwork = true,
+                        targetScriptId = "",
+                        phase = BootAutoStartPhase.IDLE,
+                        detail = "",
+                        scriptName = null,
+                        updatedAtMs = 0L,
+                        isActive = false,
+                    )
+                    override fun snapshot(): BootAutoStartSnapshot = snap
+                    override fun updateConfig(enabled: Boolean?, requireNetwork: Boolean?, targetScriptId: String?): BootAutoStartSnapshot = snap
+                    override fun cancel(reason: String): BootAutoStartSnapshot = snap
+                },
                 )
             }
 
@@ -240,6 +256,7 @@ class McpSchemaContractTest {
                 "get_script_run_history" to "clear_script_run_history",
                 "list_crash_reports" to "clear_crash_reports",
                 "get_mcp_audit_logs" to "clear_mcp_audit_logs",
+                "set_boot_autostart" to "cancel_boot_autostart",
             )
             for ((a, b) in requiredPairs) {
                 assertTrue("Symmetry violation: missing '$a'", a in seenNames)

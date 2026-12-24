@@ -15,6 +15,8 @@ import com.xaxaxax.moonclicker.permission.SystemHealthService
 import com.xaxaxax.moonclicker.permission.SystemHealthSnapshot
 import com.xaxaxax.moonclicker.script.ReplManager
 import com.xaxaxax.moonclicker.script.Script
+import com.xaxaxax.moonclicker.script.BootAutoStartCoordinator
+import com.xaxaxax.moonclicker.script.BootAutoStartPhase
 import com.xaxaxax.moonclicker.script.DisplayPreflightResult
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.RunExitReason
@@ -170,6 +172,29 @@ interface CrashReportController {
     fun clearAll(): Int
 }
 
+/** 开机自动启动配置与运行状态快照（供 MCP `get_boot_autostart` / `set_boot_autostart` / `cancel_boot_autostart` 复用）。 */
+data class BootAutoStartSnapshot(
+    val enabled: Boolean,
+    val requireNetwork: Boolean,
+    val targetScriptId: String,
+    val phase: BootAutoStartPhase,
+    val detail: String,
+    val scriptName: String?,
+    val updatedAtMs: Long,
+    val isActive: Boolean,
+)
+
+/** 开机自动启动配置读写与对称取消控制器（UI 与 MCP 共享同一份状态与持久化）。 */
+interface BootAutoStartController {
+    fun snapshot(): BootAutoStartSnapshot
+    fun updateConfig(
+        enabled: Boolean? = null,
+        requireNetwork: Boolean? = null,
+        targetScriptId: String? = null,
+    ): BootAutoStartSnapshot
+    fun cancel(reason: String = "mcp"): BootAutoStartSnapshot
+}
+
 interface ScriptStream {
     val logLines: Flow<ScriptLogLine>
     /** 每支執行過的腳本最後的 data，以腳本 id 為鍵；訂閱時要先送出目前的值。 */
@@ -235,6 +260,7 @@ class WorkbenchServer @Inject constructor(
     private val runHistoryStore: ScriptRunHistoryStore,
     private val crashLogManager: CrashLogManager,
     private val mcpAuditStore: McpAuditStore,
+    private val bootAutoStartCoordinator: BootAutoStartCoordinator,
     val authStore: WorkbenchAuthStore,
 ) {
     private val replRunner = object : ReplRunner {
@@ -416,6 +442,43 @@ class WorkbenchServer @Inject constructor(
                                 crashLogManager.deleteCrashLog(fileName)
                             override fun clearAll(): Int =
                                 crashLogManager.clearAll()
+                        },
+                        bootAutoStartController = object : BootAutoStartController {
+                            override fun snapshot(): BootAutoStartSnapshot {
+                                val st = bootAutoStartCoordinator.status.value
+                                return BootAutoStartSnapshot(
+                                    enabled = appSettings.bootAutoStartEnabled.value,
+                                    requireNetwork = appSettings.bootRequireNetwork.value,
+                                    targetScriptId = appSettings.bootAutoStartScriptId.value,
+                                    phase = st.phase,
+                                    detail = st.detail,
+                                    scriptName = st.scriptName,
+                                    updatedAtMs = st.updatedAtMs,
+                                    isActive = bootAutoStartCoordinator.isWaitingOrActive(),
+                                )
+                            }
+
+                            override fun updateConfig(
+                                enabled: Boolean?,
+                                requireNetwork: Boolean?,
+                                targetScriptId: String?,
+                            ): BootAutoStartSnapshot {
+                                if (enabled != null) appSettings.setBootAutoStartEnabled(enabled)
+                                if (requireNetwork != null) appSettings.setBootRequireNetwork(requireNetwork)
+                                if (targetScriptId != null) appSettings.setBootAutoStartScriptId(targetScriptId)
+                                val snap = snapshot()
+                                logStore.appendSystem(
+                                    BootAutoStartCoordinator.BOOT_LOG_ID,
+                                    "BOOT_AUTO_START",
+                                    "MCP 更新开机自启配置：enabled=${snap.enabled} requireNetwork=${snap.requireNetwork} targetScriptId=${snap.targetScriptId.ifBlank { "<auto>" }}",
+                                )
+                                return snap
+                            }
+
+                            override fun cancel(reason: String): BootAutoStartSnapshot {
+                                bootAutoStartCoordinator.cancel(reason)
+                                return snapshot()
+                            }
                         },
                         tlsInfoProvider = {
                             val ip = localIpv4Address()
@@ -723,6 +786,7 @@ fun Application.workbenchModule(
     crashReportController: CrashReportController? = null,
     displayPreflightController: DisplayPreflightController? = null,
     auditStore: McpAuditStore? = null,
+    bootAutoStartController: BootAutoStartController? = null,
     calibrationCoordinator: DisplayCalibrationCoordinator? = null,
     tlsInfoProvider: () -> WorkbenchTlsInfo = {
         WorkbenchTlsInfo(
@@ -961,6 +1025,7 @@ fun Application.workbenchModule(
             displayPreflightController,
             auditStore,
             calibrationCoordinator,
+            bootAutoStartController,
             onScriptSourceChanged = { id ->
                 fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))
                 onScriptSourceChanged(id)
