@@ -1,5 +1,8 @@
 package com.xaxaxax.moonclicker.script
 
+import com.xaxaxax.moonclicker.security.KeystoreSecretCipher
+import com.xaxaxax.moonclicker.security.SecretCipher
+import com.xaxaxax.moonclicker.security.SensitiveKeyDetector
 import java.io.File
 
 /**
@@ -14,6 +17,7 @@ import java.io.File
 internal class ScriptKvStore(
     private val scriptDir: File?,
     private val globalBaseDir: File?,
+    private val secretCipher: SecretCipher = KeystoreSecretCipher.defaultCipher(),
 ) {
     private val lock = Any()
     private val cache = HashMap<File, LinkedHashMap<String, String>>()
@@ -97,14 +101,15 @@ internal class ScriptKvStore(
         synchronized(lock) {
             val file = resolveFile(namespace) ?: return
             val map = loadLocked(file)
-            map[key] = rawJsonValue
+            map[key] = encodeForStorage(key, rawJsonValue)
             saveLocked(file, map)
         }
     }
 
     fun getRaw(namespace: String?, key: String): String? = synchronized(lock) {
         val file = resolveFile(namespace) ?: return null
-        loadLocked(file)[key]
+        val stored = loadLocked(file)[key] ?: return null
+        decodeFromStorage(stored)
     }
 
     fun has(namespace: String?, key: String): Boolean = synchronized(lock) {
@@ -129,7 +134,31 @@ internal class ScriptKvStore(
 
     fun allRaw(namespace: String?): Map<String, String> = synchronized(lock) {
         val file = resolveFile(namespace) ?: return emptyMap()
-        LinkedHashMap(loadLocked(file))
+        val rawMap = loadLocked(file)
+        val out = LinkedHashMap<String, String>(rawMap.size)
+        for ((k, v) in rawMap) {
+            decodeFromStorage(v)?.let { out[k] = it }
+        }
+        out
+    }
+
+    private fun encodeForStorage(key: String, rawJsonValue: String): String {
+        if (!SensitiveKeyDetector.isSensitiveKey(key) || !secretCipher.isHardwareBackedOrActive) {
+            return rawJsonValue
+        }
+        val encrypted = secretCipher.encrypt(rawJsonValue)
+        return if (secretCipher.isEncrypted(encrypted)) escapeJsonString(encrypted) else rawJsonValue
+    }
+
+    private fun decodeFromStorage(storedJsonValue: String): String? {
+        val trimmed = storedJsonValue.trim()
+        if (trimmed.length >= 2 && trimmed.first() == '"' && trimmed.last() == '"') {
+            val parsed = readJsonString(trimmed, 0)?.first
+            if (parsed != null && secretCipher.isEncrypted(parsed)) {
+                return secretCipher.decrypt(parsed)
+            }
+        }
+        return storedJsonValue
     }
 
     fun clear(namespace: String?): List<String> = synchronized(lock) {

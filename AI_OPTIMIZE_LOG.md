@@ -871,3 +871,9 @@
 - **实时联动 `FloatingControlService.kt` & `FloatingSkinStore.kt`**：扩展 `FloatingSkinConfig.hudEnabled`（默认关闭、向后兼容既有 JSON）；开启后在收起态胶囊显示紧凑单行 HUD、在展开态卡片顶部显示完整 FPS/帧耗时/识别耗时/运行计时栏，自动测量预览 `captureFrame` 耗时并订阅 `scriptSession.logLines` 提取识别耗时；关闭或 `onDestroy()` 时对称停止定时刷新与日志采集协程，零后台开销。
 - **接入设置中心 (`SettingsViewModel.kt` / `SettingsScreen.kt`)**：在「悬浮窗样式皮肤」分区新增「性能与耗时 HUD 浮标」开关。
 - **质量门禁**：全量四道门禁 PASS（JVM 单元测试 402/402 通过，新增 `FloatingHudMetricsTest` 5 项测试；Debug APK 构建通过）。
+
+## 2026-12-24 10:33 (v1.1.71 / VERSION_CODE=73) — M8-3 [P2] Keystore 敏感凭据加密与备份隔离
+- **新增 `KeystoreSecretCipher.kt` (`:engine`)**：实现基于 Android Keystore 的 AES-256-GCM 硬件级加密底座（`enc:v1:` 密文前缀、12 字节随机 IV、128 位认证标签、历史明文无损兼容与纯 JVM 密钥测试注入）及 `SensitiveKeyDetector` 敏感键识别器。
+- **凭据与 KV 透明加密 (`WorkbenchAuthStore.kt` & `ScriptKvStore.kt`)**：`WorkbenchAuthStore` 授权 Bearer Token 落盘自动加密并支持旧明文自动迁移与损坏密文安全剔除；`ScriptKvStore` 对 `token`/`secret`/`password`/`cookie`/`api_key`/`secret:*` 等敏感键透明加密落盘，保持 Lua `data.*` API 与非敏感明文 JSON 100% 向后兼容。
+- **备份隔离 (`data_extraction_rules.xml` & `backup_rules.xml`)**：替换默认模板，在云备份与跨设备迁移规则中显式排除 `workbench_auth.xml`、`kv/`、`logs/`、`crash_logs/`、`mcp_audit.jsonl` 与 `floating_screenshots/`。
+- **质量门禁**：全量四道门禁 PASS（`:app` 单测 405/405、`:engine` 单测 41/41 全部通过，Debug APK 构建通过）。

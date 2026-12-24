@@ -1,19 +1,24 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    MoonClicker 数据备份与设备迁移隔离规则（M8-3，Android 12+）：
+    - 严禁将 Workbench 授权凭据、设备实例 ID、脚本敏感 KV、运行/崩溃/审计日志及截屏同步至云端备份或跨机迁移；
+    - 用户迁移脚本与配置请使用内置 `.mcbackup` 显式导出功能。
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="sharedpref" path="workbench_auth.xml" />
+        <exclude domain="file" path="kv" />
+        <exclude domain="file" path="logs" />
+        <exclude domain="file" path="crash_logs" />
+        <exclude domain="file" path="mcp_audit.jsonl" />
+        <exclude domain="file" path="floating_screenshots" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="sharedpref" path="workbench_auth.xml" />
+        <exclude domain="file" path="kv" />
+        <exclude domain="file" path="logs" />
+        <exclude domain="file" path="crash_logs" />
+        <exclude domain="file" path="mcp_audit.jsonl" />
+        <exclude domain="file" path="floating_screenshots" />
     </device-transfer>
-    -->
 </data-extraction-rules>

@@ -2,6 +2,9 @@ package com.xaxaxax.moonclicker.workbench
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.xaxaxax.moonclicker.security.KeystoreSecretCipher
+import com.xaxaxax.moonclicker.security.SecretCipher
+import timber.log.Timber
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,9 +25,15 @@ sealed interface PairResult {
 }
 
 @Singleton
-class WorkbenchAuthStore @Inject constructor(
-    @param:ApplicationContext private val context: Context,
+class WorkbenchAuthStore internal constructor(
+    private val context: Context,
+    private val secretCipher: SecretCipher,
 ) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(
+        context = context,
+        secretCipher = KeystoreSecretCipher.defaultCipher(),
+    )
     private val prefs: SharedPreferences =
         context.getSharedPreferences("workbench_auth", Context.MODE_PRIVATE)
 
@@ -184,12 +193,44 @@ class WorkbenchAuthStore @Inject constructor(
     }
 
     private fun loadTokens(): Set<String> {
-        return prefs.getStringSet(KEY_AUTHORIZED_TOKENS, null) ?: emptySet()
+        val rawSet = prefs.getStringSet(KEY_AUTHORIZED_TOKENS, null) ?: return emptySet()
+        val decrypted = LinkedHashSet<String>(rawSet.size)
+        var needsMigration = false
+        for (raw in rawSet) {
+            if (raw.isBlank()) continue
+            if (secretCipher.isEncrypted(raw)) {
+                val plain = secretCipher.decrypt(raw)
+                if (!plain.isNullOrBlank()) {
+                    decrypted.add(plain)
+                } else {
+                    Timber.w("Skipping unreadable encrypted workbench token entry")
+                    needsMigration = true
+                }
+            } else {
+                decrypted.add(raw)
+                if (secretCipher.isHardwareBackedOrActive) {
+                    needsMigration = true
+                }
+            }
+        }
+        if (needsMigration) {
+            persistTokensLocked(decrypted)
+        }
+        return decrypted
     }
 
     private fun saveTokens(tokens: Set<String>) {
-        prefs.edit().putStringSet(KEY_AUTHORIZED_TOKENS, tokens).apply()
+        persistTokensLocked(tokens)
         _authorizedTokens.value = tokens
+    }
+
+    private fun persistTokensLocked(tokens: Set<String>) {
+        val encoded = if (secretCipher.isHardwareBackedOrActive) {
+            tokens.map { secretCipher.encrypt(it) }.toSet()
+        } else {
+            tokens
+        }
+        prefs.edit().putStringSet(KEY_AUTHORIZED_TOKENS, encoded).apply()
     }
 
     companion object {
