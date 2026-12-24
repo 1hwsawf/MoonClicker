@@ -104,6 +104,25 @@ class CustomComponentManager private constructor(
         _components.value = list
     }
 
+    /** 清理异常中断遗留的 `*.tmp` 暂存目录与 `url_download_*.part` 临时下载文件。 */
+    fun cleanupOrphanTemps(): Int {
+        rootDir.mkdirs()
+        val orphans = rootDir.listFiles()?.filter { f ->
+            (f.isDirectory && f.name.endsWith(".tmp")) ||
+                (f.isFile && f.name.startsWith("url_download_") && f.name.endsWith(".part"))
+        }.orEmpty()
+        var removed = 0
+        for (orphan in orphans) {
+            if (orphan.deleteRecursively()) {
+                removed++
+            }
+        }
+        if (removed > 0) {
+            logEvent("COMPONENT_CLEANUP", "removed $removed orphan temp file(s)")
+        }
+        return removed
+    }
+
     /** 从 ZIP 输入流安全导入组件（防止路径穿越，自动读取包内 manifest.json / plugin.json 元数据）。 */
     suspend fun importFromZip(
         input: InputStream,
@@ -119,27 +138,40 @@ class CustomComponentManager private constructor(
         staging.deleteRecursively()
         staging.mkdirs()
         try {
-            val canonicalRoot = staging.canonicalFile
+            var entryCount = 0
             var extractedCount = 0
+            var extractedBytes = 0L
+            val buf = ByteArray(DEFAULT_BUFFER_SIZE)
             ZipInputStream(input.buffered()).use { zis ->
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val entry = zis.nextEntry ?: break
-                    val cleanName = entry.name.replace('\\', '/').trimStart('/')
-                    if (cleanName.isBlank() || cleanName.contains("..")) continue
-                    val outFile = File(canonicalRoot, cleanName).canonicalFile
-                    if (!outFile.path.startsWith(canonicalRoot.path + File.separator) && outFile != canonicalRoot) {
-                        throw SecurityException("压缩包包含非法路径：${entry.name}")
+                    if (++entryCount > MAX_ZIP_ENTRIES) {
+                        throw SecurityException("压缩包条目数超出上限 ($MAX_ZIP_ENTRIES)")
+                    }
+                    val outFile = SafePath.resolve(staging, entry.name) ?: run {
+                        logEvent("COMPONENT_ZIP_SKIP_UNSAFE", "skipped insecure zip entry: ${entry.name}")
+                        continue
                     }
                     if (entry.isDirectory) {
                         outFile.mkdirs()
                     } else {
                         outFile.parentFile?.mkdirs()
                         FileOutputStream(outFile).use { fos ->
-                            zis.copyTo(fos)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val n = zis.read(buf)
+                                if (n <= 0) break
+                                extractedBytes += n
+                                if (extractedBytes > MAX_EXTRACT_BYTES) {
+                                    throw SecurityException("压缩包解压大小超出上限 (${MAX_EXTRACT_BYTES / (1024 * 1024)} MB)")
+                                }
+                                fos.write(buf, 0, n)
+                            }
                         }
                         extractedCount++
                     }
+                    zis.closeEntry()
                 }
             }
             if (extractedCount == 0) {
@@ -173,14 +205,17 @@ class CustomComponentManager private constructor(
             writeMetadata(target, component)
             refresh()
             _opState.value = ComponentOpState.Idle
+            logEvent("COMPONENT_IMPORT", "imported zip id=$id source=$sourceType files=$filesCount bytes=$totalBytes")
             Result.success(component)
         } catch (e: CancellationException) {
             staging.deleteRecursively()
             _opState.value = ComponentOpState.Idle
+            logEvent("COMPONENT_IMPORT_CANCEL", "cancelled zip import id=$id")
             throw e
         } catch (t: Throwable) {
             staging.deleteRecursively()
             Timber.e(t, "Failed to import component zip")
+            logEvent("COMPONENT_IMPORT_FAIL", "failed zip import id=$id reason=${t.message ?: t.javaClass.simpleName}")
             _opState.value = ComponentOpState.Failed(t.message ?: t.javaClass.simpleName)
             Result.failure(t)
         }
@@ -203,8 +238,22 @@ class CustomComponentManager private constructor(
         target.deleteRecursively()
         target.mkdirs()
         try {
-            val dest = File(target, safeFileName)
-            FileOutputStream(dest).use { out -> input.copyTo(out) }
+            val dest = SafePath.resolve(target, safeFileName)
+                ?: throw SecurityException("非法文件名：$safeFileName")
+            var written = 0L
+            val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+            FileOutputStream(dest).use { out ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    written += n
+                    if (written > MAX_EXTRACT_BYTES) {
+                        throw SecurityException("组件文件大小超出上限 (${MAX_EXTRACT_BYTES / (1024 * 1024)} MB)")
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
             if (dest.length() <= 0L) {
                 target.deleteRecursively()
                 val err = IllegalArgumentException("导入的文件为空")
@@ -226,6 +275,7 @@ class CustomComponentManager private constructor(
             writeMetadata(target, component)
             refresh()
             _opState.value = ComponentOpState.Idle
+            logEvent("COMPONENT_IMPORT", "imported file id=$id source=$sourceType file=$safeFileName bytes=${dest.length()}")
             Result.success(component)
         } catch (e: CancellationException) {
             target.deleteRecursively()
@@ -234,6 +284,7 @@ class CustomComponentManager private constructor(
         } catch (t: Throwable) {
             target.deleteRecursively()
             Timber.e(t, "Failed to import single-file component")
+            logEvent("COMPONENT_IMPORT_FAIL", "failed file import id=$id reason=${t.message ?: t.javaClass.simpleName}")
             _opState.value = ComponentOpState.Failed(t.message ?: t.javaClass.simpleName)
             Result.failure(t)
         }
@@ -513,6 +564,8 @@ class CustomComponentManager private constructor(
         private const val METADATA_FILE = ".component_meta.json"
 
         const val COMPONENT_LOG_ID = "_system_components"
+        const val MAX_ZIP_ENTRIES = 1_000
+        const val MAX_EXTRACT_BYTES = 256L * 1024L * 1024L
 
         fun forDirectory(dir: File, logStore: PersistentLogStore? = null): CustomComponentManager =
             CustomComponentManager(dir, logStore = logStore)

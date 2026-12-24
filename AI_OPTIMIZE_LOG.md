@@ -1100,3 +1100,11 @@
   - 在 `WorkbenchServer` 注入 `PikafishNnueManager` 与 `CustomComponentManager`，新增 `ExtensionsController` 与对称 MCP 工具 `list_components`、`delete_component`，并接入 `McpAuditStore.AUDITED_WRITE_TOOLS` 与 `COMPONENT` 审计分类。
   - 新增 `WorkbenchComponentsMcpTest` 端到端契约单测，并同步更新 `McpSchemaContractTest` 与 `docs/mcp-schema-snapshot.json`（54 个工具）。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 06:06 (+09:00) — v1.1.96 (VERSION_CODE=98) [AUD-B10]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B10 [P1] 自定义组件解压安全上限、ZipSlip 显式拦截、残留清理与全生命周期日志**。
+- **交付内容**：
+  - 将 `CustomComponentManager.importFromZip` 改为统一通过 `SafePath.resolve` 显式拒绝 `../` 路径穿越（不再静默跳过），并新增 `MAX_ZIP_ENTRIES=1000` 与 `MAX_EXTRACT_BYTES=256MB` 解压炸弹上限；同步加固 `importSingleFile` 路径与体积边界。
+  - 新增 `cleanupOrphanTemps()` 对称清理中断遗留的 `*.tmp` 与 `url_download_*.part`，并在导入成功/失败/取消全链路写入 `_system_components` 持久化日志。
+  - 新增 `CustomComponentManagerSecurityTest` 端到端契约单测。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
