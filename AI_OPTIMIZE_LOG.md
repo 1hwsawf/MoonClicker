@@ -1005,3 +1005,20 @@
   - `bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `ScriptLifecycleHooksTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。
 - **【遗留/下一步建议】**
   - 继续推进 `AI_ROADMAP.md` 剩余纯 Kotlin/JVM 高价值垂直切片（如 M3-11 `http.*` 高级网络能力扩展或 M3-8 `app.*` 应用控制扩展）。
+
+### 2026-12-24 19:39 (+09:00)
+- **【时间】** 2026-12-24 19:39 (+09:00)
+- **【优先级】** P1 生态能力推进（M3-11 `http.*` 高级网络能力扩展）
+- **【改动摘要】** 完成路线图 M3-11 垂直切片：新增纯 Kotlin 零依赖 `ScriptHttpClient` 并接入 `ScriptHost.httpRequest`，在 100% 向后兼容既有 `http.get`/`http.post`/`http.request` 的基础上新增：（1）独立连接/读取超时控制（`X-MC-Connect-Timeout-Ms` / `X-MC-Read-Timeout-Ms`）；（2）按脚本目录原子落盘的 Cookie 持久化罐（`.moonclicker_cookies.json`）及对称清空（`X-MC-Cookie-Clear`）；（3）沙盒流式文件下载（`X-MC-Download-To`，`.part` 原子替换 + 路径穿越拦截 + 取消中断）；（4）沙盒 `multipart/form-data` 文件上传（`X-MC-Multipart-File` / `X-MC-Multipart-Fields`）；（5）HTTP/SOCKS5/Direct 代理配置与局域网直连保护，内部控制头发送前自动剥离不外泄；（6）新增基于真实本地 `HttpServer` 的端到端契约单测 `ScriptHttpClientTest`。版本号递增至 `1.1.83` (`VERSION_CODE=85`)。
+- **【修改文件】**
+  - `engine/src/main/java/com/xaxaxax/moonclicker/script/ScriptHttpClient.kt`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/script/ScriptCancellationToken.kt`
+  - `engine/src/main/java/com/xaxaxax/moonclicker/script/ScriptHost.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptHttpClientTest.kt`
+  - `AI_ROADMAP.md`
+  - `version.properties`
+  - `AI_OPTIMIZE_LOG.md`
+- **【验证结果】**
+  - `bash scripts/verify_gates.sh` 全部 4 道质量门禁通过（含新增 `ScriptHttpClientTest` 契约单测、MCP Schema 快照校验与 `:app:assembleDebug` 构建）。
+- **【遗留/下一步建议】**
+  - 继续评估剩余纯 Kotlin 路线图项或将 `ScreenOffAfkManager` 与 `GlesDistributor` 低功耗状态打通。

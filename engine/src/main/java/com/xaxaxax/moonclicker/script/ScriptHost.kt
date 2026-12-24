@@ -43,6 +43,7 @@ internal class ScriptHost(
     private val uciManager = UciEngineManager(nativeLibDir = nativeLibDir, externalFilesDir = externalFilesDir)
     private val kvStore = ScriptKvStore(scriptDir = scriptDir, globalBaseDir = externalFilesDir)
     private val deviceBridge = DeviceBridge(context = appContext)
+    private val httpClient = ScriptHttpClient(scriptDir = scriptDir)
     /** 記住每個 pointer 最後的位置，這樣 [pointerUp] 才知道要在哪裡放開。 */
     private val lastPoint = HashMap<Int, Pair<Int, Int>>()
 
@@ -260,78 +261,14 @@ internal class ScriptHost(
         body: ByteArray?,
         headersJson: String?,
         timeoutMs: Int,
-    ): ByteArray {
-        val result = org.json.JSONObject()
-        if (cancellationToken.isCancelled) {
-            result.put("ok", false)
-            result.put("status", 0)
-            result.put("body", "")
-            result.put("error", "script stopped")
-            result.put("cancelled", true)
-            return result.toString().toByteArray(Charsets.UTF_8)
-        }
-        var conn: java.net.HttpURLConnection? = null
-        var cancelReg: AutoCloseable? = null
-        try {
-            val parsed = java.net.URL(url)
-            val host = parsed.host.orEmpty().lowercase()
-            val isLan = host == "localhost" ||
-                host == "::1" ||
-                host.startsWith("127.") ||
-                host.startsWith("10.") ||
-                host.startsWith("192.168.") ||
-                Regex("""^172\.(1[6-9]|2[0-9]|3[0-1])\.""").containsMatchIn(host)
-            val opened = if (isLan) {
-                parsed.openConnection(java.net.Proxy.NO_PROXY)
-            } else {
-                parsed.openConnection()
-            }
-            conn = (opened as java.net.HttpURLConnection).apply {
-                requestMethod = method.ifBlank { "GET" }.uppercase()
-                val tm = timeoutMs.coerceIn(1000, 120_000)
-                connectTimeout = tm
-                readTimeout = tm
-                instanceFollowRedirects = true
-                doInput = true
-            }
-            val activeConn = conn
-            cancelReg = cancellationToken.register { runCatching { activeConn.disconnect() } }
-            if (cancellationToken.isCancelled) {
-                throw java.io.InterruptedIOException("script stopped")
-            }
-            if (!headersJson.isNullOrBlank()) {
-                val headers = org.json.JSONObject(headersJson)
-                val keys = headers.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    conn.setRequestProperty(k, headers.optString(k, ""))
-                }
-            }
-            if (body != null && (conn.requestMethod == "POST" || conn.requestMethod == "PUT" || conn.requestMethod == "PATCH")) {
-                conn.doOutput = true
-                if (conn.getRequestProperty("Content-Type") == null) {
-                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                }
-                conn.outputStream.use { it.write(body) }
-            }
-            val code = conn.responseCode
-            val stream = if (code in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-            val respBody = stream?.use { it.readBytes().decodeToString() } ?: ""
-            result.put("ok", code in 200..399)
-            result.put("status", code)
-            result.put("body", respBody)
-        } catch (t: Throwable) {
-            Timber.w(t, "ScriptHost httpRequest failed: %s %s", method, url)
-            result.put("ok", false)
-            result.put("status", 0)
-            result.put("body", "")
-            result.put("error", t.message ?: t.javaClass.simpleName)
-        } finally {
-            runCatching { cancelReg?.close() }
-            conn?.disconnect()
-        }
-        return result.toString().toByteArray(Charsets.UTF_8)
-    }
+    ): ByteArray = httpClient.execute(
+        method = method,
+        url = url,
+        body = body,
+        headersJson = headersJson,
+        timeoutMs = timeoutMs,
+        cancellationToken = cancellationToken,
+    ).toByteArray(Charsets.UTF_8)
 
     /**
      * 腳本結束時放開還按著的 pointer、歸還鏡像，不把觸控卡在按下狀態，也不讓鏡像一直開著。

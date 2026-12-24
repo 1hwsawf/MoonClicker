@@ -8,7 +8,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 在脚本停止（[ScriptEngine.stop]）时先于 Native `luaThread.join()` 触发，
  * 立即中断阻塞中的 HTTP 连接与 UCI 引擎计算，避免主停止流程被长超时网络或搜索卡死。
  */
-internal class ScriptCancellationToken {
+class ScriptCancellationToken {
     private val cancelled = AtomicBoolean(false)
     private val listeners = ConcurrentHashMap.newKeySet<() -> Unit>()
 
