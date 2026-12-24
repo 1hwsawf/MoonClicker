@@ -31,7 +31,9 @@ import com.xaxaxax.moonclicker.script.OrphanTemplateImage
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.SafePath
 import com.xaxaxax.moonclicker.script.TemplateStore
+import com.xaxaxax.moonclicker.script.ScriptOrganizationStore
 import com.xaxaxax.moonclicker.script.ScriptRunHistoryStore
+import com.xaxaxax.moonclicker.script.ScriptSubscriptionManager
 import com.xaxaxax.moonclicker.script.ScriptRunRecord
 import com.xaxaxax.moonclicker.script.ScriptRunStats
 import com.xaxaxax.moonclicker.script.ScriptVariableRepository
@@ -96,6 +98,8 @@ class ScriptDetailViewModel @Inject constructor(
     private val scheduler: ScriptScheduler,
     private val logStore: PersistentLogStore,
     private val runHistoryStore: ScriptRunHistoryStore,
+    private val organizationStore: ScriptOrganizationStore,
+    private val subscriptionManager: ScriptSubscriptionManager,
     private val shizukuManager: ShizukuManager,
 ) : ViewModel() {
 
@@ -380,8 +384,15 @@ class ScriptDetailViewModel @Inject constructor(
             _message.value = context.getString(R.string.scripts_running_cannot_operate)
             return false
         }
-        scheduler.remove(script.id)
-        return store.delete(script)
+        val deleted = store.delete(script)
+        if (deleted) {
+            scheduler.remove(script.id)
+            organizationStore.removeScript(script.id)
+            runHistoryStore.clear(script.id)
+            session.clearLogs(script.id)
+            subscriptionManager.deleteRollbackSnapshots(script.id)
+        }
+        return deleted
     }
 
     fun clearLogs() {

@@ -116,6 +116,19 @@ class ScriptOrganizationStore private constructor(
         }
     }
 
+    /** 清理已不存在脚本的孤儿置顶与标签记录，返回移除条数。 */
+    fun pruneOrphans(existingScriptIds: Set<String>): Int {
+        synchronized(lock) {
+            val current = _entries.value
+            val updated = current.filterKeys { it in existingScriptIds }
+            val removed = current.size - updated.size
+            if (removed <= 0) return 0
+            persistLocked(updated)
+            _entries.value = updated
+            return removed
+        }
+    }
+
     /** 汇总当前所有标签（去重排序）；传入 [existingScriptIds] 时仅统计仍存在的脚本。 */
     fun allTags(existingScriptIds: Set<String>? = null): List<String> =
         collectAvailableTags(_entries.value, existingScriptIds)
@@ -147,16 +160,17 @@ class ScriptOrganizationStore private constructor(
     }
 
     private fun persistLocked(map: Map<String, ScriptOrganizationEntry>) {
+        val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
         runCatching {
             storageFile.parentFile?.mkdirs()
             val payload = json.encodeToString(ScriptOrganizationSnapshot(map))
-            val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
             tmp.writeText(payload, Charsets.UTF_8)
             if (!tmp.renameTo(storageFile)) {
                 storageFile.writeText(payload, Charsets.UTF_8)
                 tmp.delete()
             }
         }.onFailure { err ->
+            tmp.delete()
             Timber.e(err, "Failed to persist script_organization.json")
         }
     }

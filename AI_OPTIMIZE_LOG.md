@@ -1117,3 +1117,12 @@
   - 新增 `cleanupOrphanTemps()` 并在 `clearPartialDownload`、`uninstall` 中对称调用与落盘 `NNUE_CLEANUP` / `NNUE_UNINSTALL`；元数据 `readInstalledMeta`/`writeInstalledMeta` 移除静默吞异常并改为临时文件原子落盘。
   - 新增 `PikafishNnueSecurityTest` 6 项契约单测。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 08:06 (+09:00) — v1.1.98 (VERSION_CODE=100) [AUD-B12]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B12 [P1] 脚本删除级联清理、运行历史/组织仓库异常日志与孤儿文件对称回收**。
+- **交付内容**：
+  - 修复 `ScriptRunHistoryStore` 中 `readFileLocked`/`writeFileLocked` 静默吞异常问题（补齐 `Timber.w`/`Timber.e` 与失败清理 `.tmp`），升级 `clear()` 同步清理 `.json.tmp`，新增 `cleanupOrphanTemps()`（接入 `recoverInterruptedRuns` 自愈流程）与 `pruneOrphans(existingScriptIds)`。
+  - 在 `ScriptOrganizationStore` 补齐 `persistLocked` 异常删 `.tmp` 与 `pruneOrphans(existingScriptIds)` 对称回收。
+  - 在 `ScriptDetailViewModel.delete()` 中改为确认 `store.delete(script)` 成功后，对称级联清理定时规则、置顶标签、运行历史、运行日志与版本回滚快照，杜绝删脚本后孤儿数据残留。
+  - 新增 `ScriptLifecycleCleanupTest` 5 项端到端契约单测。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。

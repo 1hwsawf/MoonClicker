@@ -14,6 +14,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import timber.log.Timber
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -237,8 +238,47 @@ class ScriptRunHistoryStore private constructor(
                 }
             }
         }
+        cleanupOrphanTemps()
         if (recovered > 0) notifyChanged()
         return recovered
+    }
+
+    /** 清理异常中断遗留的 `*.tmp` 临时历史文件，返回清理个数。 */
+    fun cleanupOrphanTemps(): Int {
+        if (!historyDir.isDirectory) return 0
+        var removed = 0
+        val temps = historyDir.listFiles { f -> f.isFile && f.name.endsWith(".tmp") }.orEmpty()
+        for (tmp in temps) {
+            if (tmp.delete()) {
+                removed++
+            }
+        }
+        return removed
+    }
+
+    /** 对称回收已删除脚本残留的运行历史文件（保留 [existingScriptIds] 对应历史），返回清理个数。 */
+    fun pruneOrphans(existingScriptIds: Set<String>): Int {
+        if (!historyDir.isDirectory) return 0
+        val allowedNames = existingScriptIds
+            .filter { it.isNotBlank() }
+            .map { ScriptLogExporter.sanitizeName(it) }
+            .toSet()
+        var removed = 0
+        val files = historyDir.listFiles { f ->
+            f.isFile && (f.name.endsWith(".json") || f.name.endsWith(".json.tmp"))
+        }.orEmpty()
+        for (file in files) {
+            val baseName = file.name.removeSuffix(".tmp").removeSuffix(".json")
+            if (baseName !in allowedNames) {
+                synchronized(lockFor(baseName)) {
+                    if (file.exists() && file.delete()) {
+                        removed++
+                    }
+                }
+            }
+        }
+        if (removed > 0) notifyChanged()
+        return removed
     }
 
     /** 查询指定脚本的运行历史（按开始时间倒序，最新在前）。 */
@@ -285,12 +325,15 @@ class ScriptRunHistoryStore private constructor(
         )
     }
 
-    /** 清空指定脚本的运行历史记录（与写入严格对称）。 */
+    /** 清空指定脚本的运行历史记录及遗留临时文件（与写入严格对称）。 */
     fun clear(scriptId: String): Boolean {
         if (scriptId.isBlank()) return false
         val deleted = synchronized(lockFor(scriptId)) {
             val file = fileFor(scriptId)
-            if (file.exists()) file.delete() else false
+            val tmp = File(historyDir, "${file.name}.tmp")
+            val deletedTmp = if (tmp.exists()) tmp.delete() else false
+            val deletedMain = if (file.exists()) file.delete() else false
+            deletedMain || deletedTmp
         }
         notifyChanged()
         return deleted
@@ -310,6 +353,8 @@ class ScriptRunHistoryStore private constructor(
         return runCatching {
             val raw = file.readText(Charsets.UTF_8)
             if (raw.isBlank()) emptyList() else json.decodeFromString<List<ScriptRunRecord>>(raw)
+        }.onFailure { err ->
+            Timber.w(err, "Failed to read script run history: %s", file.absolutePath)
         }.getOrDefault(emptyList())
     }
 
@@ -318,15 +363,18 @@ class ScriptRunHistoryStore private constructor(
     }
 
     private fun writeFileLocked(file: File, records: List<ScriptRunRecord>) {
+        val tmp = File(historyDir, "${file.name}.tmp")
         runCatching {
             if (!historyDir.exists()) historyDir.mkdirs()
             val payload = json.encodeToString(records)
-            val tmp = File(historyDir, "${file.name}.tmp")
             tmp.writeText(payload, Charsets.UTF_8)
             if (!tmp.renameTo(file)) {
                 file.writeText(payload, Charsets.UTF_8)
                 tmp.delete()
             }
+        }.onFailure { err ->
+            tmp.delete()
+            Timber.e(err, "Failed to persist script run history: %s", file.absolutePath)
         }
     }
 

@@ -129,6 +129,13 @@ class ScriptSubscriptionManager internal constructor(
     fun listAllRollbackSnapshots(): Map<String, List<ScriptRollbackSnapshot>> =
         snapshotStore.listAllSnapshots()
 
+    /** 删除指定脚本的全部历史回滚快照并同步刷新内存态（脚本删除时对称调用）。 */
+    fun deleteRollbackSnapshots(scriptId: String) {
+        if (scriptId.isBlank()) return
+        snapshotStore.deleteSnapshots(scriptId)
+        refreshRollbackSnapshots()
+    }
+
     private fun refreshRollbackSnapshots() {
         _rollbackSnapshots.value = snapshotStore.listAllSnapshots()
     }
