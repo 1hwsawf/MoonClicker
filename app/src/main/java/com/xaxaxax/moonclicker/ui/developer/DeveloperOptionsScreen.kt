@@ -99,7 +99,11 @@ fun DeveloperOptionsScreen(
                         onCheckedChange = viewModel::setWorkbenchEnabled,
                     )
                     if (uiState.workbenchEnabled) {
-                        WorkbenchAddressInfo(address = uiState.workbenchAddress)
+                        WorkbenchAddressInfo(
+                            address = uiState.workbenchAddress,
+                            httpsAddress = uiState.workbenchHttpsAddress,
+                            tlsFingerprint = uiState.workbenchTlsFingerprint,
+                        )
                         WorkbenchPairingModeSection(
                             uiState = uiState,
                             onStartPairingMode = viewModel::startPairingMode,
@@ -155,24 +159,80 @@ fun DeveloperOptionsScreen(
 }
 
 @Composable
-private fun WorkbenchAddressInfo(address: String?) {
+private fun WorkbenchAddressInfo(
+    address: String?,
+    httpsAddress: String?,
+    tlsFingerprint: String?,
+) {
+    val context = LocalContext.current
+    fun copyText(label: String, value: String, toast: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, value))
+        Toast.makeText(context, toast, Toast.LENGTH_SHORT).show()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
     ) {
         if (address != null) {
+            val httpMcpUrl = "http://$address/mcp"
             Text(
                 text = stringResource(R.string.settings_workbench_address, address),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "Web 调试面板：http://$address/web",
+                text = "MCP (HTTP)：$httpMcpUrl",
                 style = MaterialTheme.typography.bodySmall,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.primary,
             )
+            if (httpsAddress != null) {
+                val httpsMcpUrl = "https://$httpsAddress/mcp"
+                Text(
+                    text = "MCP (HTTPS)：$httpsMcpUrl",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Text(
+                text = "Web 调试面板：http://$address/web",
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(onClick = { copyText("MoonClicker MCP HTTP", httpMcpUrl, "已复制 HTTP MCP 地址") }) {
+                    Text("复制 HTTP MCP")
+                }
+                if (httpsAddress != null) {
+                    val httpsMcpUrl = "https://$httpsAddress/mcp"
+                    TextButton(onClick = { copyText("MoonClicker MCP HTTPS", httpsMcpUrl, "已复制 HTTPS MCP 地址") }) {
+                        Text("复制 HTTPS MCP")
+                    }
+                }
+            }
+            if (httpsAddress != null && !tlsFingerprint.isNullOrBlank()) {
+                val certUrl = "http://$address/tls/cert"
+                Text(
+                    text = "自签名 TLS 证书下载：$certUrl",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "SHA-256 指纹：$tlsFingerprint",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         } else {
             Text(
                 text = stringResource(R.string.settings_workbench_pending),

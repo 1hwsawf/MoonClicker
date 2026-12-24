@@ -318,11 +318,29 @@ class WorkbenchServer @Inject constructor(
     }
 
     private var server: EmbeddedServer<*, *>? = null
+    private var tlsProxy: WorkbenchTlsProxy? = null
+    @Volatile
+    private var activeTlsMaterial: WorkbenchTlsMaterial? = null
+
+    private val tlsCertStore: WorkbenchTlsCertificateStore by lazy {
+        val baseDir = scriptStore.root.parentFile ?: scriptStore.root
+        WorkbenchTlsCertificateStore(File(baseDir, WorkbenchTlsCertificateStore.FILE_NAME))
+    }
 
     private val _address = MutableStateFlow<String?>(null)
 
-    /** 目前監聽的 "ip:port"，供 QR code 配對顯示；server 未啟動時是 null。 */
+    /** 目前監聽的 HTTP "ip:port"，供 QR code 配對與 MCP 連線顯示；server 未啟動時是 null。 */
     val address: StateFlow<String?> = _address.asStateFlow()
+
+    private val _httpsAddress = MutableStateFlow<String?>(null)
+
+    /** 目前監聽的 HTTPS "ip:port"（預設 8788），未啟動或 TLS 代理未就緒時是 null。 */
+    val httpsAddress: StateFlow<String?> = _httpsAddress.asStateFlow()
+
+    private val _tlsFingerprint = MutableStateFlow<String?>(null)
+
+    /** 目前生效的自簽名 TLS 憑證 SHA-256 指紋（冒號分隔十六進位）。 */
+    val tlsFingerprint: StateFlow<String?> = _tlsFingerprint.asStateFlow()
 
     /** @return 是否成功啟動——bind 失敗（例如 port 被佔用）時回傳 false，不讓例外往外拋。 */
     fun start(): Boolean {
@@ -397,11 +415,29 @@ class WorkbenchServer @Inject constructor(
                             override fun clearAll(): Int =
                                 crashLogManager.clearAll()
                         },
+                        tlsInfoProvider = {
+                            val ip = localIpv4Address()
+                            val mat = activeTlsMaterial
+                            val boundHttps = tlsProxy?.takeIf { it.isRunning() }?.boundPort
+                            WorkbenchTlsInfo(
+                                enabled = boundHttps != null && mat != null,
+                                httpPort = PORT,
+                                httpsPort = boundHttps ?: HTTPS_PORT,
+                                sha256Fingerprint = mat?.sha256Fingerprint,
+                                sanIps = mat?.sanIps?.toList().orEmpty(),
+                                mcpHttpUrl = "http://$ip:$PORT/mcp",
+                                mcpHttpsUrl = boundHttps?.let { "https://$ip:$it/mcp" },
+                                certDownloadPath = "/tls/cert",
+                            )
+                        },
+                        tlsPemProvider = { activeTlsMaterial?.pemCertificate },
                         onScriptSourceChanged = { scriptStore.notifySourceChanged() },
                     )
                 },
             ).start(wait = false)
-            _address.value = "${localIpv4Address()}:$PORT" // UI 顯示仍保留實際區網 IP 供參考
+            val lanIp = localIpv4Address()
+            _address.value = "$lanIp:$PORT" // UI 顯示仍保留實際區網 IP 供參考
+            startTlsProxyBestEffort(bindHost = host, lanIp = lanIp)
             true
         } catch (t: Throwable) {
             Timber.e(t, "WorkbenchServer failed to bind port $PORT")
@@ -413,9 +449,44 @@ class WorkbenchServer @Inject constructor(
      * 重新計算目前的區網 IPv4 位址（例如切換 WiFi 網路後）並更新 [address]；server 沒在跑
      * 就不做事——避免在還沒 start() 之前把 address 誤設成一個其實沒人在監聽的位址。
      */
+    private fun startTlsProxyBestEffort(bindHost: String, lanIp: String) {
+        runCatching {
+            val material = tlsCertStore.getOrCreate(lanIp)
+            val proxy = WorkbenchTlsProxy(
+                bindHost = bindHost,
+                httpsPort = HTTPS_PORT,
+                upstreamHost = "127.0.0.1",
+                upstreamPort = PORT,
+                tlsMaterial = material,
+            )
+            val boundPort = proxy.start()
+            tlsProxy?.stop()
+            tlsProxy = proxy
+            activeTlsMaterial = material
+            _httpsAddress.value = "$lanIp:$boundPort"
+            _tlsFingerprint.value = material.sha256Fingerprint
+            Timber.i("WorkbenchServer HTTPS TLS proxy listening on %s:%d (SHA-256=%s)", lanIp, boundPort, material.sha256Fingerprint)
+        }.onFailure { err ->
+            Timber.w(err, "WorkbenchServer failed to start HTTPS proxy on port %d; HTTP remains available", HTTPS_PORT)
+            _httpsAddress.value = null
+            _tlsFingerprint.value = null
+        }
+    }
+
     fun refreshAddress() {
         if (server == null) return
-        _address.value = "${localIpv4Address()}:$PORT"
+        val lanIp = localIpv4Address()
+        _address.value = "$lanIp:$PORT"
+        val currentProxy = tlsProxy
+        val currentMaterial = activeTlsMaterial
+        if (currentProxy != null && currentProxy.isRunning()) {
+            if (currentMaterial != null && lanIp in currentMaterial.sanIps) {
+                _httpsAddress.value = "$lanIp:${currentProxy.boundPort}"
+            } else {
+                // 區網 IP 切換後不在既有憑證 SAN 內，自動重建憑證並重啟 HTTPS 代理
+                startTlsProxyBestEffort(bindHost = "0.0.0.0", lanIp = lanIp)
+            }
+        }
     }
 
     /**
@@ -432,6 +503,11 @@ class WorkbenchServer @Inject constructor(
             ?: "127.0.0.1"
 
     fun stop() {
+        tlsProxy?.stop()
+        tlsProxy = null
+        activeTlsMaterial = null
+        _httpsAddress.value = null
+        _tlsFingerprint.value = null
         server?.stop()
         server = null
         _address.value = null
@@ -439,6 +515,7 @@ class WorkbenchServer @Inject constructor(
 
     companion object {
         const val PORT = 8787
+        const val HTTPS_PORT = 8788
     }
 }
 
@@ -591,6 +668,18 @@ data class WorkbenchDeviceInfo(
     val protocolVersion: Int,
 )
 
+@Serializable
+data class WorkbenchTlsInfo(
+    val enabled: Boolean,
+    val httpPort: Int,
+    val httpsPort: Int,
+    val sha256Fingerprint: String? = null,
+    val sanIps: List<String> = emptyList(),
+    val mcpHttpUrl: String? = null,
+    val mcpHttpsUrl: String? = null,
+    val certDownloadPath: String = "/tls/cert",
+)
+
 /** 見 `proto/workbench_stream_event.proto` 的 `ProtocolVersion`。 */
 val WORKBENCH_PROTOCOL_VERSION: Int = ProtocolVersion.PROTOCOL_VERSION_CURRENT.value
 
@@ -632,6 +721,14 @@ fun Application.workbenchModule(
     crashReportController: CrashReportController? = null,
     displayPreflightController: DisplayPreflightController? = null,
     auditStore: McpAuditStore? = null,
+    tlsInfoProvider: () -> WorkbenchTlsInfo = {
+        WorkbenchTlsInfo(
+            enabled = false,
+            httpPort = WorkbenchServer.PORT,
+            httpsPort = WorkbenchServer.HTTPS_PORT,
+        )
+    },
+    tlsPemProvider: () -> String? = { null },
     onScriptSourceChanged: (String) -> Unit = {},
 ) {
     install(WebSockets)
@@ -649,7 +746,7 @@ fun Application.workbenchModule(
     if (authStore != null) {
         intercept(ApplicationCallPipeline.Plugins) {
             val path = call.request.path()
-            if (path != "/pair" && path != "/pair/token" && path != "/health" && path != "/auth/status" && path != "/web" && path != "/web/") {
+            if (path != "/pair" && path != "/pair/token" && path != "/health" && path != "/auth/status" && path != "/web" && path != "/web/" && path != "/tls/info" && path != "/tls/cert") {
                 val authHeader = call.request.headers["Authorization"]?.trim()
                 val tokenFromHeader = when {
                     authHeader.isNullOrEmpty() -> null
@@ -684,6 +781,23 @@ fun Application.workbenchModule(
     routing {
         get("/health") {
             call.respondText("OK")
+        }
+
+        get("/tls/info") {
+            call.respondText(Json.encodeToString(tlsInfoProvider()), ContentType.Application.Json)
+        }
+
+        get("/tls/cert") {
+            val pem = tlsPemProvider()
+            if (pem.isNullOrBlank()) {
+                call.respondText("HTTPS certificate not available", status = HttpStatusCode.NotFound)
+            } else {
+                call.response.header(
+                    HttpHeaders.ContentDisposition,
+                    "attachment; filename=\"moonclicker-workbench.pem\"",
+                )
+                call.respondText(pem, ContentType.parse("application/x-pem-file"), HttpStatusCode.OK)
+            }
         }
 
         get("/auth/status") {

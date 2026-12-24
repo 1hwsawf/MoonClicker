@@ -60,8 +60,12 @@ data class SettingsUiState(
     /** 空字串代表跟隨系統語言。 */
     val appLanguage: String = "",
     val workbenchEnabled: Boolean = false,
-    /** Server 目前監聽的 "ip:port"，供 QR code 配對顯示；未啟動或還沒 bind 完成時是 null。 */
+    /** Server 目前監聽的 HTTP "ip:port"，供 QR code 配對與 MCP 顯示；未啟動或還沒 bind 完成時是 null。 */
     val workbenchAddress: String? = null,
+    /** Server 目前監聽的 HTTPS "ip:port"（預設 8788）；未啟動或 TLS 代理未啟用時是 null。 */
+    val workbenchHttpsAddress: String? = null,
+    /** 目前生效的自簽名 TLS 憑證 SHA-256 指紋。 */
+    val workbenchTlsFingerprint: String? = null,
     /** 腳本跑在 UserService 上，停掉服務會把它一起帶走。 */
     val isScriptRunning: Boolean = false,
     val isPairingActive: Boolean = false,
@@ -167,8 +171,12 @@ class SettingsViewModel @Inject constructor(
     private val workbenchCombinedState = combine(
         appSettings.workbenchEnabled,
         workbenchServer.address,
+        workbenchServer.httpsAddress,
+        workbenchServer.tlsFingerprint,
         authState,
-    ) { enabled, address, auth -> Triple(enabled, address, auth) }
+    ) { enabled, address, httpsAddress, tlsFingerprint, auth ->
+        WorkbenchCombinedHolder(enabled, address, httpsAddress, tlsFingerprint, auth)
+    }
 
     private val generalSettingsState = combine(
         appSettings.autoOpenFullscreen,
@@ -248,7 +256,10 @@ class SettingsViewModel @Inject constructor(
         localState,
         generalSettingsState,
         workbenchCombinedState,
-    ) { (status, scriptRunning), permissions, local, general, (workbenchEnabled, workbenchAddress, auth) ->
+    ) { (status, scriptRunning), permissions, local, general, wb ->
+        val workbenchEnabled = wb.enabled
+        val workbenchAddress = wb.address
+        val auth = wb.auth
         SettingsUiState(
             shizukuStatus = status,
             hasNotificationPermission = permissions.hasNotification,
@@ -280,6 +291,8 @@ class SettingsViewModel @Inject constructor(
             isScriptRunning = scriptRunning,
             workbenchEnabled = workbenchEnabled,
             workbenchAddress = workbenchAddress,
+            workbenchHttpsAddress = wb.httpsAddress,
+            workbenchTlsFingerprint = wb.tlsFingerprint,
             isPairingActive = auth.active,
             pairingPin = auth.pin,
             pairingUrl = if (auth.active && workbenchAddress != null && auth.oneTimeToken != null) {
@@ -606,4 +619,12 @@ private data class PairingStateHolder(
     val expiry: Long,
     val bruteForce: Boolean,
     val tokensCount: Int,
+)
+
+private data class WorkbenchCombinedHolder(
+    val enabled: Boolean,
+    val address: String?,
+    val httpsAddress: String?,
+    val tlsFingerprint: String?,
+    val auth: PairingStateHolder,
 )

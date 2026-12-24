@@ -12,6 +12,7 @@
         <exclude domain="file" path="crash_logs" />
         <exclude domain="file" path="mcp_audit.jsonl" />
         <exclude domain="file" path="floating_screenshots" />
+        <exclude domain="file" path="workbench_tls.p12" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="workbench_auth.xml" />
@@ -20,5 +21,6 @@
         <exclude domain="file" path="crash_logs" />
         <exclude domain="file" path="mcp_audit.jsonl" />
         <exclude domain="file" path="floating_screenshots" />
+        <exclude domain="file" path="workbench_tls.p12" />
     </device-transfer>
 </data-extraction-rules>

@@ -886,3 +886,13 @@
   - `demo-http-webhook-sync`：`http.get`/`http.post` + `cjson` 远程配置拉取、电量状态采集、Webhook 推送与 Keystore 加密 `api_token` 演示。
 - **扩展契约测试 (`BundledExamplesTest.kt`)**：自动扫描全仓 `examples/` 目录，逐一执行 `LuaSyntaxChecker` Lua 5.4 静态语法预检、`BundledExamples.read` 元数据解析与 `ScriptArchive.import` 端到端导入验证。
 - **质量门禁**：全量四道门禁 PASS（JVM 单元测试 406/406 通过，6 份内置示例 ZIP 打包进 Debug APK 通过）。
+
+### 2026-12-24 — `v1.1.73` (`VERSION_CODE=75`)：MCP / Workbench 双栈支持 HTTP + HTTPS (TLS 1.2/1.3)
+- **背景与目标**：在 100% 保留原有 HTTP 8787 端口兼容性的前提下，为 MCP 服务及 Workbench 全路由新增原生 HTTPS/TLS 支持，满足现代 MCP 客户端与远程加密传输需求。
+- **核心改动**：
+  1. 新增零第三方依赖自签名 X.509 v3 证书仓库 `WorkbenchTlsCertificateStore.kt`：纯标准库生成 RSA-2048 + SHA256withRSA 证书（自动写入 `DNS:localhost`、`IP:127.0.0.1` 及当前局域网 IPv4 SAN），以 PKCS#12 原子落盘至 `files/workbench_tls.p12`，局域网 IP 变更或过期/损坏时自动重建。
+  2. 新增本地 TLS 1.2/1.3 反向代理终结器 `WorkbenchTlsProxy.kt`：在 `8788` 端口完成 TLS 握手并全双工透明转发至本机 `127.0.0.1:8787`，使 `/mcp`、`/web`、`/pair`、REST 与 `wss://` 全路由同时支持 HTTP 与 HTTPS。
+  3. 集成至 `WorkbenchServer.kt`：对称启停 `tlsProxy`，暴露 `httpsAddress` 与 `tlsFingerprint` 状态流；新增免鉴权 `GET /tls/info`（JSON 元数据）与 `GET /tls/cert`（PEM 证书下载）；Wi-Fi IP 切换时通过 `refreshAddress()` 自动校验 SAN 并刷新证书。
+  4. 更新 `SettingsViewModel.kt` 与 `DeveloperOptionsScreen.kt`：展示 HTTP/HTTPS 双栈 MCP 地址、一键复制按钮、自签名 PEM 下载地址及 SHA-256 指纹。
+  5. 在 `data_extraction_rules.xml` 与 `backup_rules.xml` 中排除 `workbench_tls.p12`，防止 TLS 私钥被云备份或跨机迁移。
+- **验证结果**：新增 `WorkbenchHttpsMcpTest`（2 项端到端测试，含严格证书 Pin 校验与 HTTP/HTTPS 双栈 `/mcp` `initialize`/`tools/list` 互通验证）；`scripts/verify_gates.sh` 全部 4 道质量门禁通过（`:app` `408/408` 通过，0 失败）。

@@ -10,4 +10,5 @@
     <exclude domain="file" path="crash_logs" />
     <exclude domain="file" path="mcp_audit.jsonl" />
     <exclude domain="file" path="floating_screenshots" />
+    <exclude domain="file" path="workbench_tls.p12" />
 </full-backup-content>
