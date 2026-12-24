@@ -1,6 +1,8 @@
 package com.xaxaxax.moonclicker.core
 
 import android.content.Context
+import com.xaxaxax.moonclicker.script.PersistentLogStore
+import com.xaxaxax.moonclicker.script.SafePath
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -61,11 +63,20 @@ sealed interface ComponentOpState {
 @Singleton
 class CustomComponentManager private constructor(
     val rootDir: File,
+    private val logStore: PersistentLogStore? = null,
 ) {
     @Inject
-    constructor(@ApplicationContext context: Context) : this(
+    constructor(
+        @ApplicationContext context: Context,
+        logStore: PersistentLogStore,
+    ) : this(
         File(context.getExternalFilesDir(null) ?: context.filesDir, "components"),
+        logStore = logStore,
     )
+
+    private fun logEvent(tag: String, message: String) {
+        logStore?.appendSystem(COMPONENT_LOG_ID, tag, message)
+    }
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -307,7 +318,8 @@ class CustomComponentManager private constructor(
 
     /** 将指定组件完整打包导出为 ZIP。 */
     suspend fun exportToZip(componentId: String, output: OutputStream): Result<Int> = withContext(Dispatchers.IO) {
-        val dir = File(rootDir, componentId)
+        val dir = resolveComponentDir(componentId)
+            ?: return@withContext Result.failure(IllegalArgumentException("非法组件 ID：$componentId"))
         if (!dir.isDirectory) {
             return@withContext Result.failure(IllegalArgumentException("组件目录不存在：$componentId"))
         }
@@ -326,10 +338,26 @@ class CustomComponentManager private constructor(
         }
     }
 
-    /** 删除指定自定义组件并清理目录。 */
+    /** 校验并解析组件目录，拦截空 ID、路径分隔符与目录穿越。 */
+    fun resolveComponentDir(componentId: String): File? {
+        val clean = componentId.trim()
+        if (clean.isEmpty() || clean == "." || clean == ".." || clean.contains('/') || clean.contains('\\')) {
+            return null
+        }
+        val resolved = runCatching { SafePath.resolve(rootDir, clean) }.getOrNull() ?: return null
+        return if (resolved.canonicalFile == rootDir.canonicalFile) null else resolved
+    }
+
+    /** 删除指定自定义组件并清理目录；不存在或非法 ID 返回 false，成功删除记录持久化日志。 */
     fun delete(componentId: String): Boolean {
-        val dir = File(rootDir, componentId)
-        val ok = !dir.exists() || dir.deleteRecursively()
+        val dir = resolveComponentDir(componentId) ?: return false
+        if (!dir.exists()) return false
+        val ok = dir.deleteRecursively()
+        if (ok) {
+            logEvent("COMPONENT_DELETE", "deleted custom component id=${componentId.trim()}")
+        } else {
+            logEvent("COMPONENT_DELETE_FAIL", "failed to delete custom component id=${componentId.trim()}")
+        }
         refresh()
         return ok
     }
@@ -484,6 +512,9 @@ class CustomComponentManager private constructor(
     companion object {
         private const val METADATA_FILE = ".component_meta.json"
 
-        fun forDirectory(dir: File): CustomComponentManager = CustomComponentManager(dir)
+        const val COMPONENT_LOG_ID = "_system_components"
+
+        fun forDirectory(dir: File, logStore: PersistentLogStore? = null): CustomComponentManager =
+            CustomComponentManager(dir, logStore = logStore)
     }
 }

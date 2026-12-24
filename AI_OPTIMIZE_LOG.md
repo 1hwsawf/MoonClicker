@@ -1092,3 +1092,11 @@
   - 在 `WorkbenchServer`、`WorkbenchMcpRoutes` 与 `McpAuditAndErrors` 新增对称 MCP 工具 `add_subscription`、`remove_subscription`、`rollback_subscription_script`（含 `SafePath` 路径穿越拦截），在 `list_subscriptions` 输出可用回滚快照摘要，并将三者接入 `McpAuditStore.AUDITED_WRITE_TOOLS` 与 `SUBSCRIPTION` 审计分类。
   - 新增 `WorkbenchSubscriptionMcpTest` 端到端契约单测，并更新 `McpSchemaContractTest` 对称性断言与 `docs/mcp-schema-snapshot.json`（52 个工具）。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 04:55 (+09:00) — v1.1.95 (VERSION_CODE=97) [AUD-B9]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B9 [P1] 扩展组件与内置引擎安全路径校验、持久化日志与 MCP 观测闭环**。
+- **交付内容**：
+  - 修复 `CustomComponentManager.exportToZip`/`delete` 缺少 `SafePath` 校验与删除不存在目录返回 `true` 的缺陷，新增统一持久化日志通道 `COMPONENT_LOG_ID = "_system_components"`。
+  - 在 `WorkbenchServer` 注入 `PikafishNnueManager` 与 `CustomComponentManager`，新增 `ExtensionsController` 与对称 MCP 工具 `list_components`、`delete_component`，并接入 `McpAuditStore.AUDITED_WRITE_TOOLS` 与 `COMPONENT` 审计分类。
+  - 新增 `WorkbenchComponentsMcpTest` 端到端契约单测，并同步更新 `McpSchemaContractTest` 与 `docs/mcp-schema-snapshot.json`（54 个工具）。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。

@@ -173,6 +173,18 @@ class McpSchemaContractTest {
                         )
                 },
                 auditStore = auditStore,
+                extensionsController = object : ExtensionsController {
+                    override fun snapshot(): ExtensionsSnapshot = ExtensionsSnapshot(
+                        ocrState = "not_installed",
+                        ocrThreads = 4,
+                        pikafishState = "not_installed",
+                        pikafishSizeBytes = 0L,
+                        pikafishVerified = false,
+                        pikafishPartialBytes = 0L,
+                        customComponents = emptyList(),
+                    )
+                    override fun deleteCustomComponent(componentId: String): Boolean = false
+                },
                 bootAutoStartController = object : BootAutoStartController {
                     private val snap = BootAutoStartSnapshot(
                         enabled = false,
@@ -259,6 +271,7 @@ class McpSchemaContractTest {
                 "set_boot_autostart" to "cancel_boot_autostart",
                 "add_subscription" to "remove_subscription",
                 "sync_subscription" to "rollback_subscription_script",
+                "list_components" to "delete_component",
             )
             for ((a, b) in requiredPairs) {
                 assertTrue("Symmetry violation: missing '$a'", a in seenNames)

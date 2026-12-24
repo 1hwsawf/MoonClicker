@@ -7,7 +7,12 @@ import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.core.CrashLogEntry
 import com.xaxaxax.moonclicker.core.CrashLogManager
 import com.xaxaxax.moonclicker.core.CrashReportKind
+import com.xaxaxax.moonclicker.core.CustomComponent
+import com.xaxaxax.moonclicker.core.CustomComponentManager
 import com.xaxaxax.moonclicker.core.OcrManager
+import com.xaxaxax.moonclicker.core.PikafishNnueManager
+import com.xaxaxax.moonclicker.core.PikafishNnueState
+import com.xaxaxax.moonclicker.ocr.OcrPackState
 import com.xaxaxax.moonclicker.overlay.FloatingScreenshotStore
 import com.xaxaxax.moonclicker.overlay.OverlayMirrorCoordinator
 import com.xaxaxax.moonclicker.overlay.OverlayMirrorState
@@ -199,6 +204,22 @@ data class BootAutoStartSnapshot(
 )
 
 /** 开机自动启动配置读写与对称取消控制器（UI 与 MCP 共享同一份状态与持久化）。 */
+/** 扩展组件与内置引擎（OCR / 皮卡鱼 NNUE / 自定义插件）统一只读快照与管理控制器。 */
+data class ExtensionsSnapshot(
+    val ocrState: String,
+    val ocrThreads: Int,
+    val pikafishState: String,
+    val pikafishSizeBytes: Long,
+    val pikafishVerified: Boolean,
+    val pikafishPartialBytes: Long,
+    val customComponents: List<CustomComponent>,
+)
+
+interface ExtensionsController {
+    fun snapshot(): ExtensionsSnapshot
+    fun deleteCustomComponent(componentId: String): Boolean
+}
+
 interface BootAutoStartController {
     fun snapshot(): BootAutoStartSnapshot
     fun updateConfig(
@@ -263,6 +284,8 @@ class WorkbenchServer @Inject constructor(
     private val thumbnailCache: DisplayThumbnailCache,
     private val appSettings: AppSettings,
     private val ocrManager: OcrManager,
+    private val pikafishNnueManager: PikafishNnueManager,
+    private val customComponentManager: CustomComponentManager,
     private val replManager: ReplManager,
     private val floatingScreenshots: FloatingScreenshotStore,
     private val logStore: PersistentLogStore,
@@ -475,6 +498,37 @@ class WorkbenchServer @Inject constructor(
                                 crashLogManager.deleteCrashLog(fileName)
                             override fun clearAll(): Int =
                                 crashLogManager.clearAll()
+                        },
+                        extensionsController = object : ExtensionsController {
+                            override fun snapshot(): ExtensionsSnapshot {
+                                val ocr = ocrManager.packState.value
+                                val ocrLabel = when (ocr) {
+                                    is OcrPackState.Installed -> "installed"
+                                    is OcrPackState.Downloading -> "downloading"
+                                    is OcrPackState.Failed -> "failed:${ocr.reason}"
+                                    is OcrPackState.NotInstalled -> "not_installed"
+                                    else -> ocr.javaClass.simpleName
+                                }
+                                val pf = pikafishNnueManager.state.value
+                                val (pfLabel, pfSize, pfVerified) = when (pf) {
+                                    is PikafishNnueState.Installed -> Triple("installed", pf.sizeBytes, pf.verified)
+                                    is PikafishNnueState.Downloading -> Triple("downloading", pf.bytes, false)
+                                    is PikafishNnueState.Failed -> Triple("failed:${pf.reason}", pf.partialBytes, false)
+                                    is PikafishNnueState.NotInstalled -> Triple("not_installed", 0L, false)
+                                }
+                                return ExtensionsSnapshot(
+                                    ocrState = ocrLabel,
+                                    ocrThreads = ocrManager.effectiveThreads,
+                                    pikafishState = pfLabel,
+                                    pikafishSizeBytes = pfSize,
+                                    pikafishVerified = pfVerified,
+                                    pikafishPartialBytes = pikafishNnueManager.partialDownloadBytes(),
+                                    customComponents = customComponentManager.components.value,
+                                )
+                            }
+
+                            override fun deleteCustomComponent(componentId: String): Boolean =
+                                customComponentManager.delete(componentId)
                         },
                         bootAutoStartController = object : BootAutoStartController {
                             override fun snapshot(): BootAutoStartSnapshot {
@@ -820,6 +874,7 @@ fun Application.workbenchModule(
     displayPreflightController: DisplayPreflightController? = null,
     auditStore: McpAuditStore? = null,
     bootAutoStartController: BootAutoStartController? = null,
+    extensionsController: ExtensionsController? = null,
     calibrationCoordinator: DisplayCalibrationCoordinator? = null,
     tlsInfoProvider: () -> WorkbenchTlsInfo = {
         WorkbenchTlsInfo(
@@ -1059,6 +1114,7 @@ fun Application.workbenchModule(
             auditStore,
             calibrationCoordinator,
             bootAutoStartController,
+            extensionsController,
             onScriptSourceChanged = { id ->
                 fileChanges.tryEmit(ScriptFileChange(id, Script.MAIN_FILE, ScriptFileChangeKind.CHANGED))
                 onScriptSourceChanged(id)

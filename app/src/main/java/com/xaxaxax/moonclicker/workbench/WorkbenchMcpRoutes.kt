@@ -4,6 +4,7 @@ import com.xaxaxax.moonclicker.backend.ChannelFailoverController
 import com.xaxaxax.moonclicker.backend.ChannelHealthSnapshot
 import com.xaxaxax.moonclicker.core.CrashLogManager
 import com.xaxaxax.moonclicker.core.CrashReportKind
+import com.xaxaxax.moonclicker.core.CustomComponentManager
 import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
 import com.xaxaxax.moonclicker.engine.ReplStatus
 import com.xaxaxax.moonclicker.overlay.FloatingScreenshotStore
@@ -102,10 +103,11 @@ fun Route.mcpRoutes(
     auditStore: McpAuditStore? = null,
     calibrationCoordinator: DisplayCalibrationCoordinator? = null,
     bootAutoStartController: BootAutoStartController? = null,
+    extensionsController: ExtensionsController? = null,
     onScriptSourceChanged: (String) -> Unit = {},
     onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
-    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, runHistoryController, crashReportController, displayPreflightController, auditStore, calibrationCoordinator, bootAutoStartController, onScriptSourceChanged, onTemplateChanged)
+    val tools = McpTools(scope, scriptsRoot, scriptRunner, scriptStream, displaySource, repl, floatingScreenshots, logStore, scheduleController, channelHealthController, displayReclaimController, subscriptionController, overlayStateController, systemHealthController, runHistoryController, crashReportController, displayPreflightController, auditStore, calibrationCoordinator, bootAutoStartController, extensionsController, onScriptSourceChanged, onTemplateChanged)
 
     get("/mcp") {
         call.respondText("SSE stream not supported", status = HttpStatusCode.MethodNotAllowed)
@@ -214,6 +216,7 @@ private class McpTools(
     private val auditStore: McpAuditStore? = null,
     private val calibrationCoordinator: DisplayCalibrationCoordinator? = null,
     private val bootAutoStartController: BootAutoStartController? = null,
+    private val extensionsController: ExtensionsController? = null,
     private val onScriptSourceChanged: (String) -> Unit = {},
     private val onTemplateChanged: (scriptId: String, templateName: String, kind: ScriptFileChangeKind) -> Unit = { _, _, _ -> },
 ) {
@@ -1555,6 +1558,62 @@ private class McpTools(
             ) { _ ->
                 auditStore.clear()
                 text("Cleared MCP audit logs")
+            }
+        }
+
+
+        if (extensionsController != null) {
+            tool(
+                "list_components",
+                "Inspect installed extension engines (OCR pack, Pikafish NNUE weights) and custom components, along with recent persisted component logs.",
+                { int("logLines", "Maximum persisted component log lines to include (default 15).") },
+            ) { args ->
+                val limit = (args.int("logLines") ?: 15).coerceIn(1, 100)
+                val snap = extensionsController.snapshot()
+                val recentLogs = logStore?.readLines(CustomComponentManager.COMPONENT_LOG_ID, limit = limit).orEmpty()
+                text(
+                    buildString {
+                        append("ocr: state=${snap.ocrState} threads=${snap.ocrThreads}")
+                        append("\npikafish_nnue: state=${snap.pikafishState} sizeBytes=${snap.pikafishSizeBytes} verified=${snap.pikafishVerified} partialBytes=${snap.pikafishPartialBytes}")
+                        append("\ncustomComponents (${snap.customComponents.size}):")
+                        if (snap.customComponents.isEmpty()) {
+                            append(" none")
+                        } else {
+                            for (c in snap.customComponents) {
+                                append("\n  ${c.id}: name=${c.name} version=${c.version} source=${c.sourceType} files=${c.fileCount} sizeBytes=${c.sizeBytes}")
+                            }
+                        }
+                        if (recentLogs.isNotEmpty()) {
+                            append("\nrecentLogs:")
+                            for (line in recentLogs) append("\n  $line")
+                        }
+                    }
+                )
+            }
+
+            tool(
+                "delete_component",
+                "Delete an installed custom component by id (validated against path traversal) and record the deletion in persisted logs and audit history.",
+                { string("id", "Custom component id to delete.", required = true) },
+            ) { args ->
+                val id = args.requireString("id").trim()
+                if (id.isEmpty() || id == "." || id == ".." || id.contains('/') || id.contains('\\')) {
+                    throw IllegalArgumentException("Invalid component id: $id")
+                }
+                val deleted = extensionsController.deleteCustomComponent(id)
+                if (!deleted) {
+                    throw NoSuchElementException("Custom component not found: $id")
+                }
+                val recentLogs = logStore?.readLines(CustomComponentManager.COMPONENT_LOG_ID, limit = 10).orEmpty()
+                text(
+                    buildString {
+                        append("deleted=$id")
+                        if (recentLogs.isNotEmpty()) {
+                            append("\nrecentLogs:")
+                            for (line in recentLogs) append("\n  $line")
+                        }
+                    }
+                )
             }
         }
 

@@ -1,6 +1,6 @@
 {
     "schemaVersion": 1,
-    "toolCount": 52,
+    "toolCount": 54,
     "tools": [
         {
             "name": "add_subscription",
@@ -78,6 +78,15 @@
                 "w",
                 "x",
                 "y"
+            ]
+        },
+        {
+            "name": "delete_component",
+            "properties": {
+                "id": "string"
+            },
+            "required": [
+                "id"
             ]
         },
         {
@@ -176,6 +185,13 @@
             "name": "inspect_orphan_displays",
             "properties": {
                 "includeAllIdle": "boolean"
+            },
+            "required": []
+        },
+        {
+            "name": "list_components",
+            "properties": {
+                "logLines": "integer"
             },
             "required": []
         },
