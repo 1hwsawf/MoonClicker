@@ -1126,3 +1126,11 @@
   - 在 `ScriptDetailViewModel.delete()` 中改为确认 `store.delete(script)` 成功后，对称级联清理定时规则、置顶标签、运行历史、运行日志与版本回滚快照，杜绝删脚本后孤儿数据残留。
   - 新增 `ScriptLifecycleCleanupTest` 5 项端到端契约单测。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 08:21 (+09:00) — v1.1.99 (VERSION_CODE=101) [AUD-B13]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B13 [P1] 版本快照仓库安全路径校验、回滚解压上限、单条/孤儿回收与启动自愈闭环**。
+- **交付内容**：
+  - 在 `ScriptVersionSnapshotStore` 新增 `resolveSnapshotZip` 统一经 `SafePath.resolve` 校验快照文件名，拦截被篡改的 `../` `snapshotId`；在 `rollbackToSnapshot` 增加 `MAX_SNAPSHOT_ENTRIES=1000` 与 `MAX_SNAPSHOT_BYTES=128MB` 流式解压上限及 `closeEntry` 保障；修复 `saveHistoryLocked` 写盘失败残留 `.tmp`。
+  - 补齐对称 API `deleteSnapshot(scriptId, snapshotId)`、`cleanupOrphanTemps()` 与 `pruneOrphans(existingScriptIds)`，并在 `ScriptSubscriptionManager` 暴露 `deleteRollbackSnapshot` 且于 `recoverInterruptedUpdates()` 自动清理快照孤儿临时文件并记录 `RECOVERY` 日志。
+  - 新增 `ScriptVersionSnapshotSecurityTest` 4 项安全与清理契约单测。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。

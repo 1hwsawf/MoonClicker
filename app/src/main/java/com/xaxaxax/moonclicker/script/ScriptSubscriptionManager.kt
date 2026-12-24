@@ -129,6 +129,16 @@ class ScriptSubscriptionManager internal constructor(
     fun listAllRollbackSnapshots(): Map<String, List<ScriptRollbackSnapshot>> =
         snapshotStore.listAllSnapshots()
 
+    /** 删除指定脚本的单条历史回滚快照并同步刷新内存态。 */
+    fun deleteRollbackSnapshot(scriptId: String, snapshotId: String): Boolean {
+        if (scriptId.isBlank() || snapshotId.isBlank()) return false
+        val removed = snapshotStore.deleteSnapshot(scriptId, snapshotId)
+        if (removed) {
+            refreshRollbackSnapshots()
+        }
+        return removed
+    }
+
     /** 删除指定脚本的全部历史回滚快照并同步刷新内存态（脚本删除时对称调用）。 */
     fun deleteRollbackSnapshots(scriptId: String) {
         if (scriptId.isBlank()) return
@@ -173,6 +183,10 @@ class ScriptSubscriptionManager internal constructor(
             if (records.any { it.restored }) {
                 onScriptsChanged()
             }
+        }
+        val cleanedTemps = snapshotStore.cleanupOrphanTemps()
+        if (cleanedTemps > 0) {
+            logEvent("RECOVERY", "已清理 $cleanedTemps 个快照遗留临时文件")
         }
         return records
     }

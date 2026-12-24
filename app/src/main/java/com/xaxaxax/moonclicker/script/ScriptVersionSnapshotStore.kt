@@ -149,7 +149,7 @@ class ScriptVersionSnapshotStore(
             history.add(0, record)
             while (history.size > MAX_SNAPSHOTS_PER_SCRIPT) {
                 val dropped = history.removeAt(history.lastIndex)
-                File(scriptSnapDir, "${dropped.snapshotId}.zip").delete()
+                resolveSnapshotZip(scriptSnapDir, dropped.snapshotId)?.delete()
             }
             saveHistoryLocked(scriptSnapDir, history)
             record
@@ -161,7 +161,7 @@ class ScriptVersionSnapshotStore(
         val scriptSnapDir = SafePath.resolve(snapshotsRoot, safeId) ?: return emptyList()
         return synchronized(lock) {
             loadHistoryLocked(scriptSnapDir).filter { snap ->
-                File(scriptSnapDir, "${snap.snapshotId}.zip").isFile
+                resolveSnapshotZip(scriptSnapDir, snap.snapshotId)?.isFile == true
             }
         }
     }
@@ -174,7 +174,7 @@ class ScriptVersionSnapshotStore(
             ?.sortedBy { it.name }
             ?.forEach { dir ->
                 val items = loadHistoryLocked(dir).filter { snap ->
-                    File(dir, "${snap.snapshotId}.zip").isFile
+                    resolveSnapshotZip(dir, snap.snapshotId)?.isFile == true
                 }
                 if (items.isNotEmpty()) {
                     out[dir.name] = items
@@ -192,6 +192,8 @@ class ScriptVersionSnapshotStore(
         snapshotId: String? = null,
         scriptsRoot: File,
         logStore: PersistentLogStore? = null,
+        maxEntries: Int = MAX_SNAPSHOT_ENTRIES,
+        maxExtractBytes: Long = MAX_SNAPSHOT_BYTES,
     ): Result<ScriptRollbackResult> {
         val safeId = ScriptArchive.sanitizeId(scriptId)
         val scriptSnapDir = SafePath.resolve(snapshotsRoot, safeId)
@@ -206,7 +208,8 @@ class ScriptVersionSnapshotStore(
             }
         } ?: return Result.failure(NoSuchElementException("未找到脚本 $safeId 的可回滚快照"))
 
-        val zipFile = File(scriptSnapDir, "${targetSnap.snapshotId}.zip")
+        val zipFile = resolveSnapshotZip(scriptSnapDir, targetSnap.snapshotId)
+            ?: return Result.failure(SecurityException("非法快照路径: ${targetSnap.snapshotId}"))
         if (!zipFile.isFile) {
             return Result.failure(NoSuchElementException("回滚快照文件已丢失: ${targetSnap.snapshotId}"))
         }
@@ -216,20 +219,39 @@ class ScriptVersionSnapshotStore(
         stagingDir.mkdirs()
         try {
             var restoredFiles = 0
-            ZipInputStream(zipFile.inputStream()).use { zip ->
-                var entry: ZipEntry? = zip.nextEntry
-                while (entry != null) {
-                    val dest = SafePath.resolve(stagingDir, entry.name)
-                        ?: throw IllegalArgumentException("快照包含不安全路径: ${entry.name}")
-                    if (entry.isDirectory) {
-                        dest.mkdirs()
-                    } else {
-                        dest.parentFile?.mkdirs()
-                        dest.outputStream().use { out -> zip.copyTo(out) }
-                        restoredFiles++
+            var entryCount = 0
+            var totalBytes = 0L
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            ZipInputStream(zipFile.inputStream().buffered()).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    try {
+                        entryCount++
+                        if (entryCount > maxEntries) {
+                            throw SecurityException("快照条目数超过安全上限（>$maxEntries）")
+                        }
+                        val dest = SafePath.resolve(stagingDir, entry.name)
+                            ?: throw SecurityException("快照包含不安全路径: ${entry.name}")
+                        if (entry.isDirectory) {
+                            dest.mkdirs()
+                        } else {
+                            dest.parentFile?.mkdirs()
+                            dest.outputStream().use { out ->
+                                while (true) {
+                                    val read = zip.read(buffer)
+                                    if (read <= 0) break
+                                    totalBytes += read
+                                    if (totalBytes > maxExtractBytes) {
+                                        throw SecurityException("快照解压体积超过安全上限（>$maxExtractBytes 字节）")
+                                    }
+                                    out.write(buffer, 0, read)
+                                }
+                            }
+                            restoredFiles++
+                        }
+                    } finally {
+                        zip.closeEntry()
                     }
-                    zip.closeEntry()
-                    entry = zip.nextEntry
                 }
             }
 
@@ -279,6 +301,24 @@ class ScriptVersionSnapshotStore(
         }
     }
 
+    /** 对称清理指定脚本的单条历史快照，返回是否存在并被移除。 */
+    fun deleteSnapshot(scriptId: String, snapshotId: String): Boolean {
+        if (scriptId.isBlank() || snapshotId.isBlank()) return false
+        val safeId = ScriptArchive.sanitizeId(scriptId)
+        val scriptSnapDir = SafePath.resolve(snapshotsRoot, safeId) ?: return false
+        val zipFile = resolveSnapshotZip(scriptSnapDir, snapshotId) ?: return false
+        return synchronized(lock) {
+            val history = loadHistoryLocked(scriptSnapDir)
+            val remaining = history.filterNot { it.snapshotId == snapshotId }
+            val removedFromHistory = remaining.size != history.size
+            val removedFile = if (zipFile.exists()) zipFile.delete() else false
+            if (removedFromHistory) {
+                saveHistoryLocked(scriptSnapDir, remaining)
+            }
+            removedFromHistory || removedFile
+        }
+    }
+
     /** 对称清理指定脚本的全部历史快照。 */
     fun deleteSnapshots(scriptId: String) {
         val safeId = ScriptArchive.sanitizeId(scriptId)
@@ -286,6 +326,39 @@ class ScriptVersionSnapshotStore(
         synchronized(lock) {
             scriptSnapDir.deleteRecursively()
         }
+    }
+
+    /** 清理中断遗留的快照临时文件（`*.tmp`），返回清理个数。 */
+    fun cleanupOrphanTemps(): Int = synchronized(lock) {
+        if (!snapshotsRoot.isDirectory) return 0
+        var removed = 0
+        snapshotsRoot.walkTopDown()
+            .filter { it.isFile && it.name.endsWith(".tmp") }
+            .forEach { tmp ->
+                if (tmp.delete()) removed++
+            }
+        removed
+    }
+
+    /** 回收已删除脚本残留的快照目录（保留 [existingScriptIds]），返回清理目录个数。 */
+    fun pruneOrphans(existingScriptIds: Set<String>): Int = synchronized(lock) {
+        if (!snapshotsRoot.isDirectory) return 0
+        val allowed = existingScriptIds
+            .filter { it.isNotBlank() }
+            .map { ScriptArchive.sanitizeId(it) }
+            .toSet()
+        var removed = 0
+        snapshotsRoot.listFiles()
+            ?.filter { it.isDirectory && it.name !in allowed }
+            ?.forEach { dir ->
+                if (dir.deleteRecursively()) removed++
+            }
+        removed
+    }
+
+    private fun resolveSnapshotZip(scriptSnapDir: File, snapshotId: String): File? {
+        if (snapshotId.isBlank() || '/' in snapshotId || '\\' in snapshotId) return null
+        return SafePath.resolve(scriptSnapDir, "$snapshotId.zip")
     }
 
     private fun loadHistoryLocked(scriptSnapDir: File): List<ScriptRollbackSnapshot> {
@@ -301,10 +374,10 @@ class ScriptVersionSnapshotStore(
     }
 
     private fun saveHistoryLocked(scriptSnapDir: File, list: List<ScriptRollbackSnapshot>) {
+        val tmp = File(scriptSnapDir, "$HISTORY_FILE.tmp")
         runCatching {
             scriptSnapDir.mkdirs()
             val target = File(scriptSnapDir, HISTORY_FILE)
-            val tmp = File(scriptSnapDir, "$HISTORY_FILE.tmp")
             val payload = json.encodeToString(list)
             tmp.writeText(payload, Charsets.UTF_8)
             if (!tmp.renameTo(target)) {
@@ -312,12 +385,15 @@ class ScriptVersionSnapshotStore(
                 tmp.delete()
             }
         }.onFailure { err ->
+            tmp.delete()
             Timber.w(err, "Failed to save snapshot history in %s", scriptSnapDir.name)
         }
     }
 
     companion object {
         const val MAX_SNAPSHOTS_PER_SCRIPT = 5
+        const val MAX_SNAPSHOT_ENTRIES = 1_000
+        const val MAX_SNAPSHOT_BYTES = 128L * 1024L * 1024L
         private const val HISTORY_FILE = "history.json"
 
         fun collectTrackedFiles(dir: File): List<Pair<String, File>> {
