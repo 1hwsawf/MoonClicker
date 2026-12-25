@@ -1150,3 +1150,11 @@
   - 加固 `CrashLogManager`：移除 `readCrashLog`/`parseEntry` 静默吞异常（补齐 `Timber.w`），修复 `writeAtomically` 失败残留 `.tmp`，升级 `deleteCrashLog` 同步删除 `.log.tmp`，新增 `cleanupOrphanTemps()` 并接入 `pruneOldFiles()`。
   - 新增 `AuthAndCrashSecurityTest` 并发防重放与路径安全契约单测。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 11:21 (+09:00) — v1.1.102 (VERSION_CODE=104) [AUD-B16]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B16 [P1] MCP 审计日志落盘容错/敏感脱敏扩充与 TLS 证书对称清理闭环**。
+- **交付内容**：
+  - 加固 `McpAuditStore`：`record`/`readRecent` 补齐 `Timber` 容错降级，防止磁盘异常阻断 MCP 正常返回或坏行导致读取崩溃；`rewriteLocked` 异常时删除 `.tmp`；`clear()` 同步清理 `.jsonl.tmp` 并新增 `cleanupOrphanTemps()`；扩充 `REDACTED_KEYS` 覆盖 `apikey`/`api_key`/`bearer`/`cookie`/`privatekey`/`private_key`/`passphrase`。
+  - 加固 `WorkbenchTlsCertificateStore`：写盘失败清理敏感 `.p12.tmp`，新增对称 `clearCertificate()` 与 `cleanupOrphanTemps()`（在 `getOrCreate`/`regenerate` 自动清理遗留 `.tmp`）。
+  - 新增 `AuditAndTlsStoreSecurityTest` 契约单测。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。

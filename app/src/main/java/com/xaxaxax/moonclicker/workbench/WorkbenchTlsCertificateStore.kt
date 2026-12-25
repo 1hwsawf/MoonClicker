@@ -52,14 +52,33 @@ class WorkbenchTlsCertificateStore(
     private val lock = Any()
 
     fun getOrCreate(lanIpv4: String? = null): WorkbenchTlsMaterial = synchronized(lock) {
+        cleanupOrphanTempsLocked()
         val targetIps = buildTargetIps(lanIpv4)
         loadExistingLocked(targetIps)?.let { return it }
         return generateAndPersistLocked(targetIps)
     }
 
     fun regenerate(lanIpv4: String? = null): WorkbenchTlsMaterial = synchronized(lock) {
+        cleanupOrphanTempsLocked()
         val targetIps = buildTargetIps(lanIpv4)
         generateAndPersistLocked(targetIps)
+    }
+
+    /** 对称清理已持久化的 TLS 证书文件及遗留临时文件。 */
+    fun clearCertificate(): Boolean = synchronized(lock) {
+        val deletedTmp = cleanupOrphanTempsLocked() > 0
+        val deletedMain = keyStoreFile.exists() && keyStoreFile.delete()
+        deletedMain || deletedTmp
+    }
+
+    /** 清理证书写入中断遗留的 `.tmp` 临时文件，返回清理个数。 */
+    fun cleanupOrphanTemps(): Int = synchronized(lock) {
+        cleanupOrphanTempsLocked()
+    }
+
+    private fun cleanupOrphanTempsLocked(): Int {
+        val tmp = File(keyStoreFile.parentFile ?: return 0, "${keyStoreFile.name}.tmp")
+        return if (tmp.isFile && tmp.delete()) 1 else 0
     }
 
     private fun buildTargetIps(lanIpv4: String?): Set<String> {
@@ -120,15 +139,16 @@ class WorkbenchTlsCertificateStore(
         ks.load(null, DEFAULT_PASSWORD)
         ks.setKeyEntry(KEY_ALIAS, keyPair.private, DEFAULT_PASSWORD, arrayOf(cert))
 
+        val tmp = File(keyStoreFile.parentFile, "${keyStoreFile.name}.tmp")
         runCatching {
             keyStoreFile.parentFile?.mkdirs()
-            val tmp = File(keyStoreFile.parentFile, "${keyStoreFile.name}.tmp")
             tmp.outputStream().use { ks.store(it, DEFAULT_PASSWORD) }
             if (!tmp.renameTo(keyStoreFile)) {
                 keyStoreFile.outputStream().use { ks.store(it, DEFAULT_PASSWORD) }
                 tmp.delete()
             }
         }.onFailure { err ->
+            tmp.delete()
             Timber.w(err, "Failed to persist workbench_tls.p12 (continuing in-memory)")
         }
 

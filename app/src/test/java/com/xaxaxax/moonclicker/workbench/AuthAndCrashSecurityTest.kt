@@ -56,7 +56,8 @@ class AuthAndCrashSecurityTest {
             assertEquals(64, issuedToken.length)
             assertTrue(issuedToken.all { it in '0'..'9' || it in 'a'..'f' })
             assertTrue(store.isValidToken(issuedToken))
-            assertFalse(store.isValidToken(issuedToken.dropLast(1) + "0"))
+            val tampered = issuedToken.dropLast(1) + if (issuedToken.endsWith('0')) '1' else '0'
+            assertFalse(store.isValidToken(tampered))
             assertFalse(store.isValidToken(null))
             assertFalse(store.isValidToken("   "))
 
@@ -133,7 +134,7 @@ class AuthAndCrashSecurityTest {
         val passthroughCipher = object : SecretCipher {
             override val isHardwareBackedOrActive: Boolean = false
             override fun isEncrypted(value: String): Boolean = false
-            override fun encrypt(plainText: String): String = plainText
+            override fun encrypt(plaintext: String): String = plaintext
             override fun decrypt(storedValue: String): String = storedValue
         }
         return WorkbenchAuthStore(context, passthroughCipher)

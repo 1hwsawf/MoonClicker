@@ -14,6 +14,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import timber.log.Timber
 
 /**
  * 标准化 MCP 错误码，随 `isError = true` 一并返回给调用方（保留原始文本兼容旧客户端）。
@@ -116,10 +117,14 @@ class McpAuditStore private constructor(
             detail = detail.take(MAX_DETAIL_CHARS),
         )
         synchronized(lock) {
-            auditFile.parentFile?.mkdirs()
-            val line = json.encodeToString(entry)
-            auditFile.appendText(line + "\n", Charsets.UTF_8)
-            trimIfNeededLocked()
+            runCatching {
+                auditFile.parentFile?.mkdirs()
+                val line = json.encodeToString(entry)
+                auditFile.appendText(line + "\n", Charsets.UTF_8)
+                trimIfNeededLocked()
+            }.onFailure { err ->
+                Timber.e(err, "Failed to persist MCP audit record for %s", tool)
+            }
         }
         return entry
     }
@@ -133,11 +138,16 @@ class McpAuditStore private constructor(
         val filter = toolFilter?.trim()?.takeIf { it.isNotEmpty() }
         synchronized(lock) {
             if (!auditFile.isFile) return emptyList()
-            val all = auditFile.readLines(Charsets.UTF_8)
+            val rawLines = runCatching { auditFile.readLines(Charsets.UTF_8) }
+                .onFailure { Timber.w(it, "Failed to read MCP audit log: %s", auditFile.name) }
+                .getOrDefault(emptyList())
+            val all = rawLines
                 .asReversed()
                 .mapNotNull { line ->
                     if (line.isBlank()) return@mapNotNull null
-                    runCatching { json.decodeFromString<McpAuditRecord>(line) }.getOrNull()
+                    runCatching { json.decodeFromString<McpAuditRecord>(line) }
+                        .onFailure { Timber.w(it, "Skipping malformed MCP audit JSONL entry") }
+                        .getOrNull()
                 }
             return all
                 .asSequence()
@@ -150,10 +160,24 @@ class McpAuditStore private constructor(
         }
     }
 
-    /** 对称清空持久化审计文件。 */
+    /** 对称清空持久化审计文件及遗留临时文件。 */
     fun clear(): Boolean = synchronized(lock) {
+        val tmp = auditFile.parentFile?.let { File(it, "${auditFile.name}.tmp") }
+        if (tmp != null && tmp.exists()) {
+            tmp.delete()
+        }
         if (!auditFile.exists()) return@synchronized true
         auditFile.delete()
+    }
+
+    /** 清理裁剪中断遗留的 `*.tmp` 临时审计文件，返回清理个数。 */
+    fun cleanupOrphanTemps(): Int = synchronized(lock) {
+        val parent = auditFile.parentFile ?: return@synchronized 0
+        if (!parent.isDirectory) return@synchronized 0
+        var removed = 0
+        parent.listFiles { f -> f.isFile && f.name.endsWith(".tmp") }
+            ?.forEach { if (it.delete()) removed++ }
+        removed
     }
 
     private fun trimIfNeededLocked() {
@@ -183,10 +207,15 @@ class McpAuditStore private constructor(
         val parent = auditFile.parentFile ?: return
         parent.mkdirs()
         val tmp = File(parent, "${auditFile.name}.tmp")
-        tmp.writeText(lines.joinToString("\n") + "\n", Charsets.UTF_8)
-        if (!tmp.renameTo(auditFile)) {
-            auditFile.writeText(lines.joinToString("\n") + "\n", Charsets.UTF_8)
+        try {
+            tmp.writeText(lines.joinToString("\n") + "\n", Charsets.UTF_8)
+            if (!tmp.renameTo(auditFile)) {
+                auditFile.writeText(lines.joinToString("\n") + "\n", Charsets.UTF_8)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
             tmp.delete()
+            throw t
         }
     }
 
@@ -199,7 +228,7 @@ class McpAuditStore private constructor(
         private const val MAX_DETAIL_CHARS = 240
         private const val MAX_VALUE_CHARS = 64
 
-        private val REDACTED_KEYS = setOf("pngbase64", "token", "password", "secret", "authorization")
+        private val REDACTED_KEYS = setOf("pngbase64", "token", "password", "secret", "authorization", "apikey", "api_key", "bearer", "cookie", "privatekey", "private_key", "passphrase")
         private val TRUNCATED_KEYS = setOf("code", "content", "source")
 
         /** 需要默认落盘审计的关键写操作/高影响 MCP 工具集合。 */
