@@ -1205,3 +1205,8 @@
 - **原子落盘与防 OOM**：`PUT /scripts/{id}/files/*` 改用 `.tmp` 原子写盘并实施 `32MB` 有界流读取（超限返回 `413`），`WorkbenchVisionRoutes` 模板上传同步实施 `16MB` 上限保护。
 - **生命周期对称与可观测性**：`WorkbenchReplRoutes` 新增 `POST /repl/close-all`，`WorkbenchServer.stop()` 同步触发 `replManager.closeAll()` 防租约泄露；`WorkbenchService` 补齐网络回调与 mDNS 幂等注册及 `Timber.w` 异常观测。
 - **验证**：新增 `WorkbenchScriptRoutesSecurityTest` 5 项契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。
+
+### v1.1.109 (2026-12-25) — AUD-B23 TLS 反向代理并发上限/有界回收与串流边界加固
+- **TLS 代理防耗尽与无阻塞回收**：`WorkbenchTlsProxy` 升级为有界 `ThreadPoolExecutor` + 并发连接上限（默认 64），在 `acceptLoop` 提交前无竞态登记 `activeSockets` 并处理 `RejectedExecutionException`，下行转发关闭等待增加 2s 有界超时防线程长期挂死，新增连接计数观测与 `awaitTermination`。
+- **串流与手势边界修复**：`WorkbenchDisplayRoutes` 的 H.264 WebSocket 显式重抛 `CancellationException`，`MirrorGesture.toLogical` 防护零/负尺寸崩溃；`WorkbenchStreamSupport` 安全编码 `NaN`/`Infinity` 非有限浮点。
+- **验证**：新增 `WorkbenchTlsProxyAndStreamResilienceTest` 3 项端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。

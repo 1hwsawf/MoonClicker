@@ -9,8 +9,14 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Collections
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
@@ -27,9 +33,14 @@ class WorkbenchTlsProxy(
     private val upstreamHost: String = "127.0.0.1",
     private val upstreamPort: Int,
     private val tlsMaterial: WorkbenchTlsMaterial,
+    private val maxConcurrentConnections: Int = DEFAULT_MAX_CONCURRENT_CONNECTIONS,
+    private val shutdownJoinTimeoutMs: Long = DEFAULT_SHUTDOWN_JOIN_TIMEOUT_MS,
 ) {
     private val running = AtomicBoolean(false)
     private val activeSockets: MutableSet<Socket> = Collections.synchronizedSet(HashSet())
+    private val activeConnectionCount = AtomicInteger(0)
+    private val acceptedConnections = AtomicLong(0)
+    private val rejectedConnections = AtomicLong(0)
 
     @Volatile
     private var serverSocket: SSLServerSocket? = null
@@ -41,6 +52,12 @@ class WorkbenchTlsProxy(
         get() = serverSocket?.localPort ?: -1
 
     fun isRunning(): Boolean = running.get()
+
+    fun activeConnections(): Int = activeConnectionCount.get()
+
+    fun totalAcceptedConnections(): Long = acceptedConnections.get()
+
+    fun totalRejectedConnections(): Long = rejectedConnections.get()
 
     fun start(): Int {
         if (!running.compareAndSet(false, true)) {
@@ -60,9 +77,16 @@ class WorkbenchTlsProxy(
                 }
             }
             serverSocket = srv
-            val pool = Executors.newCachedThreadPool { r ->
-                Thread(r, "workbench-tls-proxy").apply { isDaemon = true }
-            }
+            val cap = maxConcurrentConnections.coerceAtLeast(1)
+            val maxThreads = (cap * 2 + 2).coerceAtLeast(4)
+            val pool = ThreadPoolExecutor(
+                0,
+                maxThreads,
+                30L,
+                TimeUnit.SECONDS,
+                SynchronousQueue(),
+                { r -> Thread(r, "workbench-tls-proxy").apply { isDaemon = true } },
+            )
             executor = pool
             pool.execute { acceptLoop(srv, pool) }
             srv.localPort
@@ -80,11 +104,17 @@ class WorkbenchTlsProxy(
         val snapshot = synchronized(activeSockets) { activeSockets.toList() }
         snapshot.forEach { closeQuietly(it) }
         activeSockets.clear()
-        executor?.shutdownNow()
+        val pool = executor
         executor = null
+        if (pool != null) {
+            pool.shutdownNow()
+            runCatching { pool.awaitTermination(1, TimeUnit.SECONDS) }
+                .onFailure { Timber.w(it, "WorkbenchTlsProxy executor termination interrupted") }
+        }
     }
 
     private fun acceptLoop(srv: SSLServerSocket, pool: ExecutorService) {
+        val cap = maxConcurrentConnections.coerceAtLeast(1)
         while (running.get() && !srv.isClosed) {
             val client = try {
                 srv.accept() as SSLSocket
@@ -94,13 +124,40 @@ class WorkbenchTlsProxy(
                 }
                 break
             }
-            pool.execute { handleClient(client, pool) }
+            if (!running.get()) {
+                closeQuietly(client)
+                break
+            }
+            val current = activeConnectionCount.incrementAndGet()
+            if (current > cap) {
+                activeConnectionCount.decrementAndGet()
+                rejectedConnections.incrementAndGet()
+                Timber.w("WorkbenchTlsProxy rejected connection: active=%d exceeds cap=%d", current - 1, cap)
+                closeQuietly(client)
+                continue
+            }
+            activeSockets.add(client)
+            if (!running.get()) {
+                activeSockets.remove(client)
+                activeConnectionCount.decrementAndGet()
+                closeQuietly(client)
+                break
+            }
+            acceptedConnections.incrementAndGet()
+            try {
+                pool.execute { handleClient(client, pool) }
+            } catch (e: RejectedExecutionException) {
+                activeSockets.remove(client)
+                activeConnectionCount.decrementAndGet()
+                rejectedConnections.incrementAndGet()
+                Timber.w(e, "WorkbenchTlsProxy worker pool rejected connection")
+                closeQuietly(client)
+            }
         }
     }
 
     private fun handleClient(client: SSLSocket, pool: ExecutorService) {
         var upstream: Socket? = null
-        activeSockets.add(client)
         try {
             client.tcpNoDelay = true
             client.soTimeout = HANDSHAKE_TIMEOUT_MS
@@ -114,6 +171,9 @@ class WorkbenchTlsProxy(
             }
             upstream = backend
             activeSockets.add(backend)
+            if (!running.get()) {
+                return
+            }
 
             // 双向流转发：backend -> client 在子线程运行，client -> backend 在当前线程运行
             val downFuture = pool.submit {
@@ -124,7 +184,15 @@ class WorkbenchTlsProxy(
                 pumpStream(client.getInputStream(), backend.getOutputStream())
             } finally {
                 runCatching { backend.shutdownOutput() }
-                runCatching { downFuture.get() }
+                try {
+                    downFuture.get(shutdownJoinTimeoutMs.coerceAtLeast(50L), TimeUnit.MILLISECONDS)
+                } catch (_: TimeoutException) {
+                    downFuture.cancel(true)
+                    closeQuietly(backend)
+                    closeQuietly(client)
+                } catch (_: Throwable) {
+                    downFuture.cancel(true)
+                }
             }
         } catch (t: Throwable) {
             if (running.get()) {
@@ -135,6 +203,7 @@ class WorkbenchTlsProxy(
             closeQuietly(client)
             upstream?.let { activeSockets.remove(it) }
             activeSockets.remove(client)
+            activeConnectionCount.decrementAndGet()
         }
     }
 
@@ -158,6 +227,8 @@ class WorkbenchTlsProxy(
     }
 
     companion object {
+        const val DEFAULT_MAX_CONCURRENT_CONNECTIONS = 64
+        const val DEFAULT_SHUTDOWN_JOIN_TIMEOUT_MS = 2_000L
         private const val HANDSHAKE_TIMEOUT_MS = 10_000
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val IDLE_TIMEOUT_MS = 120_000

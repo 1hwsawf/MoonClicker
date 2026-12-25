@@ -17,6 +17,7 @@ import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -122,6 +123,8 @@ fun Route.displayRoutes(displaySource: DisplaySource, shizukuManager: ShizukuMan
                 sink.h264Flow.collect { nalu ->
                     send(Frame.Binary(true, nalu))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.e(e, "H264 WebSocket error")
                 close(CloseReason(CloseReason.Codes.INTERNAL_ERROR, "H.264 encoder failed: ${e.message ?: e.javaClass.simpleName}"))
@@ -142,6 +145,7 @@ data class MirrorGesture(val points: List<List<Double>>, val durationMs: Long) {
 
     /** 攤平成 multiTouchSwipe 要的 [x1, y1, x2, y2, ...]；tap 補成同一點的兩次。 */
     fun toLogical(width: Int, height: Int): IntArray {
+        if (width <= 0 || height <= 0) return IntArray(0)
         val pixels = points.flatMap { (x, y) ->
             listOf((x * width).toInt().coerceIn(0, width - 1), (y * height).toInt().coerceIn(0, height - 1))
         }

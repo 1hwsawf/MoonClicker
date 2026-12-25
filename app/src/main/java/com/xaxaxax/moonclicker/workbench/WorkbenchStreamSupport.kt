@@ -57,7 +57,8 @@ private fun dataEvent(scriptId: String, previous: Map<String, Any>?, current: Ma
     }
 
 private fun Any.toStructValue(): Any = when (this) {
-    is Double, is Boolean, is String -> this
+    is Double -> if (this.isFinite()) this else toString()
+    is Boolean, is String -> this
     else -> toString()
 }
 
