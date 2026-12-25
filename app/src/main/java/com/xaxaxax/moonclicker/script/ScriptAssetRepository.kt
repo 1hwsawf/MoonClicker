@@ -71,7 +71,9 @@ object ScriptAssetRepository {
             .filter { it.isFile }
             .mapNotNull { file ->
                 val mime = mimeTypeFor(file.name) ?: return@mapNotNull null
-                val rel = rootPath.relativize(file.canonicalFile.toPath()).toString().replace('\\', '/')
+                val canonicalPath = file.canonicalFile.toPath()
+                if (!canonicalPath.startsWith(rootPath)) return@mapNotNull null
+                val rel = rootPath.relativize(canonicalPath).toString().replace('\\', '/')
                 val roi = templates[rel]?.roi ?: templates[file.name]?.roi
                 ScriptAssetInfo(
                     scriptId = scriptId,
@@ -130,7 +132,7 @@ object ScriptAssetRepository {
      * 安全写入脚本模板 PNG 与 `templates.json` ROI 元数据（与 [TemplateStore.write] 严格对齐）。
      * - 校验文件名不含路径分隔符与 `..` 且为 `.png`；
      * - 校验 ROI 宽高 > 0 且坐标非负；
-     * - 默认 `overwrite = false` 遇同名冲突明确报错；显式 `overwrite = true` 时先清理旧模板再原子写入。
+     * - 默认 `overwrite = false` 遇同名冲突明确报错；显式 `overwrite = true` 时原子覆盖图片与元数据，避免先删后写的数据丢失窗口。
      */
     fun writeTemplate(
         scriptsRoot: File,
@@ -153,17 +155,7 @@ object ScriptAssetRepository {
             return Result.failure(IllegalStateException("Template exceeds ${MAX_ASSET_BYTES / (1024 * 1024)}MB limit"))
         }
 
-        if (overwrite) {
-            when (val del = TemplateStore.delete(scriptDir, cleanName)) {
-                is TemplateStore.DeleteResult.Failed -> return Result.failure(IllegalStateException(del.reason))
-                is TemplateStore.DeleteResult.Deleted, TemplateStore.DeleteResult.NotFound -> {
-                    val orphan = SafePath.resolve(scriptDir, cleanName)
-                    if (orphan != null && orphan.isFile) orphan.delete()
-                }
-            }
-        }
-
-        return when (val res = TemplateStore.write(scriptDir, cleanName, roi, pngBytes)) {
+        return when (val res = TemplateStore.write(scriptDir, cleanName, roi, pngBytes, overwrite = overwrite)) {
             is TemplateStore.WriteResult.Written -> Result.success(
                 ScriptAssetInfo(
                     scriptId = scriptId,
@@ -214,6 +206,13 @@ object ScriptAssetRepository {
         val scriptDir = resolveScriptDir(scriptsRoot, scriptId)
             ?: return Result.failure(IllegalArgumentException("Script not found: $scriptId"))
         return TemplateStore.cleanupOrphans(scriptDir, dryRun = dryRun, pruneStaleMeta = pruneStaleMeta)
+    }
+
+    /** 清理脚本目录内因异常中断残留的 `.tmp` 临时文件，返回删除文件数。 */
+    fun cleanupOrphanTemps(scriptsRoot: File, scriptId: String): Result<Int> {
+        val scriptDir = resolveScriptDir(scriptsRoot, scriptId)
+            ?: return Result.failure(IllegalArgumentException("Script not found: $scriptId"))
+        return Result.success(TemplateStore.cleanupOrphanTemps(scriptDir))
     }
 
     private fun validateTemplateName(scriptDir: File, rawName: String): Result<String> {

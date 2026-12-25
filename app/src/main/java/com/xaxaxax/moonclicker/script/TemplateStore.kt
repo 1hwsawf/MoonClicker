@@ -5,6 +5,7 @@ import java.io.IOException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import timber.log.Timber
 
 /** `roi` 的形狀，依 ADR-0013（docs/adr/0013-templates-are-logical-space.md）一律是邏輯座標。 */
 @Serializable
@@ -39,7 +40,9 @@ data class OrphanCleanupReport(
  */
 object TemplateStore {
     const val META_FILE = "templates.json"
+    private const val TMP_SUFFIX = ".tmp"
 
+    private val ioLock = Any()
     private val json = Json { prettyPrint = true }
     private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "bmp")
 
@@ -50,27 +53,48 @@ object TemplateStore {
     }
 
     /**
-     * 把裁切完的 PNG bytes 與 [roi] 存進 [scriptDir]：新增模板圖片本身，加上 `templates.json`
-     * 裡新增的一筆。已存在同名模板回 [WriteResult.Conflict]——見 #72 story 8，不靜默覆蓋。
+     * 把裁切完的 PNG bytes 與 [roi] 存進 [scriptDir]：新增或覆盖模板圖片本身，加上 `templates.json`
+     * 裡對應的一筆。預設 `overwrite = false` 遇已存在同名模板回 [WriteResult.Conflict]——見 #72 story 8，不靜默覆蓋。
      * `templates.json` 現有內容解析失敗回 [WriteResult.Failed]，不拿半份資料去蓋掉一份
      * 可能還記著其他模板 roi 的檔案（見 #72 story 9：失敗要失敗得大聲）。
      */
-    fun write(scriptDir: File, name: String, roi: TemplateRoi, pngBytes: ByteArray): WriteResult {
+    fun write(
+        scriptDir: File,
+        name: String,
+        roi: TemplateRoi,
+        pngBytes: ByteArray,
+        overwrite: Boolean = false,
+    ): WriteResult = synchronized(ioLock) {
+        if (name.isBlank()) {
+            return WriteResult.Failed("Template name is blank")
+        }
+        val imageFile = SafePath.resolve(scriptDir, name)
+            ?: return WriteResult.Failed("Invalid template path: $name")
         val metaFile = File(scriptDir, META_FILE)
         val existing = readExisting(metaFile)
             ?: return WriteResult.Failed("Could not parse existing $META_FILE")
 
-        val imageFile = File(scriptDir, name)
-        if (existing.containsKey(name) || imageFile.exists()) {
+        val existedBefore = existing.containsKey(name) || imageFile.exists()
+        if (!overwrite && existedBefore) {
             return WriteResult.Conflict(name)
         }
 
+        val imageExistedBefore = imageFile.isFile
         return try {
-            imageFile.writeBytes(pngBytes)
+            imageFile.parentFile?.mkdirs()
+            writeBytesAtomically(imageFile, pngBytes)
             val updated = existing + (name to TemplateEntry(roi))
-            metaFile.writeText(json.encodeToString(updated))
+            try {
+                writeTextAtomically(metaFile, json.encodeToString(updated))
+            } catch (e: IOException) {
+                if (!imageExistedBefore && imageFile.isFile && !imageFile.delete()) {
+                    Timber.w("Failed to rollback new template image after meta write failure: %s", imageFile.name)
+                }
+                throw e
+            }
             WriteResult.Written(imageFile, metaFile)
         } catch (e: IOException) {
+            Timber.w(e, "Failed to write template %s in %s", name, scriptDir.name)
             WriteResult.Failed(e.message ?: "Failed to write template")
         }
     }
@@ -81,7 +105,9 @@ object TemplateStore {
      * meta 檔在這裡不用大聲失敗——呼叫端看到空清單，改用 [write] 存新模板時才會踩到
      * 壞掉的 `templates.json` 並被擋下來）。
      */
-    fun list(scriptDir: File): Map<String, TemplateEntry> = readExisting(File(scriptDir, META_FILE)) ?: emptyMap()
+    fun list(scriptDir: File): Map<String, TemplateEntry> = synchronized(ioLock) {
+        readExisting(File(scriptDir, META_FILE)) ?: emptyMap()
+    }
 
     sealed interface DeleteResult {
         data object Deleted : DeleteResult
@@ -94,7 +120,12 @@ object TemplateStore {
      * `templates.json` 裡回 [DeleteResult.NotFound]（圖片檔可能還在但沒有 meta 紀錄，
      * 視為「這個模板不存在」，孤兒檔案請走 [cleanupOrphans] 顯式掃描與清理）。
      */
-    fun delete(scriptDir: File, name: String): DeleteResult {
+    fun delete(scriptDir: File, name: String): DeleteResult = synchronized(ioLock) {
+        if (name.isBlank()) {
+            return DeleteResult.Failed("Template name is blank")
+        }
+        val imageFile = SafePath.resolve(scriptDir, name)
+            ?: return DeleteResult.Failed("Invalid template path: $name")
         val metaFile = File(scriptDir, META_FILE)
         val existing = readExisting(metaFile)
             ?: return DeleteResult.Failed("Could not parse existing $META_FILE")
@@ -103,12 +134,18 @@ object TemplateStore {
         }
 
         return try {
-            val imageFile = File(scriptDir, name)
-            if (imageFile.isFile) imageFile.delete()
             val updated = existing - name
-            metaFile.writeText(json.encodeToString(updated))
+            writeTextAtomically(metaFile, json.encodeToString(updated))
+            if (imageFile.isFile && !imageFile.delete()) {
+                Timber.w("Failed to delete template image file: %s", imageFile.name)
+            }
+            val imageTmp = File(imageFile.parentFile ?: scriptDir, "${imageFile.name}$TMP_SUFFIX")
+            if (imageTmp.isFile && !imageTmp.delete()) {
+                Timber.w("Failed to delete stale template tmp file: %s", imageTmp.name)
+            }
             DeleteResult.Deleted
         } catch (e: IOException) {
+            Timber.w(e, "Failed to delete template %s in %s", name, scriptDir.name)
             DeleteResult.Failed(e.message ?: "Failed to delete template")
         }
     }
@@ -132,7 +169,14 @@ object TemplateStore {
             scriptDir.walkTopDown()
                 .filter { it.isFile && it.extension.equals("lua", ignoreCase = true) }
                 .forEach { luaFile ->
-                    runCatching { append(luaFile.readText(Charsets.UTF_8)).append('\n') }
+                    runCatching {
+                        val canonical = luaFile.canonicalFile.toPath()
+                        if (canonical.startsWith(rootPath)) {
+                            append(luaFile.readText(Charsets.UTF_8)).append('\n')
+                        }
+                    }.onFailure { err ->
+                        Timber.w(err, "Failed to read lua source while scanning orphan templates: %s", luaFile.name)
+                    }
                 }
         }
 
@@ -140,7 +184,9 @@ object TemplateStore {
         val orphans = scriptDir.walkTopDown()
             .filter { it.isFile && it.extension.lowercase() in IMAGE_EXTENSIONS }
             .mapNotNull { file ->
-                val rel = rootPath.relativize(file.canonicalFile.toPath()).toString().replace('\\', '/')
+                val canonicalPath = file.canonicalFile.toPath()
+                if (!canonicalPath.startsWith(rootPath)) return@mapNotNull null
+                val rel = rootPath.relativize(canonicalPath).toString().replace('\\', '/')
                 val inMeta = rel in registeredKeys || file.name in registeredKeys
                 if (inMeta) return@mapNotNull null
                 val referencedInLua = luaCombinedSource.contains(rel) || luaCombinedSource.contains(file.name)
@@ -175,7 +221,7 @@ object TemplateStore {
         scriptDir: File,
         dryRun: Boolean = false,
         pruneStaleMeta: Boolean = true,
-    ): Result<OrphanCleanupReport> {
+    ): Result<OrphanCleanupReport> = synchronized(ioLock) {
         val scan = scanOrphans(scriptDir).getOrElse { return Result.failure(it) }
         if (dryRun) return Result.success(scan)
 
@@ -194,6 +240,7 @@ object TemplateStore {
                 deleted.add(orphan.name)
                 reclaimed += size
             } else {
+                Timber.w("Failed to delete orphan template image: %s", orphan.name)
                 failed.add(orphan.name)
             }
         }
@@ -205,12 +252,15 @@ object TemplateStore {
                 ?: return Result.failure(IllegalStateException("Could not parse existing $META_FILE"))
             val updated = existing - scan.staleMetaEntries.toSet()
             try {
-                metaFile.writeText(json.encodeToString(updated))
+                writeTextAtomically(metaFile, json.encodeToString(updated))
                 pruned.addAll(scan.staleMetaEntries)
             } catch (e: IOException) {
+                Timber.w(e, "Failed to prune stale template metadata in %s", scriptDir.name)
                 return Result.failure(IllegalStateException(e.message ?: "Failed to prune stale metadata"))
             }
         }
+
+        cleanupOrphanTempsLocked(scriptDir)
 
         return Result.success(
             OrphanCleanupReport(
@@ -225,14 +275,71 @@ object TemplateStore {
         )
     }
 
+    /** 清理 [scriptDir] 中因崩溃/异常中断残留的模板相关 `.tmp` 临时文件，返回删除数量。 */
+    fun cleanupOrphanTemps(scriptDir: File): Int = synchronized(ioLock) {
+        cleanupOrphanTempsLocked(scriptDir)
+    }
+
+    private fun cleanupOrphanTempsLocked(scriptDir: File): Int {
+        if (!scriptDir.isDirectory) return 0
+        val rootPath = scriptDir.canonicalFile.toPath()
+        var removed = 0
+        scriptDir.walkTopDown()
+            .filter { it.isFile && it.name.endsWith(TMP_SUFFIX, ignoreCase = true) }
+            .forEach { file ->
+                val canonical = runCatching { file.canonicalFile.toPath() }.getOrNull() ?: return@forEach
+                if (!canonical.startsWith(rootPath)) return@forEach
+                if (file.delete()) {
+                    removed++
+                } else {
+                    Timber.w("Failed to delete orphan temp file in %s: %s", scriptDir.name, file.name)
+                }
+            }
+        return removed
+    }
+
+    private fun writeBytesAtomically(target: File, bytes: ByteArray) {
+        val parent = target.parentFile ?: throw IOException("Missing parent directory for ${target.path}")
+        parent.mkdirs()
+        val tmp = File(parent, "${target.name}$TMP_SUFFIX")
+        try {
+            tmp.writeBytes(bytes)
+            replaceFile(tmp, target)
+        } catch (e: IOException) {
+            if (tmp.exists() && !tmp.delete()) {
+                Timber.w("Failed to remove leftover tmp file: %s", tmp.name)
+            }
+            throw e
+        }
+    }
+
+    private fun writeTextAtomically(target: File, text: String) {
+        writeBytesAtomically(target, text.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun replaceFile(tmp: File, target: File) {
+        if (tmp.renameTo(target)) return
+        if (target.exists() && !target.delete()) {
+            throw IOException("Failed to replace existing file: ${target.name}")
+        }
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            if (!tmp.delete()) {
+                Timber.w("Failed to delete tmp file after fallback copy: %s", tmp.name)
+            }
+        }
+    }
+
     /** 沒有 `templates.json` 視為空 map（第一個模板），讀不動、解不動視為壞掉（回 null）。 */
     private fun readExisting(metaFile: File): Map<String, TemplateEntry>? {
         if (!metaFile.isFile) return emptyMap()
         return try {
-            json.decodeFromString<Map<String, TemplateEntry>>(metaFile.readText())
+            json.decodeFromString<Map<String, TemplateEntry>>(metaFile.readText(Charsets.UTF_8))
         } catch (e: SerializationException) {
+            Timber.w(e, "Failed to parse %s", metaFile.path)
             null
         } catch (e: IOException) {
+            Timber.w(e, "Failed to read %s", metaFile.path)
             null
         }
     }

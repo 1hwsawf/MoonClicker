@@ -1158,3 +1158,12 @@
   - 加固 `WorkbenchTlsCertificateStore`：写盘失败清理敏感 `.p12.tmp`，新增对称 `clearCertificate()` 与 `cleanupOrphanTemps()`（在 `getOrCreate`/`regenerate` 自动清理遗留 `.tmp`）。
   - 新增 `AuditAndTlsStoreSecurityTest` 契约单测。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 12:23 (+09:00) — v1.1.103 (VERSION_CODE=105) [AUD-B17]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B17 [P1] 模板与脚本资源/变量仓库路径安全、原子落盘、并发互斥与孤儿临时清理闭环**。
+- **交付内容**：
+  - 加固 `TemplateStore`：`write`/`delete` 强制经 `SafePath.resolve` 阻止路径穿越（含被篡改的 `templates.json` 键）；引入 `ioLock` 互斥锁与原子 `.tmp` 落盘（元数据写失败自动回滚新图并清理 `.tmp`）；`scanOrphans` 防范符号链接越界并补齐 `Timber.w` 异常观测；支持 `overwrite` 原子替换并新增 `cleanupOrphanTemps()`。
+  - 升级 `ScriptAssetRepository`：`writeTemplate(..., overwrite = true)` 改走 `TemplateStore.write(..., overwrite = true)` 消除先删后写的数据丢失窗口；`listAssets` 过滤越界符号链接；暴露 `cleanupOrphanTemps()`。
+  - 加固 `ScriptVariableRepository`：引入 `ioLock` 消除 UI/MCP 并发修改 `main.lua` 竞态，升级为 `main.lua.tmp` 原子落盘并补齐 `Timber.w` 日志与 `cleanupOrphanTemps()`。
+  - 新增 `TemplateAndVariableStoreSecurityTest` 3 项安全/并发/原子性契约单测。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
