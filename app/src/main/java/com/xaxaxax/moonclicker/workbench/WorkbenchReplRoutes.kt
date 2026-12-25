@@ -33,6 +33,15 @@ interface ReplRunner {
     /** 沒有這個 REPL 時回 null。 */
     suspend fun reset(id: String): Result<ReplInfo>?
     suspend fun close(id: String): Boolean
+    /** 对称批量关闭所有打开的 REPL 会话，返回实际关闭数量。 */
+    suspend fun closeAll(): Int {
+        val ids = state.value.map { it.info.id }
+        var closed = 0
+        for (id in ids) {
+            if (close(id)) closed++
+        }
+        return closed
+    }
     suspend fun eval(id: String, code: String, client: String): ReplResult
     fun interrupt(id: String): Boolean
 }
@@ -57,6 +66,10 @@ enum class ReplResultStatus {
 /** `POST /repl/eval` 的回應。 */
 @Serializable
 data class ReplEvalResponse(val status: ReplResultStatus, val output: String)
+
+/** `POST /repl/close-all` 的回應。 */
+@Serializable
+data class ReplCloseAllResponse(val closed: Int)
 
 /** 一個 REPL 的狀態：`GET /repl` 的每一筆，也是 open/reset 的回應。 */
 @Serializable
@@ -99,6 +112,11 @@ fun Route.replRoutes(repl: ReplRunner) {
             return@post
         }
         call.respondOpened(repl.open(body.displayId, scriptId), repl)
+    }
+
+    post("/repl/close-all") {
+        val closed = repl.closeAll()
+        call.respondJson(Json.encodeToString(ReplCloseAllResponse(closed = closed)))
     }
 
     get("/repl/{id}") {

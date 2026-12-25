@@ -17,4 +17,15 @@ object SafePath {
         }
         return target
     }
+
+    /**
+     * 严格校验 [target] 规范路径位于 [root] 目录**内部**（不包含 [root] 自身，且穿透符号链接后不可逃逸）。
+     * 用于单文件写/删/重命名/目录遍历场景，避免 `.` 或越界符号链接误伤脚本根目录。
+     */
+    fun isStrictlyInside(root: File, target: File): Boolean {
+        val rootCanonical = runCatching { root.canonicalPath }.getOrNull() ?: return false
+        val targetCanonical = runCatching { target.canonicalPath }.getOrNull() ?: return false
+        val rootPrefix = if (rootCanonical.endsWith(File.separator)) rootCanonical else rootCanonical + File.separator
+        return targetCanonical.startsWith(rootPrefix)
+    }
 }

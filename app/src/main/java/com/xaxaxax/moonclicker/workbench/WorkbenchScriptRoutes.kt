@@ -19,17 +19,65 @@ import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import timber.log.Timber
+
+internal const val MAX_FILE_UPLOAD_BYTES: Long = 32L * 1024 * 1024
+
+/**
+ * 有界读取上传流，超过 [maxBytes] 时返回 null，避免恶意/超大上传撑爆 JVM 堆内存。
+ */
+internal fun InputStream.readBytesBounded(maxBytes: Long): ByteArray? {
+    val buffer = ByteArray(8192)
+    val out = ByteArrayOutputStream()
+    var total = 0L
+    while (true) {
+        val read = read(buffer)
+        if (read < 0) break
+        total += read
+        if (total > maxBytes) {
+            return null
+        }
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray()
+}
+
+/**
+ * 原子写入字节数组到目标文件：先写同目录 `.tmp`，成功后再原子重命名覆盖；异常时自动清理 `.tmp`。
+ */
+internal fun writeBytesAtomically(target: File, bytes: ByteArray) {
+    val parent = target.parentFile ?: throw IOException("Target has no parent directory: ${target.path}")
+    if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+        throw IOException("Failed to create parent directory: ${parent.path}")
+    }
+    val tmp = File(parent, ".${target.name}.${UUID.randomUUID().toString().take(8)}.tmp")
+    try {
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(target)) {
+            target.writeBytes(bytes)
+            tmp.delete()
+        }
+    } catch (e: IOException) {
+        runCatching { tmp.delete() }
+            .onFailure { Timber.w(it, "Failed to cleanup temp file %s", tmp.name) }
+        throw e
+    }
+}
 
 /** 腳本清單、Script Folder 單檔案讀寫同步、觸發執行，委派給既有的 [ScriptStore]/[ScriptRunner]。 */
 fun Route.scriptRoutes(
     scriptsRoot: File,
     scriptRunner: ScriptRunner,
     fileChanges: MutableSharedFlow<ScriptFileChange>,
+    maxUploadBytes: Long = MAX_FILE_UPLOAD_BYTES,
 ) {
     get("/scripts") {
         val scripts = ScriptStore.scan(scriptsRoot).map { script ->
@@ -57,18 +105,23 @@ fun Route.scriptRoutes(
             )
             return@post
         }
-        val dir = File(scriptsRoot, id)
+        val dir = SafePath.resolve(scriptsRoot, id)?.takeIf { SafePath.isStrictlyInside(scriptsRoot, it) }
+        if (dir == null) {
+            call.respondText("Invalid script id", status = HttpStatusCode.BadRequest)
+            return@post
+        }
         if (dir.exists()) {
             call.respondText("Script already exists: $id", status = HttpStatusCode.Conflict)
             return@post
         }
         try {
             dir.mkdirs()
-            File(dir, Script.MAIN_FILE).writeText("-- $id\n")
-            File(dir, Script.META_FILE).writeText(Json.encodeToString(ScriptMeta(uniqueId = id)))
+            ScriptStore.writeTextAtomically(File(dir, Script.MAIN_FILE), "-- $id\n")
+            ScriptStore.writeTextAtomically(File(dir, Script.META_FILE), Json.encodeToString(ScriptMeta(uniqueId = id)))
             call.respondText("Created", status = HttpStatusCode.Created)
         } catch (e: IOException) {
-            dir.deleteRecursively()
+            Timber.w(e, "Failed to create script %s", id)
+            ScriptStore.safeDeleteScriptDir(scriptsRoot, dir)
             call.respondText(e.message ?: "Failed to create script", status = HttpStatusCode.InternalServerError)
         }
     }
@@ -85,7 +138,7 @@ fun Route.scriptRoutes(
             call.respondText("Script is running", status = HttpStatusCode.Conflict)
             return@delete
         }
-        if (!script.dir.deleteRecursively()) {
+        if (!ScriptStore.safeDeleteScriptDir(scriptsRoot, script.dir)) {
             call.respondText("Failed to delete", status = HttpStatusCode.InternalServerError)
             return@delete
         }
@@ -105,7 +158,11 @@ fun Route.scriptRoutes(
             return@get
         }
         val entries = script.dir.walkTopDown()
-            .filter { it != script.dir }
+            .filter { file ->
+                file != script.dir &&
+                    !file.name.endsWith(".tmp") &&
+                    SafePath.isStrictlyInside(script.dir, file)
+            }
             .map { file ->
                 ScriptTreeEntry(
                     path = file.relativeTo(script.dir).invariantSeparatorsPath,
@@ -129,7 +186,7 @@ fun Route.scriptRoutes(
         }
         val relativePath = call.filePathParam()
         val target = SafePath.resolve(script.dir, relativePath)
-        if (target == null || !target.isFile) {
+        if (target == null || !SafePath.isStrictlyInside(script.dir, target) || !target.isFile) {
             call.respondText("File not found", status = HttpStatusCode.NotFound)
             return@get
         }
@@ -144,7 +201,7 @@ fun Route.scriptRoutes(
         }
         val relativePath = call.filePathParam()
         val target = SafePath.resolve(script.dir, relativePath)
-        if (target == null || relativePath.isBlank()) {
+        if (target == null || relativePath.isBlank() || !SafePath.isStrictlyInside(script.dir, target)) {
             call.respondText("Invalid path", status = HttpStatusCode.BadRequest)
             return@put
         }
@@ -152,9 +209,22 @@ fun Route.scriptRoutes(
             call.respondText("Path is a directory", status = HttpStatusCode.Conflict)
             return@put
         }
+        val bytes = call.receiveStream().use { it.readBytesBounded(maxUploadBytes) }
+        if (bytes == null) {
+            call.respondText(
+                "File exceeds maximum upload size ($maxUploadBytes bytes)",
+                status = HttpStatusCode.PayloadTooLarge,
+            )
+            return@put
+        }
         val existed = target.isFile
-        target.parentFile?.mkdirs()
-        target.writeBytes(call.receiveStream().readBytes())
+        try {
+            writeBytesAtomically(target, bytes)
+        } catch (e: IOException) {
+            Timber.w(e, "Failed to write script file %s/%s", script.id, relativePath)
+            call.respondText(e.message ?: "Failed to write file", status = HttpStatusCode.InternalServerError)
+            return@put
+        }
         fileChanges.tryEmit(
             ScriptFileChange(script.id, relativePath, if (existed) ScriptFileChangeKind.CHANGED else ScriptFileChangeKind.CREATED)
         )
@@ -169,11 +239,16 @@ fun Route.scriptRoutes(
         }
         val relativePath = call.filePathParam()
         val target = SafePath.resolve(script.dir, relativePath)
-        if (target == null || relativePath.isBlank() || !target.exists()) {
+        if (target == null || relativePath.isBlank() || !SafePath.isStrictlyInside(script.dir, target)) {
+            call.respondText("Invalid path", status = HttpStatusCode.BadRequest)
+            return@delete
+        }
+        if (!target.exists()) {
             call.respondText("File not found", status = HttpStatusCode.NotFound)
             return@delete
         }
         if (!target.deleteRecursively()) {
+            Timber.w("Failed to delete script file %s/%s", script.id, relativePath)
             call.respondText("Failed to delete", status = HttpStatusCode.InternalServerError)
             return@delete
         }
@@ -189,7 +264,7 @@ fun Route.scriptRoutes(
         }
         val relativePath = call.filePathParam()
         val target = SafePath.resolve(script.dir, relativePath)
-        if (target == null || relativePath.isBlank()) {
+        if (target == null || relativePath.isBlank() || !SafePath.isStrictlyInside(script.dir, target)) {
             call.respondText("Invalid path", status = HttpStatusCode.BadRequest)
             return@post
         }
@@ -198,7 +273,11 @@ fun Route.scriptRoutes(
             return@post
         }
         val existed = target.isDirectory
-        target.mkdirs()
+        if (!target.mkdirs() && !target.isDirectory) {
+            Timber.w("Failed to mkdir %s/%s", script.id, relativePath)
+            call.respondText("Failed to create directory", status = HttpStatusCode.InternalServerError)
+            return@post
+        }
         if (!existed) {
             fileChanges.tryEmit(ScriptFileChange(script.id, relativePath, ScriptFileChangeKind.CREATED))
         }
@@ -220,8 +299,23 @@ fun Route.scriptRoutes(
         }
         val source = SafePath.resolve(script.dir, body.from)
         val destination = SafePath.resolve(script.dir, body.to)
-        if (source == null || destination == null || !source.exists()) {
+        if (source == null ||
+            destination == null ||
+            !SafePath.isStrictlyInside(script.dir, source) ||
+            !SafePath.isStrictlyInside(script.dir, destination) ||
+            !source.exists()
+        ) {
             call.respondText("Invalid rename request", status = HttpStatusCode.BadRequest)
+            return@post
+        }
+        val sourceCanonical = source.canonicalFile
+        val destCanonical = destination.canonicalFile
+        if (sourceCanonical == destCanonical) {
+            call.respondText("OK")
+            return@post
+        }
+        if (source.isDirectory && SafePath.isStrictlyInside(source, destination)) {
+            call.respondText("Cannot move directory into itself", status = HttpStatusCode.BadRequest)
             return@post
         }
         if (destination.exists() && !body.overwrite) {
@@ -231,6 +325,7 @@ fun Route.scriptRoutes(
         destination.parentFile?.mkdirs()
         if (destination.exists()) destination.deleteRecursively()
         if (!source.renameTo(destination)) {
+            Timber.w("Failed to rename %s/%s -> %s", script.id, body.from, body.to)
             call.respondText("Failed to rename", status = HttpStatusCode.InternalServerError)
             return@post
         }

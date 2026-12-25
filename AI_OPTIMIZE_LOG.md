@@ -1199,3 +1199,9 @@
   - 加固 `ScriptSession`：为实体屏镜像释放（停止/启动中止路径）补齐 `Timber.w` 异常日志。
   - 新增 `ReplManagerLifecycleTest` 3 项路径安全、租约防泄露与系统日志通道保护契约单测。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### v1.1.108 (2026-12-25) — AUD-B22 Workbench 文件路由安全边界、REPL 对称批量关闭与服务停服清理
+- **严格边界与防误删**：`SafePath` 新增 `isStrictlyInside`；`WorkbenchScriptRoutes` 拦截 `DELETE /files/.` 与 `rename` 指向 `.` 误删脚本根目录，修复 `from==to` 覆盖自删与目录移入自身缺陷，`/tree` 过滤 `.tmp` 与越界符号链接，脚本文本创建与删除统一走 `ScriptStore` 原子/安全接口。
+- **原子落盘与防 OOM**：`PUT /scripts/{id}/files/*` 改用 `.tmp` 原子写盘并实施 `32MB` 有界流读取（超限返回 `413`），`WorkbenchVisionRoutes` 模板上传同步实施 `16MB` 上限保护。
+- **生命周期对称与可观测性**：`WorkbenchReplRoutes` 新增 `POST /repl/close-all`，`WorkbenchServer.stop()` 同步触发 `replManager.closeAll()` 防租约泄露；`WorkbenchService` 补齐网络回调与 mDNS 幂等注册及 `Timber.w` 异常观测。
+- **验证**：新增 `WorkbenchScriptRoutesSecurityTest` 5 项契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。

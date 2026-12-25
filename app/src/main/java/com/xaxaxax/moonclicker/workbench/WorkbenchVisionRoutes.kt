@@ -22,6 +22,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /** Vision-test 觸發與模板 CRUD，委派給既有的 [ScriptRunner]/[TemplateStore]。 */
+internal const val MAX_TEMPLATE_UPLOAD_BYTES: Long = 16L * 1024 * 1024
+
 fun Route.visionRoutes(
     scriptsRoot: File,
     scriptRunner: ScriptRunner,
@@ -126,7 +128,14 @@ fun Route.visionRoutes(
             )
             return@put
         }
-        val pngBytes = call.receiveStream().readBytes()
+        val pngBytes = call.receiveStream().use { it.readBytesBounded(MAX_TEMPLATE_UPLOAD_BYTES) }
+        if (pngBytes == null) {
+            call.respondText(
+                "Template exceeds maximum upload size ($MAX_TEMPLATE_UPLOAD_BYTES bytes)",
+                status = HttpStatusCode.PayloadTooLarge,
+            )
+            return@put
+        }
         when (val result = TemplateStore.write(script.dir, name, roi, pngBytes)) {
             is TemplateStore.WriteResult.Written -> {
                 // 這條路徑不是走新的單檔案 API（見上面的 /files/*path），裁切工具直接

@@ -308,6 +308,7 @@ class WorkbenchServer @Inject constructor(
         override suspend fun open(displayId: Int, scriptId: String?) = replManager.open(displayId, scriptId)
         override suspend fun reset(id: String) = replManager.reset(id)
         override suspend fun close(id: String) = replManager.close(id)
+        override suspend fun closeAll(): Int = replManager.closeAll()
         override suspend fun eval(id: String, code: String, client: String) = replManager.eval(id, code, client)
         override fun interrupt(id: String) = replManager.interrupt(id)
     }
@@ -663,6 +664,10 @@ class WorkbenchServer @Inject constructor(
         server?.stop()
         server = null
         _address.value = null
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { replManager.closeAll() }
+                .onFailure { Timber.w(it, "Failed to close active REPL sessions on Workbench stop") }
+        }
     }
 
     companion object {

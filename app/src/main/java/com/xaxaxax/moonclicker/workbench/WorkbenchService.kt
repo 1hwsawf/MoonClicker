@@ -21,6 +21,7 @@ import com.xaxaxax.moonclicker.MoonClickerActivity
 import com.xaxaxax.moonclicker.core.AppSettings
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import timber.log.Timber
 
 /**
  * Script Workbench server 的容器。開關由 Settings 頁手動控制，與 [com.xaxaxax.moonclicker.script.ScriptSession]
@@ -37,6 +38,7 @@ class WorkbenchService : Service() {
 
     private val connectivityManager by lazy { getSystemService<ConnectivityManager>() }
     private val nsdManager by lazy { getSystemService<NsdManager>() }
+    private var networkCallbackRegistered = false
     private var registrationListener: NsdManager.RegistrationListener? = null
 
     // QR code（見 #56）顯示的位址要在切換網路（例如 WiFi 換一個）時跟著更新，不只是
@@ -65,7 +67,7 @@ class WorkbenchService : Service() {
             return START_NOT_STICKY
         }
 
-        connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+        registerNetworkCallbackIfNeeded()
         registerMdnsService()
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -94,34 +96,69 @@ class WorkbenchService : Service() {
     }
 
     override fun onDestroy() {
-        runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+        unregisterNetworkCallbackIfNeeded()
         unregisterMdnsService()
         workbenchServer.stop()
         super.onDestroy()
     }
 
+    private fun registerNetworkCallbackIfNeeded() {
+        if (networkCallbackRegistered) return
+        val cm = connectivityManager ?: return
+        runCatching {
+            cm.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        }.onFailure {
+            Timber.w(it, "Failed to register Workbench network callback")
+        }
+    }
+
+    private fun unregisterNetworkCallbackIfNeeded() {
+        if (!networkCallbackRegistered) return
+        networkCallbackRegistered = false
+        runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+            .onFailure { Timber.w(it, "Failed to unregister Workbench network callback") }
+    }
+
     private fun registerMdnsService() {
+        if (registrationListener != null) return
+        val manager = nsdManager ?: return
         val serviceInfo = NsdServiceInfo().apply {
             serviceName = "MoonClicker (${Build.MODEL})"
             serviceType = "_moonclicker-workbench._tcp"
             port = WorkbenchServer.PORT
         }
         val listener = object : NsdManager.RegistrationListener {
-            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {}
-            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
-            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {}
-            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
+                Timber.d("Workbench mDNS service registered: %s", serviceInfo.serviceName)
+            }
+            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                Timber.w("Workbench mDNS registration failed: code=%d", errorCode)
+                if (registrationListener === this) {
+                    registrationListener = null
+                }
+            }
+            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
+                Timber.d("Workbench mDNS service unregistered: %s", serviceInfo.serviceName)
+            }
+            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                Timber.w("Workbench mDNS unregistration failed: code=%d", errorCode)
+            }
         }
         registrationListener = listener
         runCatching {
-            nsdManager?.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, listener)
+            manager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, listener)
+        }.onFailure {
+            registrationListener = null
+            Timber.w(it, "Failed to register Workbench mDNS service")
         }
     }
 
     private fun unregisterMdnsService() {
         registrationListener?.let { listener ->
-            runCatching { nsdManager?.unregisterService(listener) }
             registrationListener = null
+            runCatching { nsdManager?.unregisterService(listener) }
+                .onFailure { Timber.w(it, "Failed to unregister Workbench mDNS service") }
         }
     }
 
