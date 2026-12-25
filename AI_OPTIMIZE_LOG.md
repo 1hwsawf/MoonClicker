@@ -1240,3 +1240,4 @@
 - **UCI 引擎安全与生命周期闭环**：`UciEngineManager` 补齐最大并发会话上限（`4`）与有界输出队列（`8192` 行）防子进程刷屏 OOM，拦截 `start`/`bestmove`/`command` 中的 `\r`/`\n` 协议注入，并新增 `pruneDeadSessions()` 与 EOF 死会话自动清理。
 - **OCR 模型包安装器原子化与校验**：`OcrPackInstaller` 增加损坏 ZIP 暂存目录清理、`.bak` 备份与失败自动回滚、新增 `hasCompleteFiles()` 完整文件非空校验、`512MB` 下载体积上限、`httpDownload` 协议校验与断流保护、`Timber.w` 观测以及对称 `cleanupOrphanTemps()`。
 - **验证**：新增 `UciAndOcrHardeningTest` 端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁与 `:engine:testDebugUnitTest` 全部通过。
+- **每日自动发版（2026-12-26）**：构建签名 Release 包 `AutoLua_20261226.apk`（`v1.1.115` / `versionCode=117`，3.6 MB，SHA-256 `95a427ba922c811603e6fc29681ed0c69aa84d2464b93ee55a3f367bf92dd766`），已上传至谷歌云盘 `xq` 目录（[AutoLua_20261226.apk](https://drive.google.com/file/d/1jgoXJsLTj4z9H4i-P__zTPKDPODDUtZs/view?usp=drivesdk)）。
