@@ -1215,3 +1215,8 @@
 - **预检镜像防泄露**：`DisplayPreflightChecker.checkAndPrepare` 轮询等待期间若遇协程取消或异常中断，强制对称释放新申请的主屏镜像；`ServiceDisplayPreflightPort` 全路径补齐 `Timber.w` IPC 异常观测。
 - **回收器与租约存储加固**：`VirtualDisplayReclaimer` 修复挂起端口误吞 `CancellationException`、断连返回空显示列表误清持久化租约与 `onDisplayCleaned` 回调异常中断循环问题，补齐 `unregisterActiveDisplayProvider` 对称注销；`FileDisplayLeaseStore` 补齐 `.tmp` 失败清理、对称 `clear()` 与 `cleanupOrphanTemps()`。
 - **验证**：新增 `DisplayLifecycleHardeningTest` 3 项端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。
+
+### v1.1.111 (2026-12-25) — AUD-B25 调度与悬浮窗协调器异常隔离、对称注销与残留全屏重置
+- **调度协调器容错闭环**：`ScheduleConflictCoordinator` 隔离 `resultNotifier` 异常并落盘日志，避免丢失 `autoStopAtMs`/重试态；`environmentProvider` 异常按条件未满足保守跳过；`port.start`/`stopAndAwait` 显式重抛 `CancellationException`，业务/IPC 异常统一转入失败重试与告警闭环。
+- **悬浮窗协调器对称治理**：`OverlayMirrorCoordinator` 新增带引用身份校验的对称 `unregisterScreenOffDismisser`、残留全屏状态应急恢复 `forceResetFullscreenState` 与 `Timber.w` 观测。
+- **验证**：新增 `CoordinatorResilienceTest` 3 项端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。

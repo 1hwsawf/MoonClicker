@@ -4,6 +4,7 @@ import com.xaxaxax.moonclicker.script.PersistentLogStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -45,7 +46,21 @@ class OverlayMirrorCoordinator internal constructor(
     private var screenOffDismisser: ((reason: String) -> Unit)? = null
 
     fun registerScreenOffDismisser(dismisser: (reason: String) -> Unit) {
-        screenOffDismisser = dismisser
+        synchronized(lock) {
+            screenOffDismisser = dismisser
+        }
+    }
+
+    /**
+     * 对称注销熄屏遮罩卸载回调。传入特定回调时仅在引用匹配时注销，避免旧实例延迟销毁误清新实例回调。
+     */
+    fun unregisterScreenOffDismisser(dismisser: ((reason: String) -> Unit)? = null): Boolean {
+        synchronized(lock) {
+            val current = screenOffDismisser ?: return false
+            if (dismisser != null && current !== dismisser) return false
+            screenOffDismisser = null
+            return true
+        }
     }
 
     /**
@@ -135,6 +150,27 @@ class OverlayMirrorCoordinator internal constructor(
     }
 
     /**
+     * 应急重置全屏镜像状态（例如全屏 Activity 被系统强杀未触发 onDestroy 导致 fullscreenDisplayId 残留卡死）。
+     */
+    fun forceResetFullscreenState(reason: String = "manual_fullscreen_reset"): OverlayMirrorState {
+        synchronized(lock) {
+            val cur = _state.value
+            if (cur.fullscreenDisplayId == null && !cur.floatingHiddenForFullscreen) {
+                return cur
+            }
+            val prevDisplay = cur.fullscreenDisplayId
+            _state.value = cur.copy(
+                fullscreenDisplayId = null,
+                floatingHiddenForFullscreen = false,
+                lastTransitionReason = "fullscreen_reset:$reason",
+                updatedAtMs = clockMs(),
+            )
+            log("FULLSCREEN_RESET", "强制重置残留全屏状态 prevDisplay=$prevDisplay (reason=$reason)")
+            return _state.value
+        }
+    }
+
+    /**
      * 悬浮窗服务启停与展开/收起状态同步。
      * 若悬浮窗被关闭或用户主动展开面板，自动撤销黑屏遮罩避免视觉阻塞或残留。
      */
@@ -204,8 +240,12 @@ class OverlayMirrorCoordinator internal constructor(
     }
 
     private fun invokeDismisser(reason: String) {
-        runCatching { screenOffDismisser?.invoke(reason) }
-            .onFailure { log("DISMISS_ERROR", "撤销黑屏遮罩回调异常 ($reason): ${it.message}") }
+        val cb = synchronized(lock) { screenOffDismisser }
+        runCatching { cb?.invoke(reason) }
+            .onFailure {
+                Timber.w(it, "OverlayMirrorCoordinator dismisser failed (reason=%s)", reason)
+                log("DISMISS_ERROR", "撤销黑屏遮罩回调异常 ($reason): ${it.message}")
+            }
     }
 
     private fun log(category: String, message: String) {

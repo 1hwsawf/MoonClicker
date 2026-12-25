@@ -1,5 +1,8 @@
 package com.xaxaxax.moonclicker.script
 
+import kotlinx.coroutines.CancellationException
+import timber.log.Timber
+
 /**
  * 定时任务触发时的并发冲突处理策略（目标显示器被其他脚本占用或本脚本已在运行）。
  */
@@ -116,7 +119,7 @@ class ScheduleConflictCoordinator(
         if (nowMs - queuedAt >= timeoutMs) {
             val detail = "排队超时 (${schedule.queueTimeoutMinutes} 分钟)，已自动取消本次定时触发"
             logStore.appendSystem(schedule.scriptId, "SCHEDULER", "WARN $detail", nowMs)
-            maybeNotify(schedule, "定时任务排队超时：${schedule.scriptId}", detail, isSuccess = false)
+            maybeNotify(schedule, "定时任务排队超时：${schedule.scriptId}", detail, isSuccess = false, nowMs = nowMs)
             return ScheduleDispatchResult(
                 status = ScheduleDispatchStatus.QUEUE_EXPIRED,
                 detail = detail,
@@ -155,11 +158,11 @@ class ScheduleConflictCoordinator(
         retryAttempt: Int,
     ): ScheduleDispatchResult {
         val scriptId = schedule.scriptId
-        val unmetReasons = evaluateUnmetConditions(schedule)
+        val unmetReasons = evaluateUnmetConditions(schedule, nowMs)
         if (unmetReasons.isNotEmpty()) {
             val detail = "条件约束未满足（需要${unmetReasons.joinToString("、")}），跳过本次定时触发"
             logStore.appendSystem(scriptId, "SCHEDULER", "WARN $detail", nowMs)
-            maybeNotify(schedule, "定时任务已跳过：$scriptId", detail, isSuccess = false)
+            maybeNotify(schedule, "定时任务已跳过：$scriptId", detail, isSuccess = false, nowMs = nowMs)
             return ScheduleDispatchResult(
                 status = ScheduleDispatchStatus.SKIPPED_CONDITION_UNMET,
                 detail = detail,
@@ -169,12 +172,15 @@ class ScheduleConflictCoordinator(
             )
         }
 
-        val alreadyRunning = port.isRunning(scriptId)
+        val alreadyRunning = runCatching { port.isRunning(scriptId) }
+            .onFailure { Timber.w(it, "ScheduleConflictCoordinator isRunning failed for %s", scriptId) }
+            .getOrDefault(false)
         if (alreadyRunning) {
             return handleSelfConflict(schedule, nowMs, existingQueuedAtMs, fromQueue, retryAttempt)
         }
 
-        return when (val outcome = port.start(scriptId)) {
+        val outcome = safeStart(scriptId)
+        return when (outcome) {
             ScriptStartOutcome.Started -> {
                 val autoStop = computeAutoStop(schedule, nowMs)
                 val msg = when {
@@ -183,7 +189,7 @@ class ScheduleConflictCoordinator(
                     else -> "定时触发启动脚本成功"
                 }
                 logStore.appendSystem(scriptId, "SCHEDULER", msg, nowMs)
-                maybeNotify(schedule, "定时任务已启动：$scriptId", msg, isSuccess = true)
+                maybeNotify(schedule, "定时任务已启动：$scriptId", msg, isSuccess = true, nowMs = nowMs)
                 ScheduleDispatchResult(
                     status = ScheduleDispatchStatus.STARTED,
                     detail = msg,
@@ -205,9 +211,39 @@ class ScheduleConflictCoordinator(
         }
     }
 
-    private fun evaluateUnmetConditions(schedule: ScriptSchedule): List<String> {
+    private suspend fun safeStart(scriptId: String): ScriptStartOutcome = try {
+        port.start(scriptId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Timber.w(e, "ScheduleConflictCoordinator port.start threw for %s", scriptId)
+        ScriptStartOutcome.Failed(e.message ?: e.javaClass.simpleName)
+    }
+
+    private suspend fun safeStopAndAwait(scriptId: String): Throwable? = try {
+        port.stopAndAwait(scriptId)
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Timber.w(e, "ScheduleConflictCoordinator port.stopAndAwait threw for %s", scriptId)
+        e
+    }
+
+    private fun evaluateUnmetConditions(schedule: ScriptSchedule, nowMs: Long): List<String> {
         if (!schedule.requireCharging && !schedule.requireWifi) return emptyList()
-        val env = environmentProvider.snapshot()
+        val env = runCatching { environmentProvider.snapshot() }
+            .onFailure {
+                Timber.w(it, "Failed to query schedule environment snapshot for %s", schedule.scriptId)
+                logStore.appendSystem(
+                    schedule.scriptId,
+                    "SCHEDULER",
+                    "WARN 环境状态检测异常，按条件未满足保守跳过：${it.message ?: it.javaClass.simpleName}",
+                    nowMs,
+                )
+            }
+            .getOrNull()
+            ?: ScheduleEnvironmentSnapshot(isCharging = false, isWifiConnected = false)
         return buildList {
             if (schedule.requireCharging && !env.isCharging) add("充电中")
             if (schedule.requireWifi && !env.isWifiConnected) add("连接 Wi-Fi")
@@ -246,7 +282,7 @@ class ScheduleConflictCoordinator(
             baseMessage
         }
         logStore.appendSystem(scriptId, "SCHEDULER", "ERROR $finalMsg", nowMs)
-        maybeNotify(schedule, "定时任务启动失败：$scriptId", finalMsg, isSuccess = false)
+        maybeNotify(schedule, "定时任务启动失败：$scriptId", finalMsg, isSuccess = false, nowMs = nowMs)
         return ScheduleDispatchResult(
             status = ScheduleDispatchStatus.FAILED,
             detail = finalMsg,
@@ -281,13 +317,21 @@ class ScheduleConflictCoordinator(
                     "WARN 并发冲突(RESTART)：脚本已在运行，先停止旧实例再重启",
                     nowMs,
                 )
-                port.stopAndAwait(scriptId)
-                when (val retry = port.start(scriptId)) {
+                val stopErr = safeStopAndAwait(scriptId)
+                if (stopErr != null) {
+                    return handleFailure(
+                        schedule,
+                        "并发冲突(RESTART) 停止旧实例失败：${stopErr.message ?: stopErr.javaClass.simpleName}",
+                        nowMs,
+                        retryAttempt,
+                    )
+                }
+                when (val retry = safeStart(scriptId)) {
                     ScriptStartOutcome.Started -> {
                         val autoStop = computeAutoStop(schedule, nowMs)
                         val msg = "并发冲突(RESTART)：已成功重启脚本"
                         logStore.appendSystem(scriptId, "SCHEDULER", msg, nowMs)
-                        maybeNotify(schedule, "定时任务已重启：$scriptId", msg, isSuccess = true)
+                        maybeNotify(schedule, "定时任务已重启：$scriptId", msg, isSuccess = true, nowMs = nowMs)
                         ScheduleDispatchResult(
                             status = ScheduleDispatchStatus.RESTARTED,
                             detail = msg,
@@ -359,13 +403,21 @@ class ScheduleConflictCoordinator(
                     "WARN 并发冲突(RESTART)：显示器 ${busy.displayId} 被「${busy.scriptId}」占用，停止占用脚本后启动",
                     nowMs,
                 )
-                port.stopAndAwait(busy.scriptId)
-                when (val retry = port.start(scriptId)) {
+                val stopErr = safeStopAndAwait(busy.scriptId)
+                if (stopErr != null) {
+                    return handleFailure(
+                        schedule,
+                        "并发冲突(RESTART) 停止占用脚本「${busy.scriptId}」失败：${stopErr.message ?: stopErr.javaClass.simpleName}",
+                        nowMs,
+                        retryAttempt,
+                    )
+                }
+                when (val retry = safeStart(scriptId)) {
                     ScriptStartOutcome.Started -> {
                         val autoStop = computeAutoStop(schedule, nowMs)
                         val msg = "并发冲突(RESTART)：已释放显示器 ${busy.displayId} 并成功启动脚本"
                         logStore.appendSystem(scriptId, "SCHEDULER", msg, nowMs)
-                        maybeNotify(schedule, "定时任务已重启：$scriptId", msg, isSuccess = true)
+                        maybeNotify(schedule, "定时任务已重启：$scriptId", msg, isSuccess = true, nowMs = nowMs)
                         ScheduleDispatchResult(
                             status = ScheduleDispatchStatus.RESTARTED,
                             detail = msg,
@@ -411,10 +463,24 @@ class ScheduleConflictCoordinator(
         }
     }
 
-    private fun maybeNotify(schedule: ScriptSchedule, title: String, detail: String, isSuccess: Boolean) {
-        if (schedule.notifyOnResult) {
-            resultNotifier.notifyResult(schedule.scriptId, title, detail, isSuccess)
-        }
+    private fun maybeNotify(
+        schedule: ScriptSchedule,
+        title: String,
+        detail: String,
+        isSuccess: Boolean,
+        nowMs: Long,
+    ) {
+        if (!schedule.notifyOnResult) return
+        runCatching { resultNotifier.notifyResult(schedule.scriptId, title, detail, isSuccess) }
+            .onFailure {
+                Timber.w(it, "Failed to dispatch schedule result notification for %s", schedule.scriptId)
+                logStore.appendSystem(
+                    schedule.scriptId,
+                    "SCHEDULER",
+                    "WARN 发送定时任务结果通知失败：${it.message ?: it.javaClass.simpleName}",
+                    nowMs,
+                )
+            }
     }
 
     private fun computeAutoStop(schedule: ScriptSchedule, nowMs: Long): Long =
