@@ -31,10 +31,7 @@ class ScriptStatusNotifier @Inject constructor(
     @param:ApplicationContext private val context: Context,
 ) {
     private val manager = NotificationManagerCompat.from(context)
-    private var messageId = MESSAGE_NOTIFICATION_ID_BASE
-
-    /** 腳本 id → 常駐通知 id。同一支腳本每次執行沿用同一個 id。 */
-    private val statusIds = HashMap<String, Int>()
+    private val idAllocator = ScriptNotificationIdAllocator()
     private val shownStatus = HashSet<String>()
 
     init {
@@ -49,7 +46,7 @@ class ScriptStatusNotifier @Inject constructor(
         isPaused: Boolean = false,
         statusNote: String? = null,
     ) {
-        val id = statusIds.getOrPut(scriptId) { STATUS_NOTIFICATION_ID_BASE + statusIds.size }
+        val id = idAllocator.statusIdFor(scriptId, shownStatus)
         val target = when (displayId) {
             null -> ""
             0 -> context.getString(R.string.script_target_physical)
@@ -101,8 +98,24 @@ class ScriptStatusNotifier @Inject constructor(
     @Synchronized
     fun cancelRunning(scriptId: String) {
         if (!shownStatus.remove(scriptId)) return
-        statusIds[scriptId]?.let(manager::cancel)
-        if (shownStatus.isEmpty()) manager.cancel(SUMMARY_NOTIFICATION_ID)
+        idAllocator.lookupStatusId(scriptId)?.let(::cancelSafe)
+        if (shownStatus.isEmpty()) cancelSafe(SUMMARY_NOTIFICATION_ID)
+    }
+
+    /** 对称取消所有正在显示的脚本常驻通知与分组汇总通知。 */
+    @Synchronized
+    fun cancelAllRunning() {
+        val active = shownStatus.toList()
+        shownStatus.clear()
+        for (scriptId in active) {
+            idAllocator.lookupStatusId(scriptId)?.let(::cancelSafe)
+        }
+        cancelSafe(SUMMARY_NOTIFICATION_ID)
+    }
+
+    /** 对称清除低电量/过热保护提示通知。 */
+    fun cancelProtectionAlert() {
+        cancelSafe(PROTECTION_ALERT_NOTIFICATION_ID)
     }
 
     private fun summary(): Notification =
@@ -146,7 +159,7 @@ class ScriptStatusNotifier @Inject constructor(
             .setAutoCancel(true)
             .setContentIntent(openScriptsIntent())
             .build()
-        val id = SCHEDULE_RESULT_NOTIFICATION_ID_BASE + (scriptId.hashCode() and 0x3FF)
+        val id = idAllocator.scheduleResultIdFor(scriptId)
         notify(id, notification)
     }
 
@@ -161,7 +174,7 @@ class ScriptStatusNotifier @Inject constructor(
             .setContentIntent(openScriptsIntent())
             .build()
 
-        notify(messageId++, notification)
+        notify(idAllocator.nextMessageId(), notification)
     }
 
     private fun notify(id: Int, notification: Notification) {
@@ -170,6 +183,18 @@ class ScriptStatusNotifier @Inject constructor(
         } catch (e: SecurityException) {
             // POST_NOTIFICATIONS 被拒時不該讓腳本崩掉——腳本本身還是跑得下去。
             Timber.w(e, "Notification not posted; permission missing")
+        } catch (e: RuntimeException) {
+            Timber.w(e, "Notification not posted due to system error (id=%d)", id)
+        }
+    }
+
+    private fun cancelSafe(id: Int) {
+        try {
+            manager.cancel(id)
+        } catch (e: SecurityException) {
+            Timber.w(e, "Notification cancel failed; permission missing (id=%d)", id)
+        } catch (e: RuntimeException) {
+            Timber.w(e, "Notification cancel failed due to system error (id=%d)", id)
         }
     }
 
@@ -229,10 +254,59 @@ class ScriptStatusNotifier @Inject constructor(
         const val STATUS_CHANNEL_ID = "script_status"
         const val MESSAGE_CHANNEL_ID = "script_message"
         const val STATUS_GROUP = "script_status"
+        const val SUMMARY_NOTIFICATION_ID = ScriptNotificationIdAllocator.SUMMARY_NOTIFICATION_ID
+        const val PROTECTION_ALERT_NOTIFICATION_ID = ScriptNotificationIdAllocator.PROTECTION_ALERT_NOTIFICATION_ID
+    }
+}
+
+/**
+ * 线程安全的通知 ID 分配器：严格隔离常驻状态区（1001..1998）、保护告警（1999）、
+ * Lua 消息环形区（2000..2999）与定时结果区（3000..4023），杜绝并发竞态与长运行越界碰撞。
+ */
+internal class ScriptNotificationIdAllocator {
+    private val lock = Any()
+    private val statusIds = LinkedHashMap<String, Int>()
+    private var messageOffset = 0
+
+    fun statusIdFor(scriptId: String, activeScriptIds: Set<String>): Int = synchronized(lock) {
+        statusIds[scriptId]?.let { return@synchronized it }
+        val maxSlots = STATUS_NOTIFICATION_ID_MAX - STATUS_NOTIFICATION_ID_BASE + 1
+        if (statusIds.size >= maxSlots) {
+            val reusable = statusIds.entries.firstOrNull { it.key !in activeScriptIds }
+            if (reusable != null) {
+                val recycledId = reusable.value
+                statusIds.remove(reusable.key)
+                statusIds[scriptId] = recycledId
+                return@synchronized recycledId
+            }
+            // 所有槽位均活跃时，哈希复用常驻区间内 ID，永不越界碰撞保护告警 ID
+            val fallbackId = STATUS_NOTIFICATION_ID_BASE + ((scriptId.hashCode() and 0x7FFFFFFF) % maxSlots)
+            return@synchronized fallbackId
+        }
+        val used = statusIds.values.toHashSet()
+        val allocated = (STATUS_NOTIFICATION_ID_BASE..STATUS_NOTIFICATION_ID_MAX).first { it !in used }
+        statusIds[scriptId] = allocated
+        allocated
+    }
+
+    fun lookupStatusId(scriptId: String): Int? = synchronized(lock) { statusIds[scriptId] }
+
+    fun nextMessageId(): Int = synchronized(lock) {
+        val id = MESSAGE_NOTIFICATION_ID_BASE + messageOffset
+        messageOffset = (messageOffset + 1) % MESSAGE_NOTIFICATION_RING_SIZE
+        id
+    }
+
+    fun scheduleResultIdFor(scriptId: String): Int =
+        SCHEDULE_RESULT_NOTIFICATION_ID_BASE + (scriptId.hashCode() and 0x3FF)
+
+    companion object {
         const val SUMMARY_NOTIFICATION_ID = 1000
         const val STATUS_NOTIFICATION_ID_BASE = 1001
+        const val STATUS_NOTIFICATION_ID_MAX = 1998
         const val PROTECTION_ALERT_NOTIFICATION_ID = 1999
         const val MESSAGE_NOTIFICATION_ID_BASE = 2000
+        const val MESSAGE_NOTIFICATION_RING_SIZE = 1000
         const val SCHEDULE_RESULT_NOTIFICATION_ID_BASE = 3000
     }
 }

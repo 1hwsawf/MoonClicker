@@ -21,6 +21,7 @@ import com.xaxaxax.moonclicker.shizuku.ShizukuConnectionStatus
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import com.xaxaxax.moonclicker.workbench.SystemHealthController
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -30,6 +31,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.util.Locale
+import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -311,7 +313,11 @@ class SystemHealthService @Inject constructor(
 
         val rootOk = if (refresh || lastRootAvailable == null) {
             withContext(Dispatchers.IO) {
-                runCatching { RootMoonClickerService.isRootAvailable() }.getOrDefault(false)
+                runCatching { RootMoonClickerService.isRootAvailable() }.getOrElse { err ->
+                    if (err is CancellationException) throw err
+                    Timber.w(err, "Failed to probe root availability")
+                    false
+                }
             }.also { lastRootAvailable = it }
         } else {
             lastRootAvailable ?: false
@@ -371,7 +377,7 @@ class SystemHealthService @Inject constructor(
             temperatureC = guardSnapshot.sample.temperatureC,
             protectionEnabled = currentConfig.enabled,
             lowBatteryThresholdPercent = currentConfig.safeBatteryPercent,
-            overheatThresholdC = currentConfig.overheatTempC,
+            overheatThresholdC = currentConfig.safeOverheatTempC,
             autoPausedReason = guardSnapshot.autoPausedReason,
             lastUpdatedAtMs = guardSnapshot.lastUpdatedAtMs,
             lastDecisionSummary = guardSnapshot.lastDecisionSummary,
@@ -382,12 +388,13 @@ class SystemHealthService @Inject constructor(
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return@runCatching null
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-        val pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
         val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
         val tempTenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)
-        BatteryThermalSample(pct, charging, tempTenths)
+        BatteryThermalSample.fromRawExtras(level, scale, charging, tempTenths)
+    }.onFailure { err ->
+        Timber.w(err, "Failed to read sticky battery broadcast")
     }.getOrNull()
 
     companion object {

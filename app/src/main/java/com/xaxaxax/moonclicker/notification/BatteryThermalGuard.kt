@@ -30,8 +30,11 @@ data class GuardConfig(
     val safeBatteryPercent: Int
         get() = lowBatteryPercent.coerceIn(MIN_BATTERY_PERCENT, MAX_BATTERY_PERCENT)
 
+    val safeOverheatTempC: Int
+        get() = overheatTempC.coerceIn(MIN_OVERHEAT_TEMP_C, MAX_OVERHEAT_TEMP_C)
+
     val safeOverheatTenthsC: Int
-        get() = overheatTempC.coerceIn(MIN_OVERHEAT_TEMP_C, MAX_OVERHEAT_TEMP_C) * 10
+        get() = safeOverheatTempC * 10
 
     companion object {
         const val DEFAULT_LOW_BATTERY_PERCENT = 15
@@ -52,7 +55,21 @@ data class BatteryThermalSample(
     val tempTenthsC: Int,
 ) {
     val temperatureC: Double?
-        get() = if (tempTenthsC > 0) tempTenthsC / 10.0 else null
+        get() = if (tempTenthsC >= 0) tempTenthsC / 10.0 else null
+
+    companion object {
+        /** 从 Android 电池广播原始字段安全构造采样（越界电量钳制至 0..100，未知值统一为 -1）。 */
+        fun fromRawExtras(
+            level: Int,
+            scale: Int,
+            isCharging: Boolean,
+            tempTenthsC: Int,
+        ): BatteryThermalSample {
+            val pct = if (level >= 0 && scale > 0) ((level * 100) / scale).coerceIn(0, 100) else -1
+            val safeTemp = if (tempTenthsC >= 0) tempTenthsC else -1
+            return BatteryThermalSample(pct, isCharging, safeTemp)
+        }
+    }
 }
 
 /**
@@ -88,9 +105,12 @@ class BatteryThermalGuard @Inject constructor() {
         get() = autoPausedReason != null
 
     @Synchronized
-    fun clear() {
+    fun clear(nowMs: Long = System.currentTimeMillis()) {
         autoPausedReason = null
-        _stateFlow.value = _stateFlow.value.copy(autoPausedReason = null)
+        _stateFlow.value = _stateFlow.value.copy(
+            autoPausedReason = null,
+            lastUpdatedAtMs = nowMs,
+        )
     }
 
     /** 仅更新最新采样与阈值配置，不改变自动暂停状态（供健康查询即时补采）。 */
@@ -114,8 +134,8 @@ class BatteryThermalGuard @Inject constructor() {
         sample: BatteryThermalSample,
         isAnyScriptRunning: Boolean,
         isAnyScriptPaused: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
     ): GuardDecision {
-        val nowMs = System.currentTimeMillis()
         if (!config.enabled || !isAnyScriptRunning) {
             autoPausedReason = null
             _stateFlow.value = _stateFlow.value.copy(
@@ -128,7 +148,7 @@ class BatteryThermalGuard @Inject constructor() {
         }
 
         val batteryKnown = sample.batteryPercent in 0..100
-        val tempKnown = sample.tempTenthsC > 0
+        val tempKnown = sample.tempTenthsC >= 0
 
         val isLowBattery = batteryKnown && !sample.isCharging && sample.batteryPercent <= config.safeBatteryPercent
         val isOverheat = tempKnown && sample.tempTenthsC >= config.safeOverheatTenthsC
@@ -145,7 +165,10 @@ class BatteryThermalGuard @Inject constructor() {
                 else -> ProtectionReason.OVERHEAT
             }
             if (autoPausedReason != null || isAnyScriptPaused) {
-                // 已经暂停，不重复触发
+                // 已经暂停，不重复触发；若由本保护机制暂停，则同步更新最新风险原因（如低电量演变为过热）
+                if (autoPausedReason != null) {
+                    autoPausedReason = reason
+                }
                 _stateFlow.value = _stateFlow.value.copy(
                     sample = sample,
                     config = config,
@@ -157,7 +180,7 @@ class BatteryThermalGuard @Inject constructor() {
             autoPausedReason = reason
             val details = buildList {
                 if (isLowBattery) add("电量 ${sample.batteryPercent}%（≤${config.safeBatteryPercent}%）")
-                if (isOverheat) add("温度 ${formatTemp(sample.tempTenthsC)}（≥${config.overheatTempC}°C）")
+                if (isOverheat) add("温度 ${formatTemp(sample.tempTenthsC)}（≥${config.safeOverheatTempC}°C）")
             }.joinToString("，")
             val summary = "${reason.label}：$details，已自动暂停脚本"
             _stateFlow.value = BatteryThermalSnapshot(
@@ -204,5 +227,5 @@ class BatteryThermalGuard @Inject constructor() {
         return GuardDecision.None
     }
 
-    private fun formatTemp(tenthsC: Int): String = "${tenthsC / 10}.${tenthsC % 10}°C"
+    private fun formatTemp(tenthsC: Int): String = "${tenthsC / 10}.${kotlin.math.abs(tenthsC % 10)}°C"
 }

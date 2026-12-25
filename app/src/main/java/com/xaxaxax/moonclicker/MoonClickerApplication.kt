@@ -154,7 +154,6 @@ class MoonClickerApplication : Application() {
                 if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
                 val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
                 val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-                val pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
                 val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
                 val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                     status == BatteryManager.BATTERY_STATUS_FULL
@@ -167,7 +166,7 @@ class MoonClickerApplication : Application() {
                 when (
                     val decision = batteryThermalGuard.evaluate(
                         config = config,
-                        sample = BatteryThermalSample(pct, charging, tempTenths),
+                        sample = BatteryThermalSample.fromRawExtras(level, scale, charging, tempTenths),
                         isAnyScriptRunning = scriptSession.isAnyRunning.value,
                         isAnyScriptPaused = scriptSession.isAnyPaused.value,
                     )

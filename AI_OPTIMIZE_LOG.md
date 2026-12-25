@@ -4,6 +4,20 @@
 
 ## 已完成优化记录
 
+### 2026-12-26 06:33 (+09:00) — AUD-B34 (v1.1.120)
+- **【优先级】** P1 温控保护、通知隔离与系统广播稳定性加固
+- **【改动摘要】** 加固 `BatteryThermalGuard`（新增 `safeOverheatTempC` 对齐摘要与健康体检阈值、修复自动暂停期间低电量/过热原因演变未更新 `autoPausedReason` 缺陷、修复 `0.0°C` 识别与 `fromRawExtras` 越界电量钳制）、`ScriptStatusNotifier`（引入线程安全 `ScriptNotificationIdAllocator` 环形分配与槽位回收隔离各通知 ID 区间、补齐 `cancelAllRunning`/`cancelProtectionAlert` 与异常隔离）、`SystemHealthService`（重抛 `CancellationException` 与 `Timber.w` 日志）及 `ScriptScheduleReceiver`（隔离广播启动异常防崩溃）。版本递增至 `1.1.120` (`VERSION_CODE=122`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/notification/BatteryThermalGuard.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/notification/ScriptStatusNotifier.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/permission/SystemHealthService.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/MoonClickerApplication.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptScheduleReceiver.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/notification/BatteryThermalAndNotifierHardeningTest.kt`
+  - `version.properties`
+  - `AUDIT_BACKLOG.md`
+  - `AI_OPTIMIZE_LOG.md`
+
 ### 2026-12-26 05:37 (+09:00) — AUD-B33 (v1.1.119)
 - **【优先级】** P1 远程订阅安全与可靠性加固
 - **【改动摘要】** 加固 `ScriptSubscriptionManager` 与 `DownloadPayloadVerifier`：引入 `stateLock` 消除订阅配置并发竞态并对称清理 `script_subscriptions.json.tmp`；全链路强制 `requireHttpUrl` 拦截 manifest/Atom 危险协议与 CRLF 注入；`defaultHttpFetcher` 升级 `64MB` 头/流有界读取与 `4KB` 错误体截断；修复 `importFromUrl`/`fetchWithDefaultFeedFallback` 吞没 `CancellationException` 问题并补齐 Atom 订阅增量跳过与 diff 汇总；`DownloadPayloadVerifier.verifyPayload` 新增体积上限与 `sha256:` 前缀规范化。版本递增至 `1.1.119` (`VERSION_CODE=121`)。
