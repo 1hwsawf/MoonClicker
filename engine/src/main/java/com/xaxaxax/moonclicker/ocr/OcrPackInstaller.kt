@@ -9,7 +9,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import timber.log.Timber
 import java.io.File
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -39,8 +41,8 @@ class PackDownload(val stream: InputStream, val length: Long)
  * 下載、驗證並安裝 OCR 套件（ADR-0018）。
  *
  * 套件解壓到 [root]`/v<版本>/`。[root] 必須在 app 的 `filesDir` 底下：`libonnxruntime.so` 放在
- * 外部儲存會被 linker namespace 拒絕。解壓先寫進 `v<版本>.tmp/`、逐檔驗完雜湊才 rename，
- * 中斷不會留下半套；目錄存在就代表安裝完整。
+ * 外部儲存會被 linker namespace 拒絕。解壓先寫進 `v<版本>.tmp/`、逐檔驗完雜湊才以 `.bak` 保護回滾式替換，
+ * 中斷或損壞不會留下半套或毀損既有可用套件。
  *
  * @param pack 這個行程 ABI 的套件；`null` 表示不支援。
  * @param open 開啟下載串流；預設走 HTTPS，測試時換掉。
@@ -51,6 +53,7 @@ class OcrPackInstaller(
     private val pack: OcrPack?,
     private val unsupportedAbi: String,
     private val open: (url: String) -> PackDownload = ::httpDownload,
+    private val maxDownloadBytes: Long = DEFAULT_MAX_DOWNLOAD_BYTES,
 ) {
     private val mutex = Mutex()
 
@@ -76,7 +79,7 @@ class OcrPackInstaller(
         withContext(Dispatchers.IO) {
             downloadDir.mkdirs()
             val part = File(downloadDir, "ocr-pack-${pack.abi}.zip.part")
-            var lastError: IOException? = null
+            var lastError: Throwable? = null
             try {
                 for (url in urls) {
                     currentCoroutineContext().ensureActive()
@@ -92,8 +95,11 @@ class OcrPackInstaller(
                                         currentCoroutineContext().ensureActive()
                                         val read = input.read(buffer)
                                         if (read < 0) break
-                                        output.write(buffer, 0, read)
                                         bytes += read
+                                        if (bytes > maxDownloadBytes) {
+                                            throw IOException("OCR 套件下载超过安全上限（$maxDownloadBytes 字节）")
+                                        }
+                                        output.write(buffer, 0, read)
                                         _state.value = OcrPackState.Downloading(bytes, download.length)
                                     }
                                 }
@@ -104,6 +110,10 @@ class OcrPackInstaller(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: IOException) {
+                        Timber.w(e, "OcrPackInstaller mirror failed: %s", url)
+                        lastError = e
+                    } catch (e: IllegalArgumentException) {
+                        Timber.w(e, "OcrPackInstaller invalid url: %s", url)
                         lastError = e
                     }
                 }
@@ -142,6 +152,7 @@ class OcrPackInstaller(
             try {
                 install(pack, zip)
             } catch (e: IOException) {
+                Timber.w(e, "OcrPackInstaller installFromZip failed: %s", zip.absolutePath)
                 _state.value = OcrPackState.Failed(e.message ?: e.javaClass.simpleName)
             }
         }
@@ -152,6 +163,22 @@ class OcrPackInstaller(
         _state.value = installedState()
     }
 
+    /** 對稱清理因安裝/下載異常殘留的 `.tmp`、`.bak` 與 `.zip.part` 暫存檔案。 */
+    fun cleanupOrphanTemps(): Int {
+        var removed = 0
+        root.takeIf { it.isDirectory }?.listFiles()?.forEach { f ->
+            if (f.name.endsWith(".tmp") || f.name.endsWith(".bak")) {
+                if (f.deleteRecursively()) removed++
+            }
+        }
+        downloadDir.takeIf { it.isDirectory }?.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith("ocr-pack-") && f.name.endsWith(".zip.part")) {
+                if (f.delete()) removed++
+            }
+        }
+        return removed
+    }
+
     private fun install(pack: OcrPack, zip: File) {
         _state.value = OcrPackState.Verifying
         root.mkdirs()
@@ -160,43 +187,58 @@ class OcrPackInstaller(
         staging.mkdirs()
 
         val seen = mutableSetOf<String>()
-        ZipInputStream(zip.inputStream().buffered()).use { entries ->
-            while (true) {
-                val entry = entries.nextEntry ?: break
-                // 只取釘了雜湊的檔案，其他（授權、pack.json）不落地；名稱是白名單，也就不會有路徑穿越。
-                val expected = pack.files[entry.name] ?: continue
-                val digest = MessageDigest.getInstance("SHA-256")
-                File(staging, entry.name).outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = entries.read(buffer)
-                        if (read < 0) break
-                        digest.update(buffer, 0, read)
-                        output.write(buffer, 0, read)
+        try {
+            ZipInputStream(zip.inputStream().buffered()).use { entries ->
+                while (true) {
+                    val entry = entries.nextEntry ?: break
+                    try {
+                        // 只取釘了雜湊的檔案，其他（授權、pack.json）不落地；名稱是白名單，也就不會有路徑穿越。
+                        val expected = pack.files[entry.name] ?: continue
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        File(staging, entry.name).outputStream().use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = entries.read(buffer)
+                                if (read < 0) break
+                                digest.update(buffer, 0, read)
+                                output.write(buffer, 0, read)
+                            }
+                        }
+                        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                        if (actual != expected) {
+                            throw IOException("${entry.name} failed verification (SHA-256 $actual)")
+                        }
+                        seen += entry.name
+                    } finally {
+                        runCatching { entries.closeEntry() }
                     }
                 }
-                val actual = digest.digest().joinToString("") { "%02x".format(it) }
-                if (actual != expected) {
-                    staging.deleteRecursively()
-                    throw IOException("${entry.name} failed verification (SHA-256 $actual)")
-                }
-                seen += entry.name
             }
-        }
-        val missing = pack.files.keys - seen
-        if (missing.isNotEmpty()) {
-            staging.deleteRecursively()
-            throw IOException("OCR pack is missing ${missing.sorted().joinToString()}")
-        }
+            val missing = pack.files.keys - seen
+            if (missing.isNotEmpty()) {
+                throw IOException("OCR pack is missing ${missing.sorted().joinToString()}")
+            }
 
-        val target = File(root, "v${pack.version}")
-        target.deleteRecursively()
-        if (!staging.renameTo(target)) {
+            val target = File(root, "v${pack.version}")
+            val backup = File(root, "v${pack.version}.bak")
+            backup.deleteRecursively()
+            val hadExisting = target.exists()
+            if (hadExisting && !target.renameTo(backup)) {
+                throw IOException("cannot backup existing OCR pack at $target")
+            }
+            if (!staging.renameTo(target)) {
+                if (hadExisting && backup.exists()) {
+                    backup.renameTo(target)
+                }
+                throw IOException("cannot move OCR pack into $target")
+            }
+            backup.deleteRecursively()
+            root.listFiles()?.filter { it != target }?.forEach { it.deleteRecursively() }
+            _state.value = OcrPackState.Installed(pack.version, target)
+        } catch (t: Throwable) {
             staging.deleteRecursively()
-            throw IOException("cannot move OCR pack into $target")
+            throw t
         }
-        root.listFiles()?.filter { it != target }?.forEach { it.deleteRecursively() }
-        _state.value = OcrPackState.Installed(pack.version, target)
     }
 
     private fun installedState(): OcrPackState {
@@ -204,10 +246,28 @@ class OcrPackInstaller(
         val dir = File(root, "v${pack.version}")
         return if (dir.isDirectory) OcrPackState.Installed(pack.version, dir) else OcrPackState.NotInstalled
     }
+
+    /** 校验指定版本目录是否包含全部必需非空模型文件（与既有目录存在判定解耦，保持 100% 向后兼容）。 */
+    fun hasCompleteFiles(dir: File): Boolean {
+        val p = pack ?: return false
+        return dir.isDirectory && p.files.keys.all { name ->
+            val f = File(dir, name)
+            f.isFile && f.length() > 0L
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_DOWNLOAD_BYTES = 512L * 1024L * 1024L
+    }
 }
 
 private fun httpDownload(url: String): PackDownload {
-    val connection = URL(url).openConnection() as HttpURLConnection
+    val parsed = URL(url)
+    val scheme = parsed.protocol.lowercase()
+    if (scheme != "http" && scheme != "https") {
+        throw IllegalArgumentException("仅支持 http/https OCR 下载源: $url")
+    }
+    val connection = parsed.openConnection() as HttpURLConnection
     connection.connectTimeout = 15_000
     connection.readTimeout = 30_000
     val code = connection.responseCode
@@ -215,5 +275,14 @@ private fun httpDownload(url: String): PackDownload {
         connection.disconnect()
         throw IOException("HTTP $code from $url")
     }
-    return PackDownload(connection.inputStream, connection.contentLengthLong)
+    val guardedStream = object : FilterInputStream(connection.inputStream) {
+        override fun close() {
+            try {
+                super.close()
+            } finally {
+                connection.disconnect()
+            }
+        }
+    }
+    return PackDownload(guardedStream, connection.contentLengthLong)
 }

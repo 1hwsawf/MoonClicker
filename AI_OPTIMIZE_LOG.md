@@ -1235,3 +1235,8 @@
 - **WebSocket 协议与内存防泄漏**：`ScriptWebSocketClient` 新增握手单行 16KB / 头数 128 上限、URL CRLF 拦截、RFC 6455 控制帧不可分片与 ≤125B 校验，以及 `pruneClosedConnections()` / `prune_closed` 自动与对称回收过期关闭连接句柄。
 - **沙盒文件系统安全与原子化**：`ScriptFileSystem` 修复自重命名删文件与自拷贝截断清零缺陷、拦截目录移入自身、升级 `copy` 为 `.tmp` 原子替换、`list`/`zip` 过滤越界符号链接与 `.tmp` 并补齐 `zip` 总字节上限、`unzip` 超限/取消自动删除半截残片且 `try/finally` 释放 `closeEntry`，补齐 `Timber.w` 观测与 `cleanupOrphanTemps()`。
 - **验证**：新增 `WebSocketAndFileSystemHardeningTest` 端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁与 `:engine:testDebugUnitTest` 全部通过。
+
+### v1.1.115 (2026-12-26) — AUD-B29 UCI 引擎队列/注入防护与 OCR 模型包原子回滚
+- **UCI 引擎安全与生命周期闭环**：`UciEngineManager` 补齐最大并发会话上限（`4`）与有界输出队列（`8192` 行）防子进程刷屏 OOM，拦截 `start`/`bestmove`/`command` 中的 `\r`/`\n` 协议注入，并新增 `pruneDeadSessions()` 与 EOF 死会话自动清理。
+- **OCR 模型包安装器原子化与校验**：`OcrPackInstaller` 增加损坏 ZIP 暂存目录清理、`.bak` 备份与失败自动回滚、新增 `hasCompleteFiles()` 完整文件非空校验、`512MB` 下载体积上限、`httpDownload` 协议校验与断流保护、`Timber.w` 观测以及对称 `cleanupOrphanTemps()`。
+- **验证**：新增 `UciAndOcrHardeningTest` 端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁与 `:engine:testDebugUnitTest` 全部通过。
