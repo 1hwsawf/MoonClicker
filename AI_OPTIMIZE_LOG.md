@@ -1134,3 +1134,11 @@
   - 补齐对称 API `deleteSnapshot(scriptId, snapshotId)`、`cleanupOrphanTemps()` 与 `pruneOrphans(existingScriptIds)`，并在 `ScriptSubscriptionManager` 暴露 `deleteRollbackSnapshot` 且于 `recoverInterruptedUpdates()` 自动清理快照孤儿临时文件并记录 `RECOVERY` 日志。
   - 新增 `ScriptVersionSnapshotSecurityTest` 4 项安全与清理契约单测。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 10:14 (+09:00) — v1.1.100 (VERSION_CODE=102) [AUD-B14]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B14 [P1] 悬浮截屏仓库重启恢复/对称删除与持久化日志异常可观测、孤儿清理闭环**。
+- **交付内容**：
+  - 在 `FloatingScreenshotStore` 补齐原子 `.tmp -> .png` 写盘与 `Timber.w` 告警，新增启动自动 `reloadFromDisk()` 实现重启后历史截屏可查，补齐对称 `deleteById()`（含路径穿越拦截与 `SafePath` 校验）、`clearAll()` 与 `cleanupOrphanTemps()`。
+  - 在 `PersistentLogStore` 移除读写/裁剪/清理全路径静默吞异常（补齐 `Timber.w` 与失败清理 `.tmp`），升级 `clear()` 同步清理 `.log.tmp`，新增 `cleanupOrphanTemps()` 与 `pruneOrphans(existingScriptIds)`（自动保留 `_` 前缀系统日志通道）。
+  - 新增 `StorageObservabilityAndSymmetryTest` 3 项端到端契约单测。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。

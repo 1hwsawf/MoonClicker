@@ -9,6 +9,7 @@ import java.util.Locale
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -77,6 +78,8 @@ class PersistentLogStore private constructor(
                 if (file.length() > maxBytesPerFile) {
                     trimFileLocked(file)
                 }
+            }.onFailure { err ->
+                Timber.w(err, "Failed to append persistent log for %s", scriptId)
             }
         }
         _logUpdates.tryEmit(scriptId)
@@ -93,7 +96,9 @@ class PersistentLogStore private constructor(
         synchronized(lockFor(scriptId)) {
             val file = fileFor(scriptId)
             if (!file.isFile) return emptyList()
-            val all = runCatching { file.readLines(Charsets.UTF_8) }.getOrDefault(emptyList())
+            val all = runCatching { file.readLines(Charsets.UTF_8) }
+                .onFailure { Timber.w(it, "Failed to read persistent log for %s", scriptId) }
+                .getOrDefault(emptyList())
             val filtered = if (keyword.isNullOrBlank()) {
                 all
             } else {
@@ -103,16 +108,58 @@ class PersistentLogStore private constructor(
         }
     }
 
-    /** 清空指定脚本的落盘日志。 */
+    /** 清空指定脚本的落盘日志及遗留临时文件。 */
     fun clear(scriptId: String) {
         if (scriptId.isBlank()) return
         synchronized(lockFor(scriptId)) {
             runCatching {
                 val file = fileFor(scriptId)
+                val tmp = File(logsDir, "${file.name}.tmp")
+                if (tmp.exists()) tmp.delete()
                 if (file.exists()) file.delete()
+            }.onFailure { err ->
+                Timber.w(err, "Failed to clear persistent log for %s", scriptId)
             }
         }
         _logUpdates.tryEmit(scriptId)
+    }
+
+    /** 清理日志裁剪中断遗留的 `*.tmp` 临时文件，返回清理个数。 */
+    fun cleanupOrphanTemps(): Int {
+        if (!logsDir.isDirectory) return 0
+        var removed = 0
+        logsDir.listFiles { f -> f.isFile && f.name.endsWith(".tmp") }
+            .orEmpty()
+            .forEach { tmp ->
+                if (tmp.delete()) removed++
+            }
+        return removed
+    }
+
+    /**
+     * 回收已删除脚本残留的运行日志（保留 [existingScriptIds] 与所有 `_` 前缀的系统日志通道）。
+     * @return 被清理的日志文件数量。
+     */
+    fun pruneOrphans(existingScriptIds: Set<String>): Int {
+        if (!logsDir.isDirectory) return 0
+        val allowed = existingScriptIds
+            .filter { it.isNotBlank() }
+            .map { ScriptLogExporter.sanitizeName(it) }
+            .toSet()
+        var removed = 0
+        val files = logsDir.listFiles { f ->
+            f.isFile && (f.name.endsWith(".log") || f.name.endsWith(".log.tmp"))
+        }.orEmpty()
+        for (file in files) {
+            val baseName = file.name.removeSuffix(".tmp").removeSuffix(".log")
+            if (isSystemChannelBaseName(baseName) || baseName in allowed) continue
+            synchronized(lockFor(baseName)) {
+                if (file.exists() && file.delete()) {
+                    removed++
+                }
+            }
+        }
+        return removed
     }
 
     /** 列出当前已有落盘日志的脚本文件名（不含 `.log` 后缀）。 */
@@ -125,7 +172,9 @@ class PersistentLogStore private constructor(
     }
 
     private fun trimFileLocked(file: File) {
-        val lines = runCatching { file.readLines(Charsets.UTF_8) }.getOrNull() ?: return
+        val lines = runCatching { file.readLines(Charsets.UTF_8) }
+            .onFailure { Timber.w(it, "Failed to read log during trim: %s", file.name) }
+            .getOrNull() ?: return
         val kept = if (lines.size > maxLinesPerScript) {
             lines.takeLast(maxLinesPerScript)
         } else {
@@ -133,10 +182,15 @@ class PersistentLogStore private constructor(
             lines.takeLast((lines.size / 2).coerceAtLeast(1))
         }
         val tmp = File(logsDir, "${file.name}.tmp")
-        tmp.writeText(kept.joinToString("\n") + "\n", Charsets.UTF_8)
-        if (!tmp.renameTo(file)) {
-            file.writeText(kept.joinToString("\n") + "\n", Charsets.UTF_8)
+        runCatching {
+            tmp.writeText(kept.joinToString("\n") + "\n", Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(kept.joinToString("\n") + "\n", Charsets.UTF_8)
+                tmp.delete()
+            }
+        }.onFailure { err ->
             tmp.delete()
+            Timber.w(err, "Failed to trim log file: %s", file.name)
         }
     }
 
@@ -145,6 +199,11 @@ class PersistentLogStore private constructor(
         const val DEFAULT_MAX_LINES = 2000
         const val DEFAULT_READ_LIMIT = 200
         const val DEFAULT_MAX_BYTES = 1024L * 1024L
+
+        internal fun isSystemChannelBaseName(baseName: String): Boolean =
+            baseName.startsWith("_") ||
+                baseName.startsWith("system_") ||
+                baseName.startsWith("pikafish_")
 
         fun forDirectory(
             logsDir: File,
