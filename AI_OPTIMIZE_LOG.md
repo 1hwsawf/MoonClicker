@@ -1251,3 +1251,8 @@
 - **镜像解析安全加固**：`DownloadMirrorResolver.isValidHttpUrl` 改用 `URI` 严格校验非空 `host`、协议白名单与空白/控制字符（CRLF）拦截。
 - **断点续传防超限与防损坏**：`ResumableMirrorDownloader` 新增 `maxDownloadBytes`（默认 512MB）响应头与流式双上限及超限自动清片、`If-Range`/`User-Agent` 防 CRLF 注入、HTTP `206` 缺失 `Content-Range` 起始偏移自动安全重置重下、`.meta.json` 原子 `.tmp` 落盘、`Timber.w` 观测与对称 `cleanupOrphanTemps()`。
 - **验证**：新增 `MirrorDownloaderHardeningTest` 端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。
+
+### v1.1.118 (2026-12-26) — AUD-B32 应用内更新有界读取、文件名清洗与异常隔离加固
+- **发布元数据解析与防 OOM**：`GitHubReleases` 修复超大版本号整数溢出崩溃、过滤空 `sha256:` 避免误报损坏，并为 `httpGet` 增加 `2MB` 有界响应读取与 http/https 协议校验。
+- **更新下载器安全与状态容错**：`UpdateDownloader` 新增 `sanitizeApkFileName` 拦截远端资产路径穿越、校验下载地址协议、隔离 `backend.enqueue`/`remove`/`query` 与 `onVerified` 回调异常（确保 `cancel()` 必清本地状态、通知权限异常不破坏 `Ready` 态），并在 `SystemDownloadBackend.open` 补齐 `SecurityException` 容错与 `Timber.w` 观测。
+- **验证**：新增 `UpdateHardeningTest` 端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。

@@ -1,11 +1,14 @@
 package com.xaxaxax.moonclicker.update
 
+import com.xaxaxax.moonclicker.core.DownloadMirrorResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -21,18 +24,21 @@ data class Version(val major: Int, val minor: Int, val patch: Int) : Comparable<
         private val TAG = Regex("""^v(\d+)\.(\d+)\.(\d+)$""")
         private val VERSION_NAME_PREFIX = Regex("""^(\d+)\.(\d+)\.(\d+)""")
 
-        /** release 的 tag，例如 `v0.6.0`；其他格式回傳 `null`。 */
-        fun fromTag(tag: String): Version? = TAG.matchEntire(tag)?.toVersion()
+        /** release 的 tag，例如 `v0.6.0`；其他格式或數值溢位回傳 `null`。 */
+        fun fromTag(tag: String): Version? = TAG.matchEntire(tag)?.toVersionOrNull()
 
         /**
          * App 的 versionName。本機 build 是 `git describe` 的結果（例如 `0.5.0-12-g904a939`），只取前三段：
          * 它比 0.5.0 新、比 0.5.1 舊，同版號的 release 不算更新。
          */
-        fun fromVersionName(name: String): Version? = VERSION_NAME_PREFIX.find(name)?.toVersion()
+        fun fromVersionName(name: String): Version? = VERSION_NAME_PREFIX.find(name)?.toVersionOrNull()
 
-        private fun MatchResult.toVersion(): Version {
+        private fun MatchResult.toVersionOrNull(): Version? {
             val (major, minor, patch) = destructured
-            return Version(major.toInt(), minor.toInt(), patch.toInt())
+            val ma = major.toIntOrNull() ?: return null
+            val mi = minor.toIntOrNull() ?: return null
+            val pa = patch.toIntOrNull() ?: return null
+            return Version(ma, mi, pa)
         }
     }
 }
@@ -58,8 +64,13 @@ data class ReleaseAsset(
     /** GitHub 算好的雜湊，格式 `sha256:<hex>`。 */
     val digest: String? = null,
 ) {
-    /** 小寫 hex；GitHub 沒給或不是 sha256 時為 `null`。 */
-    val sha256: String? get() = digest?.takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
+    /** 雜湊十六進位字串；GitHub 沒給、非 `sha256:` 或內容為空時為 `null`。 */
+    val sha256: String?
+        get() = digest
+            ?.takeIf { it.startsWith("sha256:") }
+            ?.removePrefix("sha256:")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 }
 
 @Serializable
@@ -103,14 +114,35 @@ class GitHubReleases(
         }
     }
 
-    private companion object {
+    internal companion object {
         const val API = "https://api.github.com/repos/kuomartin/MoonClicker"
+        const val MAX_API_RESPONSE_BYTES = 2 * 1024 * 1024
         val json = Json { ignoreUnknownKeys = true }
+
+        fun readBoundedUtf8(input: InputStream, maxBytes: Int = MAX_API_RESPONSE_BYTES): String {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IOException("GitHub API 响应超过安全上限 $maxBytes 字节")
+                }
+                out.write(buf, 0, read)
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
     }
 }
 
 private fun httpGet(url: String): String {
-    val connection = URL(url).openConnection() as HttpURLConnection
+    if (!DownloadMirrorResolver.isValidHttpUrl(url)) {
+        throw IllegalArgumentException("无效的更新检查地址: $url")
+    }
+    val connection = URL(url).openConnection() as? HttpURLConnection
+        ?: throw IOException("不支持的非 HTTP 连接: $url")
     try {
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000
@@ -118,7 +150,7 @@ private fun httpGet(url: String): String {
         connection.setRequestProperty("Accept", "application/vnd.github.html+json")
         val code = connection.responseCode
         if (code != HttpURLConnection.HTTP_OK) throw IOException("HTTP $code from $url")
-        return connection.inputStream.bufferedReader().use { it.readText() }
+        return connection.inputStream.use { GitHubReleases.readBoundedUtf8(it) }
     } finally {
         connection.disconnect()
     }

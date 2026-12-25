@@ -7,7 +7,9 @@ import android.net.Uri
 import android.os.Environment
 import com.xaxaxax.moonclicker.BuildConfig
 import com.xaxaxax.moonclicker.R
+import com.xaxaxax.moonclicker.core.DownloadMirrorResolver
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,6 +98,12 @@ class UpdateDownloader internal constructor(
     /** 同一版本已在下載或已下載完就不重來。 */
     suspend fun start(update: AvailableUpdate) = mutex.withLock {
         val apk = update.apk ?: return@withLock
+        if (!DownloadMirrorResolver.isValidHttpUrl(apk.downloadUrl)) {
+            Timber.w("UpdateDownloader rejected invalid downloadUrl: %s", apk.downloadUrl)
+            _state.value = DownloadState.Failed(DownloadFailure.DOWNLOAD_FAILED, update.pageUrl)
+            return@withLock
+        }
+        val safeFileName = sanitizeApkFileName(apk.name, update.version)
         withContext(Dispatchers.IO) {
             val existing = store.download
             if (existing != null) {
@@ -103,18 +111,26 @@ class UpdateDownloader internal constructor(
                     refreshLocked()
                     if (_state.value !is DownloadState.None && _state.value !is DownloadState.Failed) return@withContext
                 } else if (!existing.verified) {
-                    backend.remove(existing.id)
+                    safeRemove(existing.id)
                 }
             }
-            val id = backend.enqueue(apk.downloadUrl, apk.name, title(update.version))
-            store.download = DownloadRecord(id, update.version, apk.name, apk.sha256, update.pageUrl)
+            val id = try {
+                backend.enqueue(apk.downloadUrl, safeFileName, title(update.version))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Timber.w(t, "UpdateDownloader enqueue failed for %s", update.version)
+                _state.value = DownloadState.Failed(DownloadFailure.DOWNLOAD_FAILED, update.pageUrl)
+                return@withContext
+            }
+            store.download = DownloadRecord(id, update.version, safeFileName, apk.sha256, update.pageUrl)
             _state.value = DownloadState.Running(0, apk.size.takeIf { it > 0 } ?: -1)
         }
     }
 
     suspend fun cancel() = mutex.withLock {
         withContext(Dispatchers.IO) {
-            store.download?.let { backend.remove(it.id) }
+            store.download?.let { safeRemove(it.id) }
             store.download = null
             _state.value = DownloadState.None
         }
@@ -143,12 +159,20 @@ class UpdateDownloader internal constructor(
             if (_state.value !is DownloadState.Failed) _state.value = DownloadState.None
             return
         }
-        when (val status = backend.query(record.id)) {
+        val status = try {
+            backend.query(record.id)
+        } catch (t: Throwable) {
+            Timber.w(t, "UpdateDownloader query(%d) failed", record.id)
+            return
+        }
+        when (status) {
             null -> forget()
             is DownloadStatus.InProgress -> _state.value = DownloadState.Running(status.bytes, status.total)
             DownloadStatus.Failed -> fail(record, DownloadFailure.DOWNLOAD_FAILED)
             DownloadStatus.Successful -> if (record.verified) {
-                val fileExists = backend.open(record.id)?.also { it.close() } != null
+                val fileExists = runCatching { backend.open(record.id)?.use { true } == true }
+                    .onFailure { Timber.w(it, "UpdateDownloader probe open(%d) failed", record.id) }
+                    .getOrDefault(false)
                 if (fileExists) _state.value = DownloadState.Ready(record.version, record.id) else forget()
             } else {
                 verify(record)
@@ -163,6 +187,9 @@ class UpdateDownloader internal constructor(
         } catch (e: IOException) {
             Timber.w(e, "Reading downloaded update failed")
             null
+        } catch (e: SecurityException) {
+            Timber.w(e, "Permission denied reading downloaded update")
+            null
         } ?: return forget()
 
         // GitHub 從 2025 年才開始提供 digest；沒有就只能相信簽章檢查。
@@ -172,11 +199,12 @@ class UpdateDownloader internal constructor(
         }
         store.download = record.copy(verified = true)
         _state.value = DownloadState.Ready(record.version, record.id)
-        onVerified(record.version)
+        runCatching { onVerified(record.version) }
+            .onFailure { Timber.w(it, "UpdateDownloader onVerified callback failed for %s", record.version) }
     }
 
     private fun fail(record: DownloadRecord, reason: DownloadFailure) {
-        backend.remove(record.id)
+        safeRemove(record.id)
         store.download = null
         _state.value = DownloadState.Failed(reason, record.pageUrl)
     }
@@ -186,8 +214,26 @@ class UpdateDownloader internal constructor(
         _state.value = DownloadState.None
     }
 
-    private companion object {
-        val PROGRESS_INTERVAL = 500.milliseconds
+    private fun safeRemove(id: Long) {
+        runCatching { backend.remove(id) }
+            .onFailure { Timber.w(it, "UpdateDownloader remove(%d) failed", id) }
+    }
+
+    companion object {
+        private val PROGRESS_INTERVAL = 500.milliseconds
+
+        /** 清洗远端 APK 文件名，彻底消除路径穿越（`/`、`\`、`..`）与控制字符。 */
+        fun sanitizeApkFileName(rawName: String, version: Version): String {
+            val leaf = rawName.substringAfterLast('/').substringAfterLast('\\').trim()
+            val cleaned = leaf
+                .replace("..", "")
+                .filter { it.code >= 0x20 && it.code != 0x7F && it != '/' && it != '\\' && it != ':' && it != '\u0000' }
+                .trim('.', ' ')
+            if (cleaned.isEmpty() || !cleaned.endsWith(".apk", ignoreCase = true)) {
+                return "MoonClicker-v$version.apk"
+            }
+            return cleaned
+        }
     }
 }
 
@@ -239,6 +285,10 @@ internal class SystemDownloadBackend(private val context: Context) : DownloadBac
     override fun open(id: Long): InputStream? = try {
         manager.getUriForDownloadedFile(id)?.let(context.contentResolver::openInputStream)
     } catch (e: IOException) {
+        Timber.w(e, "SystemDownloadBackend open(%d) IOException", id)
+        null
+    } catch (e: SecurityException) {
+        Timber.w(e, "SystemDownloadBackend open(%d) SecurityException", id)
         null
     }
 
