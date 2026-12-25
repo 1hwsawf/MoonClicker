@@ -1175,3 +1175,11 @@
   - 加固 `ScriptArchive`：`extractZip` 以 `try/finally` 保障每次循环均调用 `zip.closeEntry()`；`import` 异常出口强制回收 `stagingDir` 防泄露；`ensureUniqueId` 原子写盘 `script.json`；`export` 过滤 `*.tmp` 临时文件并拦截越界符号链接；补齐 `readMeta`/`moveToDestination` 的 `Timber.w` 日志并新增 `cleanupOrphanStagingDirs()`。
   - 新增 `ScriptStoreAndArchiveSecurityTest` 3 项安全/原子性/孤儿清理契约单测。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 14:18 (+09:00) — v1.1.105 (VERSION_CODE=107) [AUD-B19]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B19 [P1] 整机备份归档安全导出/配置 JSON 预检与原子事务崩溃恢复保护闭环**。
+- **交付内容**：
+  - 加固 `AtomicScriptTransaction`：新增 `MCBACKUP_IMPORT_PREFIX` 纳入 `isInternalDirName` 及崩溃恢复清理，修复恢复失败时误删备份目录与事务日志的数据丢失隐患，清理 `.sub-tx-*.json.tmp` 并补齐 `Timber.w` 日志与 `ScriptStore.writeTextAtomically` 原子日志写入。
+  - 加固 `FullBackupArchive`：`export` 过滤越界符号链接与 `.tmp`；`inspect`/`extractZipSecurely` 保障每次 `zip.closeEntry()` 释放；`import` 在覆盖全局 KV、分组配置与订阅源前强制校验合法 JSON Object/Array，损坏时记录告警并保留既有配置；统一原子写盘并新增 `cleanupOrphanStagingDirs()`。
+  - 新增 `BackupAndTransactionSecurityTest` 3 项安全/恢复契约单测。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。

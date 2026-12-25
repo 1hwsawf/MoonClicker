@@ -3,6 +3,7 @@ package com.xaxaxax.moonclicker.script
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import timber.log.Timber
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -130,6 +131,7 @@ object AtomicScriptTransaction {
     const val BACKUP_PREFIX = ".sub-backup-"
     const val JOURNAL_PREFIX = ".sub-tx-"
     const val JOURNAL_SUFFIX = ".json"
+    const val MCBACKUP_IMPORT_PREFIX = ".mcbackup-import-"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -140,7 +142,8 @@ object AtomicScriptTransaction {
         name.startsWith(STAGING_PREFIX) ||
             name.startsWith(BACKUP_PREFIX) ||
             name.startsWith(JOURNAL_PREFIX) ||
-            name.startsWith(".import-")
+            name.startsWith(".import-") ||
+            name.startsWith(MCBACKUP_IMPORT_PREFIX)
 
     fun commitStagingDir(
         root: File,
@@ -210,6 +213,8 @@ object AtomicScriptTransaction {
                     targetDir.deleteRecursively()
                     moveOrCopyDir(backupDir, targetDir)
                     rolledBack = File(targetDir, Script.MAIN_FILE).isFile
+                }.onFailure { rbErr ->
+                    Timber.w(rbErr, "Failed to rollback script %s from %s", targetDirName, backupDir.name)
                 }
             }
             stagingDir.deleteRecursively()
@@ -235,6 +240,7 @@ object AtomicScriptTransaction {
     fun recoverInterruptedTransactions(root: File): List<TransactionRecoveryRecord> {
         if (!root.isDirectory) return emptyList()
         val records = mutableListOf<TransactionRecoveryRecord>()
+        val preservedBackups = mutableSetOf<String>()
 
         val journalFiles = root.listFiles { f ->
             f.isFile && f.name.startsWith(JOURNAL_PREFIX) && f.name.endsWith(JOURNAL_SUFFIX)
@@ -243,6 +249,8 @@ object AtomicScriptTransaction {
         for (journalFile in journalFiles) {
             val journal = runCatching {
                 json.decodeFromString<ScriptSwapJournal>(journalFile.readText(Charsets.UTF_8))
+            }.onFailure { err ->
+                Timber.w(err, "Failed to parse swap journal %s", journalFile.name)
             }.getOrNull()
             if (journal == null) {
                 journalFile.delete()
@@ -259,6 +267,7 @@ object AtomicScriptTransaction {
             val stagingDir = SafePath.resolve(root, journal.stagingDirName)
 
             var restored = false
+            var preserveBackupOnFailure = false
             val detail = if (targetDir != null && backupDir != null && backupDir.isDirectory) {
                 val targetIntact = targetDir.isDirectory && File(targetDir, Script.MAIN_FILE).isFile
                 if (!targetIntact) {
@@ -266,11 +275,14 @@ object AtomicScriptTransaction {
                         targetDir.deleteRecursively()
                         moveOrCopyDir(backupDir, targetDir)
                         restored = File(targetDir, Script.MAIN_FILE).isFile
+                    }.onFailure { err ->
+                        Timber.w(err, "Failed to recover interrupted transaction for %s", journal.targetDirName)
                     }
                     if (restored) {
                         "检测到中断更新，已从备份原子恢复 ${journal.targetDirName}"
                     } else {
-                        "尝试恢复 ${journal.targetDirName} 失败"
+                        preserveBackupOnFailure = backupDir.isDirectory
+                        "尝试恢复 ${journal.targetDirName} 失败（已保留备份与事务日志供重试）"
                     }
                 } else {
                     "目标脚本 ${journal.targetDirName} 已完整，清理残留备份"
@@ -279,9 +291,13 @@ object AtomicScriptTransaction {
                 "清理失效事务日志 ${journal.targetDirName}"
             }
 
-            backupDir?.deleteRecursively()
             stagingDir?.deleteRecursively()
-            journalFile.delete()
+            if (preserveBackupOnFailure) {
+                preservedBackups.add(backupDir!!.name)
+            } else {
+                backupDir?.deleteRecursively()
+                journalFile.delete()
+            }
             records += TransactionRecoveryRecord(
                 targetDirName = journal.targetDirName,
                 restored = restored,
@@ -289,15 +305,23 @@ object AtomicScriptTransaction {
             )
         }
 
-        // 清理无事务日志的残留暂存/临时目录
+        // 清理无事务日志的残留暂存/临时目录及 .sub-tx-*.json.tmp
         root.listFiles { f ->
-            f.isDirectory && (f.name.startsWith(STAGING_PREFIX) || f.name.startsWith(BACKUP_PREFIX))
-        }.orEmpty().forEach { staleDir ->
-            staleDir.deleteRecursively()
+            (f.isDirectory && (
+                f.name.startsWith(STAGING_PREFIX) ||
+                    f.name.startsWith(BACKUP_PREFIX) ||
+                    f.name.startsWith(MCBACKUP_IMPORT_PREFIX)
+                )) || (f.isFile && f.name.startsWith(JOURNAL_PREFIX) && f.name.endsWith("$JOURNAL_SUFFIX.tmp"))
+        }.orEmpty().forEach { staleEntry ->
+            if (staleEntry.name in preservedBackups) return@forEach
+            val deleted = if (staleEntry.isDirectory) staleEntry.deleteRecursively() else staleEntry.delete()
+            if (!deleted) {
+                Timber.w("Failed to clean stale transaction entry: %s", staleEntry.name)
+            }
             records += TransactionRecoveryRecord(
-                targetDirName = staleDir.name,
+                targetDirName = staleEntry.name,
                 restored = false,
-                detail = "清理遗留临时目录 ${staleDir.name}",
+                detail = "清理遗留临时条目 ${staleEntry.name}",
             )
         }
 
@@ -305,12 +329,7 @@ object AtomicScriptTransaction {
     }
 
     private fun writeJournalAtomic(journalFile: File, journal: ScriptSwapJournal) {
-        val tmp = File(journalFile.parentFile, "${journalFile.name}.tmp")
-        tmp.writeText(json.encodeToString(journal), Charsets.UTF_8)
-        if (!tmp.renameTo(journalFile)) {
-            journalFile.writeText(json.encodeToString(journal), Charsets.UTF_8)
-            tmp.delete()
-        }
+        ScriptStore.writeTextAtomically(journalFile, json.encodeToString(journal))
     }
 
     private fun moveOrCopyDir(source: File, destination: File) {
