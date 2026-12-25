@@ -20,9 +20,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import timber.log.Timber
 import java.util.Calendar
 import javax.inject.Inject
@@ -317,6 +327,7 @@ class ScriptScheduler @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _schedules = MutableStateFlow<Map<String, ScriptSchedule>>(loadAll())
     val schedules: StateFlow<Map<String, ScriptSchedule>> = _schedules.asStateFlow()
+    private val stateLock = Any()
     private val inFlightLock = Any()
     private val inFlightDispatches = HashSet<String>()
     private val conflictCoordinator = ScheduleConflictCoordinator(
@@ -360,11 +371,17 @@ class ScriptScheduler @Inject constructor(
     override fun listSchedules(): List<ScriptSchedule> = _schedules.value.values.toList()
 
     override fun upsert(raw: ScriptSchedule) {
+        if (!isValidScriptId(raw.scriptId)) {
+            Timber.w("Refusing to upsert schedule with invalid scriptId: %s", raw.scriptId)
+            return
+        }
         val now = System.currentTimeMillis()
         val normalized = normalizeSchedule(raw, now)
-        val updated = _schedules.value.toMutableMap()
-        updated[normalized.scriptId] = normalized
-        persist(updated)
+        synchronized(stateLock) {
+            val updated = _schedules.value.toMutableMap()
+            updated[normalized.scriptId] = normalized
+            persistLocked(updated)
+        }
         logStore.appendSystem(
             normalized.scriptId,
             "SCHEDULER",
@@ -379,61 +396,95 @@ class ScriptScheduler @Inject constructor(
     }
 
     override fun remove(scriptId: String) {
-        if (!_schedules.value.containsKey(scriptId)) return
-        val updated = _schedules.value.toMutableMap()
-        updated.remove(scriptId)
-        persist(updated)
-        logStore.appendSystem(scriptId, "SCHEDULER", "已清除定时任务配置")
+        val removed = synchronized(stateLock) {
+            if (!_schedules.value.containsKey(scriptId)) return@synchronized false
+            val updated = _schedules.value.toMutableMap()
+            updated.remove(scriptId)
+            persistLocked(updated)
+            true
+        }
+        if (removed) {
+            logStore.appendSystem(scriptId, "SCHEDULER", "已清除定时任务配置")
+        }
+    }
+
+    /** 清理磁盘上已不存在脚本对应的孤儿定时规则，返回被清理的 scriptId 列表。 */
+    fun pruneOrphans(existingScriptIds: Set<String>): List<String> {
+        val removed = synchronized(stateLock) {
+            val (kept, pruned) = pruneOrphanSchedules(_schedules.value, existingScriptIds)
+            if (pruned.isNotEmpty()) {
+                persistLocked(kept)
+            }
+            pruned
+        }
+        removed.forEach { scriptId ->
+            logStore.appendSystem(scriptId, "SCHEDULER", "脚本目录已不存在，自动清理孤儿定时规则")
+        }
+        return removed
     }
 
     fun setEnabled(scriptId: String, enabled: Boolean) {
-        val current = _schedules.value[scriptId] ?: return
+        val current = synchronized(stateLock) { _schedules.value[scriptId] } ?: return
         upsert(current.copy(enabled = enabled))
     }
 
     /** 设备重启或应用升级后重算过期闹钟并重新注册 AlarmManager。 */
     fun rescheduleOnBoot(nowMs: Long = System.currentTimeMillis()) {
-        val current = _schedules.value
-        if (current.isEmpty()) return
-        val updated = current.mapValues { (_, s) ->
-            s.copy(
-                nextTriggerAtMs = if (s.enabled) computeNextTriggerAtMs(s, nowMs) else 0L,
-                nextStopAtMs = if (s.stopEnabled) computeNextStopAtMs(s.stopCronExpression, nowMs) else 0L,
-                autoStopAtMs = 0L,
-                queuedAtMs = 0L,
-                pendingRetryCount = 0,
-                nextRetryAtMs = 0L,
-            )
+        synchronized(stateLock) {
+            val current = _schedules.value
+            if (current.isEmpty()) return
+            val updated = current.mapValues { (_, s) ->
+                s.copy(
+                    nextTriggerAtMs = if (s.enabled) computeNextTriggerAtMs(s, nowMs) else 0L,
+                    nextStopAtMs = if (s.stopEnabled) computeNextStopAtMs(s.stopCronExpression, nowMs) else 0L,
+                    autoStopAtMs = 0L,
+                    queuedAtMs = 0L,
+                    pendingRetryCount = 0,
+                    nextRetryAtMs = 0L,
+                )
+            }
+            persistLocked(updated)
         }
-        persist(updated)
     }
 
     fun checkDueSchedules(nowMs: Long = System.currentTimeMillis()) {
-        val current = _schedules.value
-        if (current.isEmpty()) return
+        val toStop = mutableListOf<Pair<String, String>>()
+        val toStart = mutableListOf<ScriptSchedule>()
+        val toRetry = mutableListOf<ScriptSchedule>()
+        val toQueue = mutableListOf<ScriptSchedule>()
 
-        var changed = false
-        val updated = current.toMutableMap()
-        for ((scriptId, schedule) in current) {
-            val decision = evaluateTick(schedule, nowMs)
-            if (decision.shouldStop) {
-                stopScheduledScript(scriptId, decision.stopReason ?: "定时停止", nowMs)
+        synchronized(stateLock) {
+            val current = _schedules.value
+            if (current.isEmpty()) return
+
+            var changed = false
+            val updated = current.toMutableMap()
+            for ((scriptId, schedule) in current) {
+                val decision = evaluateTick(schedule, nowMs)
+                if (decision.shouldStop) {
+                    toStop.add(scriptId to (decision.stopReason ?: "定时停止"))
+                }
+                if (decision.shouldStart) {
+                    toStart.add(decision.updatedSchedule)
+                } else if (decision.shouldRetry) {
+                    toRetry.add(decision.updatedSchedule)
+                } else if (decision.updatedSchedule.queuedAtMs > 0L) {
+                    toQueue.add(decision.updatedSchedule)
+                }
+                if (decision.changed) {
+                    updated[scriptId] = decision.updatedSchedule
+                    changed = true
+                }
             }
-            if (decision.shouldStart) {
-                dispatchScheduledStartAsync(decision.updatedSchedule, nowMs, fromQueue = false, fromFailureRetry = false)
-            } else if (decision.shouldRetry) {
-                dispatchScheduledStartAsync(decision.updatedSchedule, nowMs, fromQueue = false, fromFailureRetry = true)
-            } else if (decision.updatedSchedule.queuedAtMs > 0L) {
-                dispatchScheduledStartAsync(decision.updatedSchedule, nowMs, fromQueue = true, fromFailureRetry = false)
-            }
-            if (decision.changed) {
-                updated[scriptId] = decision.updatedSchedule
-                changed = true
+            if (changed) {
+                persistLocked(updated)
             }
         }
-        if (changed) {
-            persist(updated)
-        }
+
+        toStop.forEach { (scriptId, reason) -> stopScheduledScript(scriptId, reason, nowMs) }
+        toStart.forEach { dispatchScheduledStartAsync(it, nowMs, fromQueue = false, fromFailureRetry = false) }
+        toRetry.forEach { dispatchScheduledStartAsync(it, nowMs, fromQueue = false, fromFailureRetry = true) }
+        toQueue.forEach { dispatchScheduledStartAsync(it, nowMs, fromQueue = true, fromFailureRetry = false) }
     }
 
     /** 响应系统事件（WiFi / 蓝牙 / 充电）触发对应已开启事件自启动的脚本。 */
@@ -470,29 +521,33 @@ class ScriptScheduler @Inject constructor(
                     else -> conflictCoordinator.dispatchScheduledStart(schedule, nowMs)
                 }
                 Timber.i("Schedule dispatch [%s] status=%s detail=%s", scriptId, result.status, result.detail)
-                val latestMap = _schedules.value
-                val latest = latestMap[scriptId] ?: return@launch
-                val nextAutoStop = when (result.status) {
-                    ScheduleDispatchStatus.STARTED, ScheduleDispatchStatus.RESTARTED ->
-                        if (result.autoStopAtMs > 0L) result.autoStopAtMs else latest.autoStopAtMs
-                    ScheduleDispatchStatus.QUEUED,
-                    ScheduleDispatchStatus.SKIPPED_ALREADY_RUNNING,
-                    ScheduleDispatchStatus.SKIPPED_DISPLAY_BUSY,
-                    ScheduleDispatchStatus.SKIPPED_CONDITION_UNMET,
-                    ScheduleDispatchStatus.QUEUE_EXPIRED,
-                    ScheduleDispatchStatus.FAILED -> 0L
+                synchronized(stateLock) {
+                    val latestMap = _schedules.value
+                    val latest = latestMap[scriptId] ?: return@synchronized
+                    val nextAutoStop = when (result.status) {
+                        ScheduleDispatchStatus.STARTED, ScheduleDispatchStatus.RESTARTED ->
+                            if (result.autoStopAtMs > 0L) result.autoStopAtMs else latest.autoStopAtMs
+                        ScheduleDispatchStatus.QUEUED,
+                        ScheduleDispatchStatus.SKIPPED_ALREADY_RUNNING,
+                        ScheduleDispatchStatus.SKIPPED_DISPLAY_BUSY,
+                        ScheduleDispatchStatus.SKIPPED_CONDITION_UNMET,
+                        ScheduleDispatchStatus.QUEUE_EXPIRED,
+                        ScheduleDispatchStatus.FAILED -> 0L
+                    }
+                    val patched = latest.copy(
+                        queuedAtMs = result.queuedAtMs,
+                        autoStopAtMs = nextAutoStop,
+                        pendingRetryCount = result.pendingRetryCount,
+                        nextRetryAtMs = result.nextRetryAtMs,
+                    )
+                    if (patched != latest) {
+                        val mutable = latestMap.toMutableMap()
+                        mutable[scriptId] = patched
+                        persistLocked(mutable)
+                    }
                 }
-                val patched = latest.copy(
-                    queuedAtMs = result.queuedAtMs,
-                    autoStopAtMs = nextAutoStop,
-                    pendingRetryCount = result.pendingRetryCount,
-                    nextRetryAtMs = result.nextRetryAtMs,
-                )
-                if (patched != latest) {
-                    val mutable = latestMap.toMutableMap()
-                    mutable[scriptId] = patched
-                    persist(mutable)
-                }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 Timber.w(t, "Scheduled dispatch failed for %s", scriptId)
                 logStore.appendSystem(scriptId, "SCHEDULER", "ERROR 定时调度执行异常: ${t.message}", nowMs)
@@ -525,143 +580,38 @@ class ScriptScheduler @Inject constructor(
         }
     }
 
-    private fun persist(map: Map<String, ScriptSchedule>) {
+    private fun persistLocked(map: Map<String, ScriptSchedule>) {
         _schedules.value = map
-        val arr = JSONArray()
-        map.values.forEach { s ->
-            arr.put(
-                JSONObject().apply {
-                    put("scriptId", s.scriptId)
-                    put("enabled", s.enabled)
-                    put("mode", s.mode.name)
-                    put("cronExpression", s.effectiveCron())
-                    put("hour", s.hour)
-                    put("minute", s.minute)
-                    put("intervalMinutes", s.intervalMinutes)
-                    put("repeat", s.repeat)
-                    put("nextTriggerAtMs", s.nextTriggerAtMs)
-                    put("stopEnabled", s.stopEnabled)
-                    put("stopCronExpression", s.stopCronExpression.trim())
-                    put("nextStopAtMs", s.nextStopAtMs)
-                    put("maxDurationMinutes", s.maxDurationMinutes)
-                    put("autoStopAtMs", s.autoStopAtMs)
-                    put("conflictPolicy", s.conflictPolicy.name)
-                    put("queuedAtMs", s.queuedAtMs)
-                    put("queueTimeoutMinutes", s.queueTimeoutMinutes)
-                    put("triggerOnWifiConnected", s.triggerOnWifiConnected)
-                    put("triggerOnBluetoothConnected", s.triggerOnBluetoothConnected)
-                    put("triggerOnPowerConnected", s.triggerOnPowerConnected)
-                    put("requireCharging", s.requireCharging)
-                    put("requireWifi", s.requireWifi)
-                    put("maxRetryCount", s.maxRetryCount)
-                    put("retryDelaySeconds", s.retryDelaySeconds)
-                    put("notifyOnResult", s.notifyOnResult)
-                    put("pendingRetryCount", s.pendingRetryCount)
-                    put("nextRetryAtMs", s.nextRetryAtMs)
-                }
-            )
-        }
-        prefs.edit { putString(KEY_SCHEDULES_JSON, arr.toString()) }
+        val encoded = encodeSchedulesJson(map.values)
+        prefs.edit { putString(KEY_SCHEDULES_JSON, encoded) }
         rescheduleNextAlarm()
     }
 
     /** 导出全部定时任务 JSON 数组，供 `.mcbackup` 整机备份打包。 */
-    fun exportSchedulesJson(): String = prefs.getString(KEY_SCHEDULES_JSON, "[]") ?: "[]"
+    fun exportSchedulesJson(): String = synchronized(stateLock) {
+        encodeSchedulesJson(_schedules.value.values)
+    }
 
     /**
      * 导入定时任务 JSON 数组；按 [overwrite] 决定覆盖或合并跳过已有规则，
      * 并重新归一化触发时间与系统 AlarmManager 唤醒。
      */
-    fun importSchedulesJson(rawJson: String, overwrite: Boolean): Int {
-        val incoming = parseSchedulesJson(rawJson)
-        if (incoming.isEmpty()) return 0
-        val nowMs = System.currentTimeMillis()
-        val target = if (overwrite) LinkedHashMap() else LinkedHashMap(_schedules.value)
-        var applied = 0
-        for ((scriptId, schedule) in incoming) {
-            if (!overwrite && target.containsKey(scriptId)) continue
-            target[scriptId] = normalizeSchedule(
-                schedule.copy(
-                    queuedAtMs = 0L,
-                    pendingRetryCount = 0,
-                    nextRetryAtMs = 0L,
-                    autoStopAtMs = 0L,
-                ),
-                nowMs,
-            )
-            applied++
-        }
+    fun importSchedulesJson(rawJson: String, overwrite: Boolean): Int = synchronized(stateLock) {
+        val (merged, applied) = mergeImportedSchedules(
+            existing = _schedules.value,
+            rawJson = rawJson,
+            overwrite = overwrite,
+            nowMs = System.currentTimeMillis(),
+        )
         if (applied > 0) {
-            persist(target)
+            persistLocked(merged)
         }
-        return applied
+        applied
     }
 
     private fun loadAll(): Map<String, ScriptSchedule> {
         val raw = prefs.getString(KEY_SCHEDULES_JSON, null) ?: return emptyMap()
         return parseSchedulesJson(raw)
-    }
-
-    private fun parseSchedulesJson(raw: String): Map<String, ScriptSchedule> {
-        val out = LinkedHashMap<String, ScriptSchedule>()
-        runCatching {
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val scriptId = o.optString("scriptId", "")
-                if (scriptId.isBlank()) continue
-                val mode = runCatching { ScheduleMode.valueOf(o.optString("mode", "CRON")) }
-                    .getOrDefault(ScheduleMode.CRON)
-                val hour = o.optInt("hour", 8).coerceIn(0, 23)
-                val minute = o.optInt("minute", 0).coerceIn(0, 59)
-                val interval = o.optInt("intervalMinutes", 30).coerceIn(1, 1440)
-                val savedCron = o.optString("cronExpression", "").trim()
-                val base = ScriptSchedule(
-                    scriptId = scriptId,
-                    enabled = o.optBoolean("enabled", false),
-                    mode = mode,
-                    cronExpression = savedCron.ifBlank {
-                        ScriptSchedule(
-                            scriptId = scriptId,
-                            mode = mode,
-                            hour = hour,
-                            minute = minute,
-                            intervalMinutes = interval,
-                        ).effectiveCron()
-                    },
-                    hour = hour,
-                    minute = minute,
-                    intervalMinutes = interval,
-                    repeat = o.optBoolean("repeat", true),
-                    nextTriggerAtMs = o.optLong("nextTriggerAtMs", 0L),
-                    stopEnabled = o.optBoolean("stopEnabled", false),
-                    stopCronExpression = o.optString("stopCronExpression", "").trim(),
-                    nextStopAtMs = o.optLong("nextStopAtMs", 0L),
-                    maxDurationMinutes = o.optInt("maxDurationMinutes", 0)
-                        .coerceIn(0, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES),
-                    autoStopAtMs = o.optLong("autoStopAtMs", 0L),
-                    conflictPolicy = ScheduleConflictPolicy.parseOrDefault(o.optString("conflictPolicy", "")),
-                    queuedAtMs = o.optLong("queuedAtMs", 0L).coerceAtLeast(0L),
-                    queueTimeoutMinutes = o.optInt(
-                        "queueTimeoutMinutes",
-                        ScriptSchedule.DEFAULT_QUEUE_TIMEOUT_MINUTES,
-                    ).coerceIn(1, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES),
-                    triggerOnWifiConnected = o.optBoolean("triggerOnWifiConnected", false),
-                    triggerOnBluetoothConnected = o.optBoolean("triggerOnBluetoothConnected", false),
-                    triggerOnPowerConnected = o.optBoolean("triggerOnPowerConnected", false),
-                    requireCharging = o.optBoolean("requireCharging", false),
-                    requireWifi = o.optBoolean("requireWifi", false),
-                    maxRetryCount = o.optInt("maxRetryCount", 0).coerceIn(0, ScriptSchedule.MAX_RETRY_COUNT),
-                    retryDelaySeconds = o.optInt("retryDelaySeconds", ScriptSchedule.DEFAULT_RETRY_DELAY_SECONDS)
-                        .coerceIn(ScriptSchedule.MIN_RETRY_DELAY_SECONDS, ScriptSchedule.MAX_RETRY_DELAY_SECONDS),
-                    notifyOnResult = o.optBoolean("notifyOnResult", false),
-                    pendingRetryCount = o.optInt("pendingRetryCount", 0).coerceIn(0, ScriptSchedule.MAX_RETRY_COUNT),
-                    nextRetryAtMs = o.optLong("nextRetryAtMs", 0L).coerceAtLeast(0L),
-                )
-                out[scriptId] = base
-            }
-        }.onFailure { Timber.w(it, "Failed to parse saved script schedules") }
-        return out
     }
 
     private fun rescheduleNextAlarm() {
@@ -680,6 +630,7 @@ class ScriptScheduler @Inject constructor(
             .minOrNull()
         if (nextAt == null) {
             runCatching { alarmManager.cancel(pi) }
+                .onFailure { Timber.w(it, "Failed to cancel AlarmManager wakeup") }
             return
         }
         val triggerAt = maxOf(nextAt, System.currentTimeMillis() + 1000L)
@@ -694,6 +645,178 @@ class ScriptScheduler @Inject constructor(
         private const val TICK_INTERVAL_MS = 15_000L
         private const val ALARM_REQUEST_CODE = 4201
         const val ACTION_TRIGGER_SCHEDULE = "com.xq.moonclicker.action.TRIGGER_SCHEDULE"
+
+        private val json = Json { ignoreUnknownKeys = true }
+
+        /** 校验定时规则引用的 scriptId，阻止空值或路径穿越字符进入调度与日志存储。 */
+        fun isValidScriptId(scriptId: String): Boolean {
+            val trimmed = scriptId.trim()
+            return trimmed.isNotEmpty() &&
+                '/' !in trimmed &&
+                '\\' !in trimmed &&
+                !trimmed.contains("..")
+        }
+
+        /** 将定时规则集合编码为向后兼容的 JSON 数组字符串（纯函数，支持 JVM 单测）。 */
+        fun encodeSchedulesJson(schedules: Collection<ScriptSchedule>): String {
+            val arr = buildJsonArray {
+                schedules.forEach { s ->
+                    add(
+                        buildJsonObject {
+                            put("scriptId", s.scriptId)
+                            put("enabled", s.enabled)
+                            put("mode", s.mode.name)
+                            put("cronExpression", s.effectiveCron())
+                            put("hour", s.hour)
+                            put("minute", s.minute)
+                            put("intervalMinutes", s.intervalMinutes)
+                            put("repeat", s.repeat)
+                            put("nextTriggerAtMs", s.nextTriggerAtMs)
+                            put("stopEnabled", s.stopEnabled)
+                            put("stopCronExpression", s.stopCronExpression.trim())
+                            put("nextStopAtMs", s.nextStopAtMs)
+                            put("maxDurationMinutes", s.maxDurationMinutes)
+                            put("autoStopAtMs", s.autoStopAtMs)
+                            put("conflictPolicy", s.conflictPolicy.name)
+                            put("queuedAtMs", s.queuedAtMs)
+                            put("queueTimeoutMinutes", s.queueTimeoutMinutes)
+                            put("triggerOnWifiConnected", s.triggerOnWifiConnected)
+                            put("triggerOnBluetoothConnected", s.triggerOnBluetoothConnected)
+                            put("triggerOnPowerConnected", s.triggerOnPowerConnected)
+                            put("requireCharging", s.requireCharging)
+                            put("requireWifi", s.requireWifi)
+                            put("maxRetryCount", s.maxRetryCount)
+                            put("retryDelaySeconds", s.retryDelaySeconds)
+                            put("notifyOnResult", s.notifyOnResult)
+                            put("pendingRetryCount", s.pendingRetryCount)
+                            put("nextRetryAtMs", s.nextRetryAtMs)
+                        },
+                    )
+                }
+            }
+            return arr.toString()
+        }
+
+        /** 解析持久化的定时任务 JSON 数组，跳过非法条目并安全降级损坏输入（纯函数）。 */
+        fun parseSchedulesJson(raw: String): Map<String, ScriptSchedule> {
+            val out = LinkedHashMap<String, ScriptSchedule>()
+            if (raw.isBlank()) return out
+            runCatching {
+                val arr = json.parseToJsonElement(raw).jsonArray
+                for (element in arr) {
+                    val o = element as? JsonObject ?: continue
+                    val scriptId = o.optString("scriptId", "").trim()
+                    if (!isValidScriptId(scriptId)) continue
+                    val mode = runCatching { ScheduleMode.valueOf(o.optString("mode", "CRON")) }
+                        .getOrDefault(ScheduleMode.CRON)
+                    val hour = o.optInt("hour", 8).coerceIn(0, 23)
+                    val minute = o.optInt("minute", 0).coerceIn(0, 59)
+                    val interval = o.optInt("intervalMinutes", 30).coerceIn(1, 1440)
+                    val savedCron = o.optString("cronExpression", "").trim()
+                    val base = ScriptSchedule(
+                        scriptId = scriptId,
+                        enabled = o.optBoolean("enabled", false),
+                        mode = mode,
+                        cronExpression = savedCron.ifBlank {
+                            ScriptSchedule(
+                                scriptId = scriptId,
+                                mode = mode,
+                                hour = hour,
+                                minute = minute,
+                                intervalMinutes = interval,
+                            ).effectiveCron()
+                        },
+                        hour = hour,
+                        minute = minute,
+                        intervalMinutes = interval,
+                        repeat = o.optBoolean("repeat", true),
+                        nextTriggerAtMs = o.optLong("nextTriggerAtMs", 0L),
+                        stopEnabled = o.optBoolean("stopEnabled", false),
+                        stopCronExpression = o.optString("stopCronExpression", "").trim(),
+                        nextStopAtMs = o.optLong("nextStopAtMs", 0L),
+                        maxDurationMinutes = o.optInt("maxDurationMinutes", 0)
+                            .coerceIn(0, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES),
+                        autoStopAtMs = o.optLong("autoStopAtMs", 0L),
+                        conflictPolicy = ScheduleConflictPolicy.parseOrDefault(o.optString("conflictPolicy", "")),
+                        queuedAtMs = o.optLong("queuedAtMs", 0L).coerceAtLeast(0L),
+                        queueTimeoutMinutes = o.optInt(
+                            "queueTimeoutMinutes",
+                            ScriptSchedule.DEFAULT_QUEUE_TIMEOUT_MINUTES,
+                        ).coerceIn(1, ScriptSchedule.MAX_DURATION_LIMIT_MINUTES),
+                        triggerOnWifiConnected = o.optBoolean("triggerOnWifiConnected", false),
+                        triggerOnBluetoothConnected = o.optBoolean("triggerOnBluetoothConnected", false),
+                        triggerOnPowerConnected = o.optBoolean("triggerOnPowerConnected", false),
+                        requireCharging = o.optBoolean("requireCharging", false),
+                        requireWifi = o.optBoolean("requireWifi", false),
+                        maxRetryCount = o.optInt("maxRetryCount", 0).coerceIn(0, ScriptSchedule.MAX_RETRY_COUNT),
+                        retryDelaySeconds = o.optInt("retryDelaySeconds", ScriptSchedule.DEFAULT_RETRY_DELAY_SECONDS)
+                            .coerceIn(ScriptSchedule.MIN_RETRY_DELAY_SECONDS, ScriptSchedule.MAX_RETRY_DELAY_SECONDS),
+                        notifyOnResult = o.optBoolean("notifyOnResult", false),
+                        pendingRetryCount = o.optInt("pendingRetryCount", 0).coerceIn(0, ScriptSchedule.MAX_RETRY_COUNT),
+                        nextRetryAtMs = o.optLong("nextRetryAtMs", 0L).coerceAtLeast(0L),
+                    )
+                    out[scriptId] = base
+                }
+            }.onFailure { Timber.w(it, "Failed to parse saved script schedules") }
+            return out
+        }
+
+        /** 按 [overwrite] 合并导入的定时规则并重置运行时瞬态（排队/重试/自动停止），返回新映射与应用条数。 */
+        fun mergeImportedSchedules(
+            existing: Map<String, ScriptSchedule>,
+            rawJson: String,
+            overwrite: Boolean,
+            nowMs: Long,
+        ): Pair<Map<String, ScriptSchedule>, Int> {
+            val incoming = parseSchedulesJson(rawJson)
+            if (incoming.isEmpty()) return existing to 0
+            val target = if (overwrite) LinkedHashMap() else LinkedHashMap(existing)
+            var applied = 0
+            for ((scriptId, schedule) in incoming) {
+                if (!overwrite && target.containsKey(scriptId)) continue
+                target[scriptId] = normalizeSchedule(
+                    schedule.copy(
+                        queuedAtMs = 0L,
+                        pendingRetryCount = 0,
+                        nextRetryAtMs = 0L,
+                        autoStopAtMs = 0L,
+                    ),
+                    nowMs,
+                )
+                applied++
+            }
+            return target to applied
+        }
+
+        /** 过滤掉不在 [existingScriptIds] 中的孤儿定时规则，返回保留映射与被清理 ID 列表。 */
+        fun pruneOrphanSchedules(
+            existing: Map<String, ScriptSchedule>,
+            existingScriptIds: Set<String>,
+        ): Pair<Map<String, ScriptSchedule>, List<String>> {
+            if (existing.isEmpty()) return existing to emptyList()
+            val kept = LinkedHashMap<String, ScriptSchedule>()
+            val removed = ArrayList<String>()
+            for ((scriptId, schedule) in existing) {
+                if (scriptId in existingScriptIds) {
+                    kept[scriptId] = schedule
+                } else {
+                    removed.add(scriptId)
+                }
+            }
+            return kept to removed
+        }
+
+        private fun JsonObject.optString(key: String, default: String): String =
+            runCatching { this[key]?.jsonPrimitive?.contentOrNull }.getOrNull() ?: default
+
+        private fun JsonObject.optBoolean(key: String, default: Boolean): Boolean =
+            runCatching { this[key]?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: default
+
+        private fun JsonObject.optInt(key: String, default: Int): Int =
+            runCatching { this[key]?.jsonPrimitive?.intOrNull }.getOrNull() ?: default
+
+        private fun JsonObject.optLong(key: String, default: Long): Long =
+            runCatching { this[key]?.jsonPrimitive?.longOrNull }.getOrNull() ?: default
 
         /** 归一化定时配置并重算启动/停止下一次触发时间（纯函数，便于测试）。 */
         fun normalizeSchedule(raw: ScriptSchedule, nowMs: Long): ScriptSchedule {
@@ -824,14 +947,14 @@ class ScriptScheduler @Inject constructor(
                 status == BatteryManager.BATTERY_STATUS_CHARGING ||
                     status == BatteryManager.BATTERY_STATUS_FULL ||
                     plugged != 0
-            }.getOrDefault(false)
+            }.onFailure { Timber.w(it, "Failed to read battery charging state") }.getOrDefault(false)
 
             val isWifiConnected = runCatching {
                 val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 val network = cm?.activeNetwork
                 val caps = if (network != null) cm.getNetworkCapabilities(network) else null
                 caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-            }.getOrDefault(false)
+            }.onFailure { Timber.w(it, "Failed to read Wi-Fi transport state") }.getOrDefault(false)
 
             return ScheduleEnvironmentSnapshot(
                 isCharging = isCharging,

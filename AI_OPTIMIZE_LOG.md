@@ -1183,3 +1183,11 @@
   - 加固 `FullBackupArchive`：`export` 过滤越界符号链接与 `.tmp`；`inspect`/`extractZipSecurely` 保障每次 `zip.closeEntry()` 释放；`import` 在覆盖全局 KV、分组配置与订阅源前强制校验合法 JSON Object/Array，损坏时记录告警并保留既有配置；统一原子写盘并新增 `cleanupOrphanStagingDirs()`。
   - 新增 `BackupAndTransactionSecurityTest` 3 项安全/恢复契约单测。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 15:37 (+09:00) — v1.1.106 (VERSION_CODE=108) [AUD-B20]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B20 [P1] 定时调度器并发互斥、纯 Kotlin JSON 编解码、路径穿越拦截与孤儿规则清理闭环**。
+- **交付内容**：
+  - 加固 `ScriptScheduler`：引入 `stateLock` 串行化全部定时状态变更与落盘（`checkDueSchedules` 在锁外派发异步任务避免锁反转），修复 `dispatchScheduledStartAsync` 捕获 `CancellationException` 隐患；补齐 `alarmManager.cancel` 与 `readEnvironmentSnapshot` 的 `Timber.w` 观测。
+  - 将定时规则 JSON 序列化迁移至向后兼容的纯函数 `kotlinx.serialization.json`（`encodeSchedulesJson`/`parseSchedulesJson`/`mergeImportedSchedules`/`pruneOrphanSchedules`），强制校验 `isValidScriptId` 拦截空值与 `..`/`/`/`\` 路径穿越注入，并新增对称 `pruneOrphans()` 清理已删除脚本的孤儿定时规则。
+  - 新增 `ScriptSchedulerPersistenceTest` 3 项编解码、导入合并/覆盖与孤儿清理契约单测。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
