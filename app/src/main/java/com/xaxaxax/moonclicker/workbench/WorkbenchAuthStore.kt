@@ -15,7 +15,6 @@ import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.random.Random
 
 sealed interface PairResult {
     data class Success(val token: String) : PairResult
@@ -37,6 +36,7 @@ class WorkbenchAuthStore internal constructor(
     private val prefs: SharedPreferences =
         context.getSharedPreferences("workbench_auth", Context.MODE_PRIVATE)
 
+    private val lock = Any()
     private val secureRandom = SecureRandom()
 
     private val _isPairingActive = MutableStateFlow(false)
@@ -74,28 +74,36 @@ class WorkbenchAuthStore internal constructor(
     private var failedAttempts = 0
     private var lockoutUntilMs = 0L
 
-    fun startPairingMode(): String {
-        val pin = String.format(Locale.US, "%06d", Random.nextInt(1000000))
-        val oneTime = generateOneTimeToken()
+    fun startPairingMode(): String = synchronized(lock) {
+        val pin = String.format(Locale.US, "%06d", secureRandom.nextInt(1_000_000))
+        val oneTime = generateRandomHex(ONE_TIME_TOKEN_BYTES)
         val expiry = System.currentTimeMillis() + PAIRING_TIMEOUT_MS
         _pairingPin.value = pin
         _oneTimePairingToken.value = oneTime
         _pairingExpiryMs.value = expiry
         _isPairingActive.value = true
         failedAttempts = 0
-        return pin
+        pin
     }
 
-    fun stopPairingMode() {
+    fun stopPairingMode() = synchronized(lock) {
+        stopPairingModeLocked()
+    }
+
+    private fun stopPairingModeLocked() {
         _isPairingActive.value = false
         _pairingPin.value = null
         _oneTimePairingToken.value = null
         _pairingExpiryMs.value = 0L
     }
 
-    fun checkAndExpirePairingMode(): Boolean {
-        if (_isPairingActive.value && System.currentTimeMillis() > _pairingExpiryMs.value) {
-            stopPairingMode()
+    fun checkAndExpirePairingMode(): Boolean = synchronized(lock) {
+        checkAndExpirePairingModeLocked(System.currentTimeMillis())
+    }
+
+    private fun checkAndExpirePairingModeLocked(nowMs: Long): Boolean {
+        if (_isPairingActive.value && nowMs > _pairingExpiryMs.value) {
+            stopPairingModeLocked()
         }
         return _isPairingActive.value
     }
@@ -110,8 +118,8 @@ class WorkbenchAuthStore internal constructor(
         return "http://$address/web?ot=$ot"
     }
 
-    fun pairWithPin(pin: String): PairResult {
-        return verifyPairingSecret(
+    fun pairWithPin(pin: String): PairResult = synchronized(lock) {
+        verifyPairingSecretLocked(
             provided = pin,
             expected = _pairingPin.value,
         )
@@ -120,21 +128,21 @@ class WorkbenchAuthStore internal constructor(
     /**
      * 校验扫码带来的一次性配对令牌并换发持久化 Bearer Token；成功后立即关闭配对模式使一次性令牌失效。
      */
-    fun pairWithOneTimeToken(oneTimeToken: String): PairResult {
-        return verifyPairingSecret(
+    fun pairWithOneTimeToken(oneTimeToken: String): PairResult = synchronized(lock) {
+        verifyPairingSecretLocked(
             provided = oneTimeToken.trim(),
             expected = _oneTimePairingToken.value,
         )
     }
 
-    private fun verifyPairingSecret(provided: String, expected: String?): PairResult {
+    private fun verifyPairingSecretLocked(provided: String, expected: String?): PairResult {
         val now = System.currentTimeMillis()
         if (_bruteForceProtectionEnabled.value && now < lockoutUntilMs) {
             val retryAfterSec = ((lockoutUntilMs - now) / 1000).toInt().coerceAtLeast(1)
             return PairResult.LockedOut(retryAfterSec)
         }
 
-        if (!checkAndExpirePairingMode()) {
+        if (!checkAndExpirePairingModeLocked(now)) {
             return PairResult.PairingModeInactive
         }
 
@@ -147,22 +155,29 @@ class WorkbenchAuthStore internal constructor(
                 failedAttempts++
                 if (failedAttempts >= MAX_FAILED_ATTEMPTS) {
                     lockoutUntilMs = now + LOCKOUT_DURATION_MS
-                    stopPairingMode()
+                    stopPairingModeLocked()
                     return PairResult.LockedOut((LOCKOUT_DURATION_MS / 1000).toInt())
                 }
             }
             return PairResult.InvalidPin
         }
 
-        val newToken = UUID.randomUUID().toString()
-        addToken(newToken)
-        stopPairingMode()
+        val newToken = generateRandomHex(BEARER_TOKEN_BYTES)
+        addTokenLocked(newToken)
+        stopPairingModeLocked()
         return PairResult.Success(newToken)
     }
 
     fun isValidToken(token: String?): Boolean {
         if (token.isNullOrBlank()) return false
-        return _authorizedTokens.value.contains(token)
+        val providedBytes = token.toByteArray(Charsets.UTF_8)
+        var matched = false
+        for (authorized in _authorizedTokens.value) {
+            if (MessageDigest.isEqual(providedBytes, authorized.toByteArray(Charsets.UTF_8))) {
+                matched = true
+            }
+        }
+        return matched
     }
 
     fun setBruteForceProtectionEnabled(enabled: Boolean) {
@@ -170,26 +185,29 @@ class WorkbenchAuthStore internal constructor(
         _bruteForceProtectionEnabled.value = enabled
     }
 
-    fun revokeToken(token: String) {
+    fun revokeToken(token: String): Boolean = synchronized(lock) {
         val updated = _authorizedTokens.value.toMutableSet()
-        updated.remove(token)
-        saveTokens(updated)
+        val removed = updated.remove(token)
+        if (removed) {
+            saveTokensLocked(updated)
+        }
+        removed
     }
 
-    fun revokeAllTokens() {
-        saveTokens(emptySet())
+    fun revokeAllTokens() = synchronized(lock) {
+        saveTokensLocked(emptySet())
     }
 
-    private fun generateOneTimeToken(): String {
-        val bytes = ByteArray(12)
+    private fun generateRandomHex(numBytes: Int): String {
+        val bytes = ByteArray(numBytes)
         secureRandom.nextBytes(bytes)
         return bytes.joinToString("") { "%02x".format(Locale.US, it) }
     }
 
-    private fun addToken(token: String) {
+    private fun addTokenLocked(token: String) {
         val updated = _authorizedTokens.value.toMutableSet()
         updated.add(token)
-        saveTokens(updated)
+        saveTokensLocked(updated)
     }
 
     private fun loadTokens(): Set<String> {
@@ -219,7 +237,7 @@ class WorkbenchAuthStore internal constructor(
         return decrypted
     }
 
-    private fun saveTokens(tokens: Set<String>) {
+    private fun saveTokensLocked(tokens: Set<String>) {
         persistTokensLocked(tokens)
         _authorizedTokens.value = tokens
     }
@@ -240,5 +258,7 @@ class WorkbenchAuthStore internal constructor(
         private const val PAIRING_TIMEOUT_MS = 5 * 60 * 1000L // 5 minutes
         private const val MAX_FAILED_ATTEMPTS = 3
         private const val LOCKOUT_DURATION_MS = 60 * 1000L // 60 seconds
+        private const val ONE_TIME_TOKEN_BYTES = 12
+        private const val BEARER_TOKEN_BYTES = 32
     }
 }

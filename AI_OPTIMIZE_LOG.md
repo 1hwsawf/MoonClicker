@@ -1142,3 +1142,11 @@
   - 在 `PersistentLogStore` 移除读写/裁剪/清理全路径静默吞异常（补齐 `Timber.w` 与失败清理 `.tmp`），升级 `clear()` 同步清理 `.log.tmp`，新增 `cleanupOrphanTemps()` 与 `pruneOrphans(existingScriptIds)`（自动保留 `_` 前缀系统日志通道）。
   - 新增 `StorageObservabilityAndSymmetryTest` 3 项端到端契约单测。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 10:51 (+09:00) — v1.1.101 (VERSION_CODE=103) [AUD-B15]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B15 [P1] Workbench 认证并发防重放/高熵令牌安全加固与崩溃日志异常清理闭环**。
+- **交付内容**：
+  - 加固 `WorkbenchAuthStore`：新增 `synchronized(lock)` 消除多线程并发重放一次性配对令牌与暴力破解计数竞态；PIN 改用 `SecureRandom` 生成，新颁发 Bearer Token 升级为 32 字节（256-bit）`SecureRandom` 十六进制串（向后兼容旧 UUID 令牌）；`isValidToken` 改用 `MessageDigest.isEqual` 常量时间校验；`revokeToken` 返回对称 `Boolean`。
+  - 加固 `CrashLogManager`：移除 `readCrashLog`/`parseEntry` 静默吞异常（补齐 `Timber.w`），修复 `writeAtomically` 失败残留 `.tmp`，升级 `deleteCrashLog` 同步删除 `.log.tmp`，新增 `cleanupOrphanTemps()` 并接入 `pruneOldFiles()`。
+  - 新增 `AuthAndCrashSecurityTest` 并发防重放与路径安全契约单测。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。

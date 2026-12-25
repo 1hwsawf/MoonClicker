@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import timber.log.Timber
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -138,13 +139,27 @@ class CrashLogManager(
     fun readCrashLog(fileName: String): String? {
         val target = resolveSafeLogFile(fileName) ?: return null
         if (!target.isFile) return null
-        return runCatching { target.readText(Charsets.UTF_8) }.getOrNull()
+        return runCatching { target.readText(Charsets.UTF_8) }
+            .onFailure { Timber.w(it, "Failed to read crash log: %s", target.name) }
+            .getOrNull()
     }
 
-    /** 删除单份崩溃或 Lua 异常报告（与写入、读取严格对称，带路径穿越拦截）。 */
+    /** 删除单份崩溃或 Lua 异常报告及遗留临时文件（与写入、读取严格对称，带路径穿越拦截）。 */
     fun deleteCrashLog(fileName: String): Boolean {
         val target = resolveSafeLogFile(fileName) ?: return false
-        return target.isFile && target.delete()
+        val tmp = File(crashDir, "${target.name}.tmp")
+        val deletedTmp = tmp.isFile && tmp.delete()
+        val deletedMain = target.isFile && target.delete()
+        return deletedMain || deletedTmp
+    }
+
+    /** 清理写入中断遗留的 `*.tmp` 临时崩溃报告文件，返回清理个数。 */
+    fun cleanupOrphanTemps(): Int {
+        if (!crashDir.isDirectory) return 0
+        var removed = 0
+        crashDir.listFiles { f -> f.isFile && f.name.endsWith(".tmp") }
+            ?.forEach { if (it.delete()) removed++ }
+        return removed
     }
 
     fun clearAll(): Int {
@@ -188,6 +203,8 @@ class CrashLogManager(
                     }
                 }
             }
+        }.onFailure { err ->
+            Timber.w(err, "Failed to parse crash report header: %s", file.name)
         }
         return CrashLogEntry(
             fileName = file.name,
@@ -201,15 +218,21 @@ class CrashLogManager(
 
     private fun writeAtomically(outFile: File, content: String, nowMs: Long) {
         val tmp = File(crashDir, "${outFile.name}.tmp")
-        tmp.writeText(content, Charsets.UTF_8)
-        if (!tmp.renameTo(outFile)) {
-            outFile.writeText(content, Charsets.UTF_8)
+        try {
+            tmp.writeText(content, Charsets.UTF_8)
+            if (!tmp.renameTo(outFile)) {
+                outFile.writeText(content, Charsets.UTF_8)
+                tmp.delete()
+            }
+            outFile.setLastModified(nowMs)
+        } catch (t: Throwable) {
             tmp.delete()
+            throw t
         }
-        outFile.setLastModified(nowMs)
     }
 
     private fun pruneOldFiles() {
+        cleanupOrphanTemps()
         val files = crashDir.listFiles { f -> f.isFile && f.name.endsWith(".log") }
             ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
             ?: return
