@@ -25,8 +25,8 @@ import javax.net.ssl.SSLSocketFactory
 /**
  * 面向 Lua `ws.*` 的 RFC 6455 WebSocket 实时通信客户端（M3-15，纯 Kotlin/JVM 零第三方依赖）：
  *
- * - **全生命周期对称**：`connect` ↔ `close` / `close_all` / `AutoCloseable.close()`，支持脚本强停时经由 [ScriptCancellationToken] 毫秒级唤醒并中断阻塞 `recv`。
- * - **完整 RFC 6455 协议**：`ws://` 与 `wss://` 握手（校验 HTTP 101 与 `Sec-WebSocket-Accept`）、客户端强制 4 字节 Mask 掩码帧、7/16/64-bit 变长负载、分片消息重组、自动回复 `Pong`、优雅 `Close` 帧与有界收件队列（防 OOM）。
+ * - **全生命周期对称**：`connect` ↔ `close` / `close_all` / `AutoCloseable.close()`，支持脚本强停时经由 [ScriptCancellationToken] 毫秒级唤醒并中断阻塞 `recv`，自动回收超限已关闭历史连接防内存泄漏。
+ * - **完整 RFC 6455 协议**：`ws://` 与 `wss://` 握手（有界行长/头数校验 HTTP 101 与 `Sec-WebSocket-Accept`）、客户端强制 4 字节 Mask 掩码帧、7/16/64-bit 变长负载、控制帧规范校验（禁止分片与 >125B）、分片消息重组、自动回复 `Pong`、优雅 `Close` 帧与有界收件队列（防 OOM）。
  * - **可观测性**：`status` / `list` 查询连接状态、收发计数、队列积压与关闭码/错误原因，绝不静默吞异常。
  */
 class ScriptWebSocketClient(
@@ -34,6 +34,7 @@ class ScriptWebSocketClient(
     private val maxConnections: Int = DEFAULT_MAX_CONNECTIONS,
     private val maxQueueSize: Int = DEFAULT_MAX_QUEUE_SIZE,
     private val maxFrameBytes: Int = DEFAULT_MAX_FRAME_BYTES,
+    private val maxRetainedClosedConnections: Int = DEFAULT_MAX_RETAINED_CLOSED_CONNECTIONS,
 ) : AutoCloseable {
 
     private val idGenerator = AtomicLong(0L)
@@ -97,7 +98,7 @@ class ScriptWebSocketClient(
                 }
 
                 "list" -> {
-                    val items = connections.values.sortedBy { it.id }.joinToString(",") { it.toStatusJson() }
+                    val items = connections.values.sortedBy { it.seq }.joinToString(",") { it.toStatusJson() }
                     okJson("{\"count\":${connections.size},\"connections\":[$items]}")
                 }
 
@@ -119,6 +120,11 @@ class ScriptWebSocketClient(
                     okJson("{\"closedCount\":$count}")
                 }
 
+                "prune_closed" -> {
+                    val pruned = pruneClosedConnections(retainLimit = 0)
+                    okJson("{\"prunedCount\":$pruned}")
+                }
+
                 else -> errorJson("未知的 ws 操作：$action")
             }
         } catch (e: IllegalArgumentException) {
@@ -128,6 +134,23 @@ class ScriptWebSocketClient(
             Timber.w(e, "ws.$normalized failed")
             errorJson("ws.$normalized 执行失败：${e.message ?: e.javaClass.simpleName}")
         }
+    }
+
+    /** 回收已关闭的过期连接句柄，保留最近 [retainLimit] 条用于状态查询，防止长挂机重连导致内存持续增长。 */
+    fun pruneClosedConnections(retainLimit: Int = maxRetainedClosedConnections): Int {
+        val closedList = connections.values
+            .filter { !it.isOpen() }
+            .sortedBy { it.seq }
+        val overflow = closedList.size - retainLimit.coerceAtLeast(0)
+        if (overflow <= 0) return 0
+        var pruned = 0
+        for (i in 0 until overflow) {
+            val candidate = closedList[i]
+            if (!candidate.isOpen() && connections.remove(candidate.id, candidate)) {
+                pruned++
+            }
+        }
+        return pruned
     }
 
     override fun close() {
@@ -155,13 +178,18 @@ class ScriptWebSocketClient(
         if (cancellationToken?.isCancelled == true) {
             return errorJson("脚本已停止，取消建立 WebSocket 连接")
         }
+        pruneClosedConnections()
         val activeOpen = connections.values.count { it.isOpen() }
         if (activeOpen >= maxConnections) {
             return errorJson("WebSocket 并发连接数已达上限（$maxConnections），请先关闭闲置连接")
         }
 
+        val trimmedUrl = url.trim()
+        if ('\r' in trimmedUrl || '\n' in trimmedUrl) {
+            return errorJson("无效的 WebSocket URL（包含非法换行符）")
+        }
         val uri = try {
-            URI(url.trim())
+            URI(trimmedUrl)
         } catch (e: Exception) {
             return errorJson("无效的 WebSocket URL：$url")
         }
@@ -223,16 +251,22 @@ class ScriptWebSocketClient(
             out.flush()
 
             val bufferedIn = BufferedInputStream(socket.getInputStream())
-            val statusLine = readHttpLine(bufferedIn)
+            val statusLine = readHttpLine(bufferedIn, MAX_HANDSHAKE_LINE_BYTES)
                 ?: throw IOException("WebSocket 握手失败：服务端提前关闭连接")
             if (!statusLine.contains(" 101 ")) {
                 throw IOException("WebSocket 握手被拒绝：$statusLine")
             }
 
             val respHeaders = LinkedHashMap<String, String>()
+            var headerCount = 0
             while (true) {
-                val line = readHttpLine(bufferedIn) ?: throw IOException("WebSocket 握手响应头不完整")
+                val line = readHttpLine(bufferedIn, MAX_HANDSHAKE_LINE_BYTES)
+                    ?: throw IOException("WebSocket 握手响应头不完整")
                 if (line.isEmpty()) break
+                headerCount++
+                if (headerCount > MAX_HANDSHAKE_HEADERS) {
+                    throw IOException("WebSocket 握手响应头数量超过上限（$MAX_HANDSHAKE_HEADERS）")
+                }
                 val colon = line.indexOf(':')
                 if (colon > 0) {
                     val name = line.substring(0, colon).trim().lowercase(Locale.ROOT)
@@ -248,9 +282,11 @@ class ScriptWebSocketClient(
 
             // 握手成功后取消读超时，改由后台读取线程阻塞监听帧
             socket.soTimeout = 0
-            val id = "ws-${idGenerator.incrementAndGet()}"
+            val seq = idGenerator.incrementAndGet()
+            val id = "ws-$seq"
             val conn = WsConnection(
                 id = id,
+                seq = seq,
                 url = url,
                 socket = socket,
                 input = DataInputStream(bufferedIn),
@@ -330,6 +366,7 @@ class ScriptWebSocketClient(
 
     private class WsConnection(
         val id: String,
+        val seq: Long,
         val url: String,
         private val socket: Socket,
         private val input: DataInputStream,
@@ -455,6 +492,10 @@ class ScriptWebSocketClient(
                     } else if (payloadLen == 127L) {
                         payloadLen = input.readLong()
                     }
+                    val isControlFrame = (opcode and 0x08) != 0
+                    if (isControlFrame && (!fin || payloadLen > 125L)) {
+                        throw IOException("协议错误：控制帧不允许分片或超过 125 字节（opcode=$opcode, len=$payloadLen）")
+                    }
                     if (payloadLen < 0L || payloadLen > maxFrameBytes.toLong()) {
                         throw IOException("收到非法或超大 WebSocket 帧（$payloadLen 字节）")
                     }
@@ -574,9 +615,12 @@ class ScriptWebSocketClient(
         const val DEFAULT_MAX_CONNECTIONS = 8
         const val DEFAULT_MAX_QUEUE_SIZE = 256
         const val DEFAULT_MAX_FRAME_BYTES = 4 * 1024 * 1024
+        const val DEFAULT_MAX_RETAINED_CLOSED_CONNECTIONS = 16
         const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
         const val DEFAULT_RECV_TIMEOUT_MS = 5_000L
         const val MAX_RECV_TIMEOUT_MS = 120_000L
+        const val MAX_HANDSHAKE_LINE_BYTES = 16 * 1024
+        const val MAX_HANDSHAKE_HEADERS = 128
 
         private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
         private const val OPCODE_CONTINUATION = 0x0
@@ -594,13 +638,13 @@ class ScriptWebSocketClient(
             "sec-websocket-version",
         )
 
-        internal fun computeAcceptKey(secKey: String): String {
+        fun computeAcceptKey(secKey: String): String {
             val sha1 = MessageDigest.getInstance("SHA-1")
                 .digest((secKey + WS_GUID).toByteArray(StandardCharsets.UTF_8))
             return ScriptCryptoBridge.encodeBase64(sha1, urlSafe = false)
         }
 
-        private fun readHttpLine(input: BufferedInputStream): String? {
+        private fun readHttpLine(input: BufferedInputStream, maxBytes: Int): String? {
             val buf = ByteArrayOutputStream(128)
             var prev = -1
             while (true) {
@@ -612,6 +656,9 @@ class ScriptWebSocketClient(
                     val bytes = buf.toByteArray()
                     val end = if (prev == '\r'.code && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
                     return String(bytes, 0, end, StandardCharsets.UTF_8)
+                }
+                if (buf.size() >= maxBytes) {
+                    throw IOException("WebSocket 握手响应行超过上限（$maxBytes 字节）")
                 }
                 buf.write(b)
                 prev = b

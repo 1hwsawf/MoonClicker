@@ -1230,3 +1230,8 @@
 - **HTTP 客户端安全与防 OOM**：`ScriptHttpClient` 新增可取消有界内存响应读取（默认 8MB）与流式下载上限（默认 256MB）、唯一 `.part` 临时文件与 `cleanupOrphanTemps()`；拦截请求头及 multipart CRLF 注入；按 RFC 6265 拒绝跨域 `Set-Cookie` 注入并修复 Cookie 路径段精确匹配，补齐 Cookie 持久化异常 `Timber.w` 观测与 `.tmp` 清理。
 - **KV 存储实时一致性与容错**：`ScriptKvStore` 缓存绑定磁盘元信息（`exists`/`lastModified`/`length`），运行中脚本可即时感知悬浮窗调参（`ui_param.*`）与生命周期钩子（`_lifecycle.*`）的外部落盘更新；采用写时复制防止写盘失败污染内存、异常清理 `.tmp`、`dispatch` 返回结构化错误 JSON 并新增 `cleanupOrphanTemps()`。
 - **验证**：新增 `HttpAndKvHardeningTest` 3 项端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁与 `:engine:testDebugUnitTest` 全部通过。
+
+### v1.1.114 (2026-12-25) — AUD-B28 WebSocket 握手/控制帧加固与沙盒文件系统防自毁隔离
+- **WebSocket 协议与内存防泄漏**：`ScriptWebSocketClient` 新增握手单行 16KB / 头数 128 上限、URL CRLF 拦截、RFC 6455 控制帧不可分片与 ≤125B 校验，以及 `pruneClosedConnections()` / `prune_closed` 自动与对称回收过期关闭连接句柄。
+- **沙盒文件系统安全与原子化**：`ScriptFileSystem` 修复自重命名删文件与自拷贝截断清零缺陷、拦截目录移入自身、升级 `copy` 为 `.tmp` 原子替换、`list`/`zip` 过滤越界符号链接与 `.tmp` 并补齐 `zip` 总字节上限、`unzip` 超限/取消自动删除半截残片且 `try/finally` 释放 `closeEntry`，补齐 `Timber.w` 观测与 `cleanupOrphanTemps()`。
+- **验证**：新增 `WebSocketAndFileSystemHardeningTest` 端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁与 `:engine:testDebugUnitTest` 全部通过。

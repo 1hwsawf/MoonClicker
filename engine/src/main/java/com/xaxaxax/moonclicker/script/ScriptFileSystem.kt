@@ -1,5 +1,6 @@
 package com.xaxaxax.moonclicker.script
 
+import timber.log.Timber
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -14,7 +15,7 @@ import java.util.zip.ZipOutputStream
 /**
  * 面向 Lua `fs.*` 的沙盒文件读写模块（M3-10）：
  * - 严格基于规范路径校验（与 `SafePath` 同源防穿越规则），所有读写、列目录、哈希与 ZIP 压缩/解压均锁定在脚本目录内；
- * - 拒绝绝对路径、`..` 目录逃逸、空字节注入、删除沙盒根目录及 Zip-Slip / Zip-Bomb 攻击；
+ * - 拒绝绝对路径、`..` 目录逃逸、越界符号链接、空字节注入、删除沙盒根目录、自重命名/自拷贝毁损及 Zip-Slip / Zip-Bomb 攻击；
  * - 全纯 Kotlin 实现（内置 Base64 与 JSON 序列化），零外部依赖，JVM 单测与 Android 运行时行为 100% 一致。
  */
 class ScriptFileSystem(
@@ -52,6 +53,28 @@ class ScriptFileSystem(
         return resp.toByteArray(Charsets.UTF_8)
     }
 
+    /** 清理脚本沙盒目录内因中断残留的 `.*.tmp` 临时文件（仅限沙盒规范边界内）。 */
+    fun cleanupOrphanTemps(): Int {
+        val root = scriptDir ?: return 0
+        if (!root.isDirectory) return 0
+        val rootCanonical = runCatching { root.canonicalFile }.getOrNull() ?: return 0
+        val rootPrefix = rootCanonical.path + File.separator
+        var removed = 0
+        runCatching {
+            rootCanonical.walkTopDown().forEach { f ->
+                if (f.isFile && f.name.startsWith(".") && f.name.endsWith(".tmp")) {
+                    val c = runCatching { f.canonicalPath }.getOrNull()
+                    if (c != null && c.startsWith(rootPrefix) && f.delete()) {
+                        removed++
+                    }
+                }
+            }
+        }.onFailure { t ->
+            Timber.w(t, "ScriptFileSystem cleanupOrphanTemps failed under %s", rootCanonical.path)
+        }
+        return removed
+    }
+
     private fun resolveInsideSandbox(relativePath: String?, allowRoot: Boolean = false): Result<File> {
         val root = scriptDir
             ?: return Result.failure(IllegalStateException("script sandbox directory unavailable"))
@@ -83,6 +106,11 @@ class ScriptFileSystem(
         return Result.success(targetCanonical)
     }
 
+    private fun isInsideRoot(file: File, rootPrefix: String): Boolean {
+        val canonical = runCatching { file.canonicalPath }.getOrNull() ?: return false
+        return canonical.startsWith(rootPrefix)
+    }
+
     private fun handleReadText(path: String?): String {
         val file = resolveInsideSandbox(path).getOrElse { return errorJson(it.message ?: "invalid path") }
         if (!file.exists() || !file.isFile) return errorJson("file not found: ${path.orEmpty()}")
@@ -91,7 +119,10 @@ class ScriptFileSystem(
         return runCatching {
             val content = file.readText(Charsets.UTF_8)
             """{"ok":true,"content":${escapeJson(content)},"size":$len}"""
-        }.getOrElse { errorJson(it.message ?: "read_text failed") }
+        }.getOrElse {
+            Timber.w(it, "ScriptFileSystem read_text failed: %s", path)
+            errorJson(it.message ?: "read_text failed")
+        }
     }
 
     private fun handleWriteText(path: String?, content: String, append: Boolean): String {
@@ -112,7 +143,10 @@ class ScriptFileSystem(
             val bytes = file.readBytes()
             val encoded = encodeBase64(bytes)
             """{"ok":true,"base64":${escapeJson(encoded)},"size":${bytes.size}}"""
-        }.getOrElse { errorJson(it.message ?: "read_bytes failed") }
+        }.getOrElse {
+            Timber.w(it, "ScriptFileSystem read_bytes failed: %s", path)
+            errorJson(it.message ?: "read_bytes failed")
+        }
     }
 
     private fun handleWriteBytes(path: String?, base64Content: String): String {
@@ -143,7 +177,10 @@ class ScriptFileSystem(
             }
         }
         """{"ok":true,"size":${file.length()},"written":${bytes.size}}"""
-    }.getOrElse { errorJson(it.message ?: "write failed") }
+    }.getOrElse {
+        Timber.w(it, "ScriptFileSystem write failed: %s", file.name)
+        errorJson(it.message ?: "write failed")
+    }
 
     private fun handleExists(path: String?): String {
         val file = resolveInsideSandbox(path, allowRoot = true).getOrElse { return errorJson(it.message ?: "invalid path") }
@@ -162,7 +199,13 @@ class ScriptFileSystem(
         val dir = resolveInsideSandbox(path, allowRoot = true).getOrElse { return errorJson(it.message ?: "invalid path") }
         if (!dir.exists() || !dir.isDirectory) return errorJson("directory not found: ${path.orEmpty()}")
         val rootPath = scriptDir!!.canonicalFile.path
-        val entries = dir.listFiles().orEmpty().sortedBy { it.name.lowercase(Locale.US) }
+        val rootPrefix = rootPath + File.separator
+        val entries = dir.listFiles().orEmpty()
+            .filter { f ->
+                !(f.isFile && f.name.startsWith(".") && f.name.endsWith(".tmp")) &&
+                    isInsideRoot(f, rootPrefix)
+            }
+            .sortedBy { it.name.lowercase(Locale.US) }
         val sb = StringBuilder("""{"ok":true,"entries":[""")
         entries.forEachIndexed { idx, f ->
             if (idx > 0) sb.append(',')
@@ -198,6 +241,12 @@ class ScriptFileSystem(
         val src = resolveInsideSandbox(srcPath).getOrElse { return errorJson(it.message ?: "invalid src path") }
         val dst = resolveInsideSandbox(dstPath).getOrElse { return errorJson(it.message ?: "invalid dst path") }
         if (!src.exists()) return errorJson("source not found: ${srcPath.orEmpty()}")
+        if (src.canonicalPath == dst.canonicalPath) {
+            return """{"ok":true}"""
+        }
+        if (src.isDirectory && dst.canonicalPath.startsWith(src.canonicalPath + File.separator)) {
+            return errorJson("cannot move directory into itself")
+        }
         dst.parentFile?.mkdirs()
         if (dst.exists() && dst.isFile) dst.delete()
         val ok = src.renameTo(dst)
@@ -209,11 +258,26 @@ class ScriptFileSystem(
         val dst = resolveInsideSandbox(dstPath).getOrElse { return errorJson(it.message ?: "invalid dst path") }
         if (!src.exists() || !src.isFile) return errorJson("source file not found: ${srcPath.orEmpty()}")
         if (src.length() > maxWriteBytes) return errorJson("source exceeds max copy size ($maxWriteBytes bytes)")
+        if (src.canonicalPath == dst.canonicalPath) {
+            return """{"ok":true,"size":${src.length()}}"""
+        }
         return runCatching {
             dst.parentFile?.mkdirs()
-            src.copyTo(dst, overwrite = true)
+            val tmp = File(dst.parentFile, ".${dst.name}.${System.nanoTime()}.tmp")
+            try {
+                src.copyTo(tmp, overwrite = true)
+                if (!tmp.renameTo(dst)) {
+                    tmp.copyTo(dst, overwrite = true)
+                    tmp.delete()
+                }
+            } finally {
+                if (tmp.exists()) tmp.delete()
+            }
             """{"ok":true,"size":${dst.length()}}"""
-        }.getOrElse { errorJson(it.message ?: "copy failed") }
+        }.getOrElse {
+            Timber.w(it, "ScriptFileSystem copy failed: %s -> %s", srcPath, dstPath)
+            errorJson(it.message ?: "copy failed")
+        }
     }
 
     private fun handleHash(path: String?, algoArg: String?): String {
@@ -238,7 +302,10 @@ class ScriptFileSystem(
             }
             val hex = md.digest().joinToString("") { "%02x".format(Locale.US, it) }
             """{"ok":true,"algorithm":${escapeJson(algoName.lowercase(Locale.US))},"hash":${escapeJson(hex)},"size":${file.length()}}"""
-        }.getOrElse { errorJson(it.message ?: "hash failed") }
+        }.getOrElse {
+            Timber.w(it, "ScriptFileSystem hash failed: %s", path)
+            errorJson(it.message ?: "hash failed")
+        }
     }
 
     private fun handleUnzip(
@@ -267,45 +334,59 @@ class ScriptFileSystem(
                         return """{"ok":false,"error":"script stopped","cancelled":true}"""
                     }
                     val entry = zis.nextEntry ?: break
-                    entryCount++
-                    if (entryCount > maxZipEntries) {
-                        return errorJson("zip exceeds max entry limit ($maxZipEntries)")
-                    }
-                    val entryName = entry.name.replace('\\', '/')
-                    if (entryName.indexOf('\u0000') >= 0 || entryName.startsWith("/")) {
-                        return errorJson("zip slip blocked: $entryName")
-                    }
-                    val outFile = File(destCanonical, entryName).canonicalFile
-                    if (outFile.path != destCanonical.path && !outFile.path.startsWith(destPrefix)) {
-                        return errorJson("zip slip blocked: $entryName")
-                    }
-                    if (entry.isDirectory) {
-                        outFile.mkdirs()
-                    } else {
-                        outFile.parentFile?.mkdirs()
-                        FileOutputStream(outFile).use { fos ->
-                            while (true) {
-                                if (cancellationToken?.isCancelled == true) {
-                                    return """{"ok":false,"error":"script stopped","cancelled":true}"""
-                                }
-                                val n = zis.read(buf)
-                                if (n <= 0) break
-                                totalBytes += n
-                                if (totalBytes > maxUnzipBytes) {
-                                    return errorJson("unzip exceeds max total size ($maxUnzipBytes bytes)")
-                                }
-                                fos.write(buf, 0, n)
-                            }
+                    try {
+                        entryCount++
+                        if (entryCount > maxZipEntries) {
+                            return errorJson("zip exceeds max entry limit ($maxZipEntries)")
                         }
-                        val rel = outFile.path.removePrefix(rootPath).trimStart(File.separatorChar).replace(File.separatorChar, '/')
-                        extractedFiles += rel
+                        val entryName = entry.name.replace('\\', '/')
+                        if (entryName.indexOf('\u0000') >= 0 || entryName.startsWith("/")) {
+                            return errorJson("zip slip blocked: $entryName")
+                        }
+                        val outFile = File(destCanonical, entryName).canonicalFile
+                        if (outFile.path != destCanonical.path && !outFile.path.startsWith(destPrefix)) {
+                            return errorJson("zip slip blocked: $entryName")
+                        }
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            var completedEntry = false
+                            try {
+                                FileOutputStream(outFile).use { fos ->
+                                    while (true) {
+                                        if (cancellationToken?.isCancelled == true) {
+                                            return """{"ok":false,"error":"script stopped","cancelled":true}"""
+                                        }
+                                        val n = zis.read(buf)
+                                        if (n <= 0) break
+                                        totalBytes += n
+                                        if (totalBytes > maxUnzipBytes) {
+                                            return errorJson("unzip exceeds max total size ($maxUnzipBytes bytes)")
+                                        }
+                                        fos.write(buf, 0, n)
+                                    }
+                                }
+                                completedEntry = true
+                            } finally {
+                                if (!completedEntry && outFile.exists()) {
+                                    runCatching { outFile.delete() }
+                                }
+                            }
+                            val rel = outFile.path.removePrefix(rootPath).trimStart(File.separatorChar).replace(File.separatorChar, '/')
+                            extractedFiles += rel
+                        }
+                    } finally {
+                        runCatching { zis.closeEntry() }
                     }
-                    zis.closeEntry()
                 }
             }
             val filesJson = extractedFiles.joinToString(",") { escapeJson(it) }
             """{"ok":true,"count":${extractedFiles.size},"bytes":$totalBytes,"files":[$filesJson]}"""
-        }.getOrElse { errorJson(it.message ?: "unzip failed") }
+        }.getOrElse {
+            Timber.w(it, "ScriptFileSystem unzip failed: %s", zipPath)
+            errorJson(it.message ?: "unzip failed")
+        }
     }
 
     private fun handleZip(
@@ -318,14 +399,18 @@ class ScriptFileSystem(
         if (!src.exists()) return errorJson("source not found: ${srcPath.orEmpty()}")
         dst.parentFile?.mkdirs()
 
+        val rootPrefix = scriptDir!!.canonicalFile.path + File.separator
         var fileCount = 0
+        var totalBytes = 0L
         return runCatching {
             val tmp = File(dst.parentFile, ".${dst.name}.${System.nanoTime()}.tmp")
             try {
                 ZipOutputStream(FileOutputStream(tmp)).use { zos ->
                     fun addRec(file: File, baseName: String) {
                         if (cancellationToken?.isCancelled == true) throw InterruptedException("cancelled")
+                        if (!isInsideRoot(file, rootPrefix)) return
                         if (file.canonicalPath == dst.canonicalPath || file.canonicalPath == tmp.canonicalPath) return
+                        if (file.isFile && file.name.startsWith(".") && file.name.endsWith(".tmp")) return
                         if (file.isDirectory) {
                             val children = file.listFiles().orEmpty().sortedBy { it.name }
                             if (children.isEmpty()) {
@@ -342,8 +427,23 @@ class ScriptFileSystem(
                                 throw IllegalStateException("zip exceeds max entry limit ($maxZipEntries)")
                             }
                             zos.putNextEntry(ZipEntry(baseName))
-                            FileInputStream(file).use { fis -> fis.copyTo(zos) }
-                            zos.closeEntry()
+                            try {
+                                val buf = ByteArray(8192)
+                                FileInputStream(file).use { fis ->
+                                    while (true) {
+                                        if (cancellationToken?.isCancelled == true) throw InterruptedException("cancelled")
+                                        val n = fis.read(buf)
+                                        if (n <= 0) break
+                                        totalBytes += n
+                                        if (totalBytes > maxUnzipBytes) {
+                                            throw IllegalStateException("zip exceeds max total size ($maxUnzipBytes bytes)")
+                                        }
+                                        zos.write(buf, 0, n)
+                                    }
+                                }
+                            } finally {
+                                runCatching { zos.closeEntry() }
+                            }
                         }
                     }
                     addRec(src, src.name)
@@ -360,6 +460,7 @@ class ScriptFileSystem(
             if (err is InterruptedException || cancellationToken?.isCancelled == true) {
                 """{"ok":false,"error":"script stopped","cancelled":true}"""
             } else {
+                Timber.w(err, "ScriptFileSystem zip failed: %s -> %s", srcPath, zipPath)
                 errorJson(err.message ?: "zip failed")
             }
         }
