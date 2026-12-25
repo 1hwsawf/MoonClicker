@@ -2,9 +2,11 @@ package com.xaxaxax.moonclicker.script
 
 import timber.log.Timber
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.InterruptedIOException
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -16,14 +18,16 @@ import java.util.UUID
 /**
  * M3-11 面向 Lua `http.*` 的增强型 HTTP 客户端（纯 Kotlin 零第三方依赖，JVM 单元测试与 Android 运行时一致）：
  * - 自定义连接/读取超时（`timeoutMs` + `X-MC-Connect-Timeout-Ms` / `X-MC-Read-Timeout-Ms`）
- * - Cookie 持久化罐（`<scriptDir>/.moonclicker_cookies.json`，原子落盘，支持 `X-MC-Cookie-Jar: false` 与 `X-MC-Cookie-Clear: true` 对称清理）
+ * - Cookie 持久化罐（`<scriptDir>/.moonclicker_cookies.json`，原子落盘，支持 `X-MC-Cookie-Jar: false` 与 `X-MC-Cookie-Clear: true` 对称清理，严格校验 RFC 6265 Domain/Path 边界）
  * - 代理配置（`X-MC-Proxy: http://host:port | socks://host:port | direct`，局域网默认直连）
- * - 沙盒流式文件下载（`X-MC-Download-To: <relPath>`，`.part` 原子替换，支持取消令牌中断与路径穿越拦截）
+ * - 沙盒流式文件下载（`X-MC-Download-To: <relPath>`，唯一 `.part` 原子替换，支持字节上限、取消令牌中断与路径穿越拦截）
  * - 沙盒 `multipart/form-data` 文件上传（`X-MC-Multipart-File: field=relPath` + `X-MC-Multipart-Fields`）
  */
 class ScriptHttpClient(
     private val scriptDir: File? = null,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val maxMemoryBodyBytes: Long = DEFAULT_MAX_MEMORY_BODY_BYTES,
+    private val maxDownloadBytes: Long = DEFAULT_MAX_DOWNLOAD_BYTES,
 ) {
     data class CookieEntry(
         val name: String,
@@ -79,6 +83,13 @@ class ScriptHttpClient(
             val scheme = parsed.protocol.lowercase()
             if (scheme != "http" && scheme != "https") {
                 throw IllegalArgumentException("仅支持 http/https 协议: $url")
+            }
+
+            // 校验外部请求头不包含 CRLF 注入字符
+            rawHeaders.forEach { (k, v) ->
+                if (k.isBlank() || containsCrlf(k) || containsCrlf(v)) {
+                    throw IllegalArgumentException("非法 HTTP 请求头（包含换行符或空键名）: $k")
+                }
             }
 
             val downloadTarget: File? = if (!downloadRelPath.isNullOrBlank()) {
@@ -193,7 +204,8 @@ class ScriptHttpClient(
             val stream = if (code in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
             return if (downloadTarget != null && code in 200..299 && stream != null) {
                 downloadTarget.parentFile?.mkdirs()
-                val partFile = File(downloadTarget.parentFile, "${downloadTarget.name}.part")
+                val partSuffix = UUID.randomUUID().toString().replace("-", "").take(8)
+                val partFile = File(downloadTarget.parentFile, "${downloadTarget.name}.$partSuffix.part")
                 var totalBytes = 0L
                 try {
                     stream.use { input ->
@@ -205,8 +217,11 @@ class ScriptHttpClient(
                                 }
                                 val n = input.read(buf)
                                 if (n <= 0) break
-                                fos.write(buf, 0, n)
                                 totalBytes += n
+                                if (totalBytes > maxDownloadBytes) {
+                                    throw IllegalStateException("下载文件超过安全上限 ($maxDownloadBytes 字节)")
+                                }
+                                fos.write(buf, 0, n)
                             }
                         }
                     }
@@ -215,7 +230,9 @@ class ScriptHttpClient(
                         partFile.delete()
                     }
                 } catch (t: Throwable) {
-                    partFile.delete()
+                    if (partFile.exists()) {
+                        runCatching { partFile.delete() }
+                    }
                     throw t
                 }
                 buildJsonResponse(
@@ -227,7 +244,7 @@ class ScriptHttpClient(
                     bytesWritten = totalBytes,
                 )
             } else {
-                val respBody = stream?.use { it.readBytes().decodeToString() } ?: ""
+                val respBody = stream?.use { readStreamBounded(it, maxMemoryBodyBytes, cancellationToken) } ?: ""
                 buildJsonResponse(
                     ok = code in 200..399,
                     status = code,
@@ -250,15 +267,43 @@ class ScriptHttpClient(
         }
     }
 
-    /** 对称清空内存与磁盘中持久化的全部 Cookie。 */
+    /** 对称清空内存与磁盘中持久化的全部 Cookie（含残留 .tmp）。 */
     fun clearCookies() {
         synchronized(cookieLock) {
             cookies.clear()
             cookiesLoaded = true
             cookieFile()?.let { f ->
-                if (f.exists()) f.delete()
+                if (f.exists()) runCatching { f.delete() }
+                val tmp = File(f.parentFile, "$COOKIE_FILE_NAME.tmp")
+                if (tmp.exists()) runCatching { tmp.delete() }
             }
         }
+    }
+
+    /** 清理脚本目录内因中断/崩溃残留的 Cookie `.tmp` 与下载 `.part` 临时文件。 */
+    fun cleanupOrphanTemps(): Int {
+        val root = scriptDir ?: return 0
+        if (!root.isDirectory) return 0
+        var removed = 0
+        val cookieTmp = File(root, "$COOKIE_FILE_NAME.tmp")
+        if (cookieTmp.isFile && cookieTmp.delete()) {
+            removed++
+        }
+        val rootCanonical = runCatching { root.canonicalPath }.getOrNull() ?: return removed
+        val prefix = rootCanonical + File.separator
+        runCatching {
+            root.walkTopDown().forEach { f ->
+                if (f.isFile && f.name.endsWith(".part")) {
+                    val c = runCatching { f.canonicalPath }.getOrNull()
+                    if (c != null && c.startsWith(prefix) && f.delete()) {
+                        removed++
+                    }
+                }
+            }
+        }.onFailure { t ->
+            Timber.w(t, "ScriptHttpClient cleanupOrphanTemps failed under %s", root.absolutePath)
+        }
+        return removed
     }
 
     fun listCookies(): List<CookieEntry> = synchronized(cookieLock) {
@@ -305,6 +350,29 @@ class ScriptHttpClient(
         return if (isLan) Proxy.NO_PROXY else null
     }
 
+    private fun readStreamBounded(
+        input: InputStream,
+        limitBytes: Long,
+        cancellationToken: ScriptCancellationToken?,
+    ): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            if (cancellationToken?.isCancelled == true) {
+                throw InterruptedIOException("script stopped")
+            }
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > limitBytes) {
+                throw IllegalStateException("响应体超过内存上限 ($limitBytes 字节)，请改用 X-MC-Download-To 流式下载")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray().decodeToString()
+    }
+
     private fun resolveSandboxFile(relativePath: String): File? {
         val root = scriptDir ?: return null
         val trimmed = relativePath.trim()
@@ -313,7 +381,7 @@ class ScriptHttpClient(
         val rootCanonical = root.canonicalPath
         val targetCanonical = target.canonicalPath
         val prefix = rootCanonical + File.separator
-        if (targetCanonical != rootCanonical && !targetCanonical.startsWith(prefix)) {
+        if (!targetCanonical.startsWith(prefix)) {
             return null
         }
         return target
@@ -343,12 +411,15 @@ class ScriptHttpClient(
                     secure = map["secure"].equals("true", ignoreCase = true),
                 )
             }
+        }.onFailure { t ->
+            Timber.w(t, "ScriptHttpClient failed to load cookie jar: %s", file.absolutePath)
         }
     }
 
     private fun persistCookiesLocked() {
         val file = cookieFile() ?: return
-        runCatching {
+        val tmp = File(file.parentFile, "$COOKIE_FILE_NAME.tmp")
+        try {
             file.parentFile?.mkdirs()
             val serialized = buildString {
                 append('[')
@@ -367,18 +438,25 @@ class ScriptHttpClient(
                 }
                 append(']')
             }
-            val tmp = File(file.parentFile, "$COOKIE_FILE_NAME.tmp")
             tmp.writeText(serialized, Charsets.UTF_8)
             if (!tmp.renameTo(file)) {
                 file.writeText(serialized, Charsets.UTF_8)
                 tmp.delete()
             }
+        } catch (t: Throwable) {
+            if (tmp.exists()) {
+                runCatching { tmp.delete() }
+            }
+            Timber.w(t, "ScriptHttpClient failed to persist cookie jar: %s", file.absolutePath)
         }
     }
 
     private fun pruneExpiredLocked() {
         val now = nowMs()
         cookies.removeAll { it.expiresAtMs != null && it.expiresAtMs <= now }
+        while (cookies.size > MAX_COOKIES) {
+            cookies.removeAt(0)
+        }
     }
 
     private fun storeSetCookie(url: URL, rawHeader: String) {
@@ -389,7 +467,10 @@ class ScriptHttpClient(
         if (eq <= 0) return
         val name = nv.substring(0, eq).trim()
         val value = nv.substring(eq + 1).trim()
-        var domain = url.host.orEmpty().lowercase()
+        if (name.isEmpty() || containsCrlf(name) || containsCrlf(value)) return
+        val requestHost = url.host.orEmpty().lowercase()
+        if (requestHost.isEmpty()) return
+        var domain = requestHost
         var path = "/"
         var expiresAtMs: Long? = null
         var secure = false
@@ -400,7 +481,14 @@ class ScriptHttpClient(
             val k = if (aEq > 0) attr.substring(0, aEq).trim().lowercase() else attr.lowercase()
             val v = if (aEq > 0) attr.substring(aEq + 1).trim() else ""
             when (k) {
-                "domain" -> if (v.isNotEmpty()) domain = v.trimStart('.').lowercase()
+                "domain" -> if (v.isNotEmpty()) {
+                    val candidate = v.trimStart('.').lowercase()
+                    if (!isDomainAllowedForHost(requestHost, candidate)) {
+                        Timber.w("ScriptHttpClient rejected cross-domain Set-Cookie: host=%s attrDomain=%s", requestHost, candidate)
+                        return
+                    }
+                    domain = candidate
+                }
                 "path" -> if (v.isNotEmpty()) path = v
                 "max-age" -> v.toLongOrNull()?.let { sec ->
                     expiresAtMs = if (sec <= 0L) nowMs() - 1L else nowMs() + sec * 1000L
@@ -437,13 +525,27 @@ class ScriptHttpClient(
             return cookies
                 .filter { c ->
                     val domainOk = host == c.domain || host.endsWith(".${c.domain}")
-                    val pathOk = reqPath.startsWith(c.path)
+                    val pathOk = isCookiePathMatch(reqPath, c.path)
                     val secureOk = !c.secure || isHttps
                     domainOk && pathOk && secureOk
                 }
                 .joinToString("; ") { "${it.name}=${it.value}" }
         }
     }
+
+    private fun isDomainAllowedForHost(requestHost: String, candidateDomain: String): Boolean {
+        if (candidateDomain.isEmpty() || containsCrlf(candidateDomain)) return false
+        return requestHost == candidateDomain || requestHost.endsWith(".$candidateDomain")
+    }
+
+    private fun isCookiePathMatch(requestPath: String, cookiePath: String): Boolean {
+        if (cookiePath.isEmpty() || cookiePath == "/") return true
+        if (requestPath == cookiePath) return true
+        if (!requestPath.startsWith(cookiePath)) return false
+        return cookiePath.endsWith("/") || requestPath[cookiePath.length] == '/'
+    }
+
+    private fun containsCrlf(s: String): Boolean = '\r' in s || '\n' in s
 
     private fun popHeaderIgnoreCase(headers: MutableMap<String, String>, name: String): String? {
         val key = headers.keys.firstOrNull { it.equals(name, ignoreCase = true) } ?: return null
@@ -461,7 +563,10 @@ class ScriptHttpClient(
         }
     }
 
-    private fun escapeQuotes(s: String): String = s.replace("\"", "\\\"")
+    private fun escapeQuotes(s: String): String = s
+        .replace("\r", "")
+        .replace("\n", "")
+        .replace("\"", "\\\"")
 
     private fun buildJsonResponse(
         ok: Boolean,
@@ -566,6 +671,9 @@ class ScriptHttpClient(
         const val HDR_MULTIPART_FIELDS = "X-MC-Multipart-Fields"
         const val HDR_COOKIE_JAR = "X-MC-Cookie-Jar"
         const val HDR_COOKIE_CLEAR = "X-MC-Cookie-Clear"
+        const val DEFAULT_MAX_MEMORY_BODY_BYTES = 8L * 1024L * 1024L
+        const val DEFAULT_MAX_DOWNLOAD_BYTES = 256L * 1024L * 1024L
+        const val MAX_COOKIES = 500
         private val LAN_172_REGEX = Regex("""^172\.(1[6-9]|2[0-9]|3[0-1])\.""")
     }
 }

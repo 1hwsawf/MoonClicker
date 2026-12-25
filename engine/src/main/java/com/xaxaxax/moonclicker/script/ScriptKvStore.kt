@@ -3,6 +3,7 @@ package com.xaxaxax.moonclicker.script
 import com.xaxaxax.moonclicker.security.KeystoreSecretCipher
 import com.xaxaxax.moonclicker.security.SecretCipher
 import com.xaxaxax.moonclicker.security.SensitiveKeyDetector
+import timber.log.Timber
 import java.io.File
 
 /**
@@ -10,17 +11,25 @@ import java.io.File
  *
  * - 默认命名空间按脚本目录隔离（`<scriptDir>/.moonclicker_kv.json`），重启脚本或设备后自动恢复。
  * - 显式指定命名空间时写入全局目录（`<globalBaseDir>/kv/<namespace>.json`），支持多脚本共享状态。
- * - 采用临时文件写完后原子替换（`.tmp` -> `.json`），避免脚本强杀或断电导致数据损坏。
+ * - 采用临时文件写完后原子替换（`.tmp` -> `.json`）+ 写时复制（写盘失败不污染内存缓存、自动清理 `.tmp`）。
+ * - 缓存绑定磁盘文件元信息（exists/lastModified/length），悬浮窗调参或生命周期钩子修改磁盘后自动热感知重载。
  * - 纯 Kotlin 零第三方依赖实现顶层 JSON 对象编解码，所有值均为 Lua `cjson.encode` 产出的标准 JSON 片段，
  *   可无损持久化 string / number / boolean / table，同时兼容 JVM 单元测试与 Android 运行时。
  */
-internal class ScriptKvStore(
+class ScriptKvStore(
     private val scriptDir: File?,
     private val globalBaseDir: File?,
     private val secretCipher: SecretCipher = KeystoreSecretCipher.defaultCipher(),
 ) {
+    private data class CacheEntry(
+        val map: LinkedHashMap<String, String>,
+        val exists: Boolean,
+        val lastModified: Long,
+        val length: Long,
+    )
+
     private val lock = Any()
-    private val cache = HashMap<File, LinkedHashMap<String, String>>()
+    private val cache = HashMap<File, CacheEntry>()
 
     fun dispatch(
         action: String,
@@ -30,69 +39,74 @@ internal class ScriptKvStore(
         onDefaultRemoved: ((String) -> Unit)? = null,
     ): ByteArray {
         val ns = namespace?.trim()?.takeIf { it.isNotEmpty() }
-        val respJson = when (action) {
-            "set" -> {
-                if (key.isNullOrEmpty()) {
-                    """{"ok":false,"error":"key is empty"}"""
-                } else if (valueJson == null) {
-                    val removed = remove(ns, key)
-                    if (ns == null && removed) onDefaultRemoved?.invoke(key)
-                    """{"ok":true,"removed":$removed}"""
-                } else {
-                    val raw = valueJson.decodeToString().trim()
-                    if (raw.isEmpty() || raw == "null") {
+        val respJson = try {
+            when (action) {
+                "set" -> {
+                    if (key.isNullOrEmpty()) {
+                        """{"ok":false,"error":"key is empty"}"""
+                    } else if (valueJson == null) {
                         val removed = remove(ns, key)
                         if (ns == null && removed) onDefaultRemoved?.invoke(key)
                         """{"ok":true,"removed":$removed}"""
                     } else {
-                        setRaw(ns, key, raw)
-                        """{"ok":true}"""
+                        val raw = valueJson.decodeToString().trim()
+                        if (raw.isEmpty() || raw == "null") {
+                            val removed = remove(ns, key)
+                            if (ns == null && removed) onDefaultRemoved?.invoke(key)
+                            """{"ok":true,"removed":$removed}"""
+                        } else {
+                            setRaw(ns, key, raw)
+                            """{"ok":true}"""
+                        }
                     }
                 }
-            }
-            "get" -> {
-                if (key.isNullOrEmpty()) {
-                    """{"ok":true,"found":false}"""
-                } else {
-                    val raw = getRaw(ns, key)
-                    if (raw == null) {
+                "get" -> {
+                    if (key.isNullOrEmpty()) {
                         """{"ok":true,"found":false}"""
                     } else {
-                        """{"ok":true,"found":true,"value":$raw}"""
+                        val raw = getRaw(ns, key)
+                        if (raw == null) {
+                            """{"ok":true,"found":false}"""
+                        } else {
+                            """{"ok":true,"found":true,"value":$raw}"""
+                        }
                     }
                 }
-            }
-            "remove" -> {
-                if (key.isNullOrEmpty()) {
-                    """{"ok":true,"removed":false}"""
-                } else {
-                    val removed = remove(ns, key)
-                    if (ns == null && removed) onDefaultRemoved?.invoke(key)
-                    """{"ok":true,"removed":$removed}"""
+                "remove" -> {
+                    if (key.isNullOrEmpty()) {
+                        """{"ok":true,"removed":false}"""
+                    } else {
+                        val removed = remove(ns, key)
+                        if (ns == null && removed) onDefaultRemoved?.invoke(key)
+                        """{"ok":true,"removed":$removed}"""
+                    }
                 }
-            }
-            "has" -> {
-                val exists = !key.isNullOrEmpty() && has(ns, key)
-                """{"ok":true,"exists":$exists}"""
-            }
-            "keys" -> {
-                val list = keys(ns)
-                val body = list.joinToString(",") { escapeJsonString(it) }
-                """{"ok":true,"keys":[$body]}"""
-            }
-            "all" -> {
-                val map = allRaw(ns)
-                val body = map.entries.joinToString(",") { (k, v) -> "${escapeJsonString(k)}:$v" }
-                """{"ok":true,"data":{$body}}"""
-            }
-            "clear" -> {
-                val removedKeys = clear(ns)
-                if (ns == null) {
-                    removedKeys.forEach { onDefaultRemoved?.invoke(it) }
+                "has" -> {
+                    val exists = !key.isNullOrEmpty() && has(ns, key)
+                    """{"ok":true,"exists":$exists}"""
                 }
-                """{"ok":true,"removed":${removedKeys.size}}"""
+                "keys" -> {
+                    val list = keys(ns)
+                    val body = list.joinToString(",") { escapeJsonString(it) }
+                    """{"ok":true,"keys":[$body]}"""
+                }
+                "all" -> {
+                    val map = allRaw(ns)
+                    val body = map.entries.joinToString(",") { (k, v) -> "${escapeJsonString(k)}:$v" }
+                    """{"ok":true,"data":{$body}}"""
+                }
+                "clear" -> {
+                    val removedKeys = clear(ns)
+                    if (ns == null) {
+                        removedKeys.forEach { onDefaultRemoved?.invoke(it) }
+                    }
+                    """{"ok":true,"removed":${removedKeys.size}}"""
+                }
+                else -> """{"ok":false,"error":${escapeJsonString("unknown action: $action")}}"""
             }
-            else -> """{"ok":false,"error":${escapeJsonString("unknown action: $action")}}"""
+        } catch (t: Throwable) {
+            Timber.w(t, "ScriptKvStore dispatch failed: action=%s ns=%s", action, ns)
+            """{"ok":false,"error":${escapeJsonString(t.message ?: t.javaClass.simpleName)}}"""
         }
         return respJson.toByteArray(Charsets.UTF_8)
     }
@@ -100,9 +114,10 @@ internal class ScriptKvStore(
     fun setRaw(namespace: String?, key: String, rawJsonValue: String) {
         synchronized(lock) {
             val file = resolveFile(namespace) ?: return
-            val map = loadLocked(file)
-            map[key] = encodeForStorage(key, rawJsonValue)
-            saveLocked(file, map)
+            val updated = LinkedHashMap(loadLocked(file))
+            updated[key] = encodeForStorage(key, rawJsonValue)
+            saveLocked(file, updated)
+            updateCacheLocked(file, updated)
         }
     }
 
@@ -119,12 +134,13 @@ internal class ScriptKvStore(
 
     fun remove(namespace: String?, key: String): Boolean = synchronized(lock) {
         val file = resolveFile(namespace) ?: return false
-        val map = loadLocked(file)
-        val removed = map.remove(key) != null
-        if (removed) {
-            saveLocked(file, map)
-        }
-        removed
+        val current = loadLocked(file)
+        if (!current.containsKey(key)) return false
+        val updated = LinkedHashMap(current)
+        updated.remove(key)
+        saveLocked(file, updated)
+        updateCacheLocked(file, updated)
+        true
     }
 
     fun keys(namespace: String?): List<String> = synchronized(lock) {
@@ -140,6 +156,25 @@ internal class ScriptKvStore(
             decodeFromStorage(v)?.let { out[k] = it }
         }
         out
+    }
+
+    /** 清理脚本目录及全局 kv 目录下残留的 `.json.tmp` 临时文件。 */
+    fun cleanupOrphanTemps(): Int = synchronized(lock) {
+        var removed = 0
+        scriptDir?.takeIf { it.isDirectory }?.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith(".moonclicker_kv") && f.name.endsWith(".json.tmp")) {
+                if (f.delete()) removed++
+            }
+        }
+        globalBaseDir?.let { File(it, GLOBAL_KV_DIR) }
+            ?.takeIf { it.isDirectory }
+            ?.listFiles()
+            ?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".json.tmp")) {
+                    if (f.delete()) removed++
+                }
+            }
+        removed
     }
 
     private fun encodeForStorage(key: String, rawJsonValue: String): String {
@@ -163,15 +198,16 @@ internal class ScriptKvStore(
 
     fun clear(namespace: String?): List<String> = synchronized(lock) {
         val file = resolveFile(namespace) ?: return emptyList()
-        val map = loadLocked(file)
-        if (map.isEmpty()) return emptyList()
-        val removed = map.keys.toList()
-        map.clear()
-        saveLocked(file, map)
+        val current = loadLocked(file)
+        if (current.isEmpty()) return emptyList()
+        val removed = current.keys.toList()
+        val empty = LinkedHashMap<String, String>()
+        saveLocked(file, empty)
+        updateCacheLocked(file, empty)
         removed
     }
 
-    internal fun resolveFile(namespace: String?): File? {
+    fun resolveFile(namespace: String?): File? {
         val cleanNs = namespace?.trim()?.takeIf { it.isNotEmpty() }
         return if (cleanNs == null) {
             when {
@@ -190,16 +226,44 @@ internal class ScriptKvStore(
     }
 
     private fun loadLocked(file: File): LinkedHashMap<String, String> {
-        cache[file]?.let { return it }
+        val existsNow = file.isFile
+        val mtimeNow = if (existsNow) file.lastModified() else 0L
+        val lenNow = if (existsNow) file.length() else 0L
+        val cached = cache[file]
+        if (cached != null &&
+            cached.exists == existsNow &&
+            cached.lastModified == mtimeNow &&
+            cached.length == lenNow
+        ) {
+            return cached.map
+        }
+
         val loaded = LinkedHashMap<String, String>()
-        if (file.isFile) {
+        if (existsNow) {
             runCatching {
                 val text = file.readText(Charsets.UTF_8)
                 loaded.putAll(parseTopLevelJsonObject(text))
+            }.onFailure { t ->
+                Timber.w(t, "ScriptKvStore failed to load %s", file.absolutePath)
             }
         }
-        cache[file] = loaded
+        cache[file] = CacheEntry(
+            map = loaded,
+            exists = existsNow,
+            lastModified = mtimeNow,
+            length = lenNow,
+        )
         return loaded
+    }
+
+    private fun updateCacheLocked(file: File, map: LinkedHashMap<String, String>) {
+        val existsNow = file.isFile
+        cache[file] = CacheEntry(
+            map = map,
+            exists = existsNow,
+            lastModified = if (existsNow) file.lastModified() else 0L,
+            length = if (existsNow) file.length() else 0L,
+        )
     }
 
     private fun saveLocked(file: File, map: Map<String, String>) {
@@ -216,13 +280,22 @@ internal class ScriptKvStore(
             sb.append(escapeJsonString(k)).append(':').append(v)
         }
         sb.append('}')
+        val payload = sb.toString()
 
         val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(sb.toString(), Charsets.UTF_8)
-        if (!tmp.renameTo(file)) {
-            // 部分文件系统跨目录或目标已存在时 renameTo 可能返回 false，回退覆盖写入并清理临时文件。
-            file.writeText(sb.toString(), Charsets.UTF_8)
-            tmp.delete()
+        try {
+            tmp.writeText(payload, Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                // 部分文件系统跨目录或目标已存在时 renameTo 可能返回 false，回退覆盖写入并清理临时文件。
+                file.writeText(payload, Charsets.UTF_8)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            if (tmp.exists()) {
+                runCatching { tmp.delete() }
+            }
+            Timber.w(t, "ScriptKvStore failed to save %s", file.absolutePath)
+            throw t
         }
     }
 
@@ -230,12 +303,12 @@ internal class ScriptKvStore(
         private const val DEFAULT_FILE_NAME = ".moonclicker_kv.json"
         private const val GLOBAL_KV_DIR = "kv"
 
-        internal fun sanitizeNamespace(raw: String): String {
+        fun sanitizeNamespace(raw: String): String {
             val cleaned = raw.replace(Regex("[^a-zA-Z0-9_-]"), "_").trim('_')
             return cleaned.ifEmpty { "ns" }.take(64)
         }
 
-        internal fun escapeJsonString(value: String): String {
+        fun escapeJsonString(value: String): String {
             val sb = StringBuilder(value.length + 2)
             sb.append('"')
             for (ch in value) {
@@ -262,7 +335,7 @@ internal class ScriptKvStore(
          * 解析顶层 JSON 对象，返回 key -> 原始 JSON 值子串。
          * 若文件损坏或不是合法 JSON 对象则返回空 Map（防崩溃自愈）。
          */
-        internal fun parseTopLevelJsonObject(json: String): LinkedHashMap<String, String> {
+        fun parseTopLevelJsonObject(json: String): LinkedHashMap<String, String> {
             val result = LinkedHashMap<String, String>()
             val len = json.length
             var i = skipWs(json, 0)

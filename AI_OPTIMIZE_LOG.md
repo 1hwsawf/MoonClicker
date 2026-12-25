@@ -1225,3 +1225,8 @@
 - **生命周期钩子并发与安全加固**：`ScriptLifecycleHooks` 为 `mutateKv` 引入按目录粒度的并发互斥锁与失败 `.tmp` 清理，补齐 KV 与 `main.lua` 读取 `Timber.w` 观测及 `cleanupOrphanTemps` 对称清理；`defaultWebhookPost` 禁用自动 HTTP 重定向（`instanceFollowRedirects = false`）防 SSRF 与自定义请求头泄露。
 - **开机自启协调器状态收敛与防挂死**：`BootAutoStartCoordinator` 以 `jobLock` 保护 `trigger`/`cancel` 竞态、修正循环存活检查为 `currentCoroutineContext().isActive`，并将网络/后端/脚本启动的非取消异常统一收敛为 `FAILED` 状态与持久化日志；`AndroidBootNetworkGate` 通过 `AtomicBoolean` 消除双恢复竞态并在 `registerDefaultNetworkCallback` 失败时自动降级轮询兜底。
 - **验证**：新增 `LifecycleAndBootHardeningTest` 3 项端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。
+
+### v1.1.113 (2026-12-25) — AUD-B27 脚本 HTTP 有界流读/Cookie 防伪造与 KV 外部写入热感知
+- **HTTP 客户端安全与防 OOM**：`ScriptHttpClient` 新增可取消有界内存响应读取（默认 8MB）与流式下载上限（默认 256MB）、唯一 `.part` 临时文件与 `cleanupOrphanTemps()`；拦截请求头及 multipart CRLF 注入；按 RFC 6265 拒绝跨域 `Set-Cookie` 注入并修复 Cookie 路径段精确匹配，补齐 Cookie 持久化异常 `Timber.w` 观测与 `.tmp` 清理。
+- **KV 存储实时一致性与容错**：`ScriptKvStore` 缓存绑定磁盘元信息（`exists`/`lastModified`/`length`），运行中脚本可即时感知悬浮窗调参（`ui_param.*`）与生命周期钩子（`_lifecycle.*`）的外部落盘更新；采用写时复制防止写盘失败污染内存、异常清理 `.tmp`、`dispatch` 返回结构化错误 JSON 并新增 `cleanupOrphanTemps()`。
+- **验证**：新增 `HttpAndKvHardeningTest` 3 项端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁与 `:engine:testDebugUnitTest` 全部通过。

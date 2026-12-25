@@ -113,6 +113,7 @@ class BootAutoStartCoordinator private constructor(
 
     private val jobLock = Any()
     private var activeJob: Job? = null
+    private var runGeneration: Long = 0L
 
     /**
      * 触发开机自启流程。
@@ -125,8 +126,9 @@ class BootAutoStartCoordinator private constructor(
         }
         synchronized(jobLock) {
             activeJob?.cancel()
+            val gen = ++runGeneration
             activeJob = scope.launch {
-                runSequence(reason)
+                runSequence(reason, gen)
             }
         }
         return true
@@ -134,11 +136,12 @@ class BootAutoStartCoordinator private constructor(
 
     /** 对称取消：立即中止正在进行的网络等待或启动流程。 */
     fun cancel(reason: String = "user_cancel") {
-        synchronized(jobLock) {
+        val gen = synchronized(jobLock) {
             activeJob?.cancel()
             activeJob = null
+            ++runGeneration
         }
-        updateStatus(BootAutoStartPhase.CANCELLED, "已取消开机自启（$reason）", null)
+        updateStatus(BootAutoStartPhase.CANCELLED, "已取消开机自启（$reason）", null, gen)
         val preferred = targetScriptIdProvider().takeIf { it.isNotBlank() }
         executor.recordLog(preferred, "BOOT_AUTO_START", "开机自启已取消（原因：$reason）")
     }
@@ -150,7 +153,7 @@ class BootAutoStartCoordinator private constructor(
             phase == BootAutoStartPhase.STARTING_SCRIPT
     }
 
-    private suspend fun runSequence(reason: String) {
+    private suspend fun runSequence(reason: String, generation: Long) {
         val preferredId = targetScriptIdProvider()
         val resolvedEarly = runCatching { executor.resolveTargetScript(preferredId) }
             .onFailure { Timber.w(it, "BootAutoStart early resolveTargetScript failed") }
@@ -158,7 +161,7 @@ class BootAutoStartCoordinator private constructor(
         val logScriptId = resolvedEarly?.first ?: preferredId.takeIf { it.isNotBlank() }
 
         // 第一步：无论网络是否就绪，先启动软件（满足“需要先启动软件”）
-        updateStatus(BootAutoStartPhase.LAUNCHING_APP, "正在自动启动软件（触发源：$reason）", resolvedEarly?.second)
+        updateStatus(BootAutoStartPhase.LAUNCHING_APP, "正在自动启动软件（触发源：$reason）", resolvedEarly?.second, generation)
         val launched = runCatching { executor.launchApp() }
             .onFailure { Timber.w(it, "BootAutoStart launchApp threw") }
             .getOrDefault(false)
@@ -176,11 +179,7 @@ class BootAutoStartCoordinator private constructor(
                 .onFailure { Timber.w(it, "BootAutoStart isNetworkConnected threw") }
                 .getOrDefault(false)
             if (!initiallyConnected) {
-                updateStatus(
-                    BootAutoStartPhase.WAITING_FOR_NETWORK,
-                    "软件已启动，暂未检测到网络连接，正在等待联网…",
-                    resolvedEarly?.second,
-                )
+                updateStatus(BootAutoStartPhase.WAITING_FOR_NETWORK, "软件已启动，暂未检测到网络连接，正在等待联网…", resolvedEarly?.second, generation)
                 executor.recordLog(logScriptId, "BOOT_AUTO_START", "软件已启动，当前无网络，等待网络连接后再运行脚本")
                 val connected = try {
                     networkGate.awaitNetworkConnected()
@@ -188,12 +187,12 @@ class BootAutoStartCoordinator private constructor(
                     throw e
                 } catch (e: Throwable) {
                     Timber.w(e, "BootAutoStart awaitNetworkConnected failed")
-                    updateStatus(BootAutoStartPhase.FAILED, "网络等待异常：${e.message ?: e.javaClass.simpleName}", resolvedEarly?.second)
+                    updateStatus(BootAutoStartPhase.FAILED, "网络等待异常：${e.message ?: e.javaClass.simpleName}", resolvedEarly?.second, generation)
                     executor.recordLog(logScriptId, "BOOT_AUTO_START", "开机自启等待网络异常：${e.message ?: e.javaClass.simpleName}")
                     return
                 }
                 if (!connected || !currentCoroutineContext().isActive) {
-                    updateStatus(BootAutoStartPhase.CANCELLED, "等待网络已中止", resolvedEarly?.second)
+                    updateStatus(BootAutoStartPhase.CANCELLED, "等待网络已中止", resolvedEarly?.second, generation)
                     return
                 }
                 executor.recordLog(logScriptId, "BOOT_AUTO_START", "已检测到网络连接，准备启动脚本")
@@ -207,12 +206,12 @@ class BootAutoStartCoordinator private constructor(
             .onFailure { Timber.w(it, "BootAutoStart resolveTargetScript failed") }
             .getOrNull()
         if (resolved == null) {
-            updateStatus(BootAutoStartPhase.FAILED, "未找到可运行的脚本，请先导入或创建脚本", null)
+            updateStatus(BootAutoStartPhase.FAILED, "未找到可运行的脚本，请先导入或创建脚本", null, generation)
             executor.recordLog(logScriptId, "BOOT_AUTO_START", "开机自启失败：未找到任何可运行脚本")
             return
         }
         val (scriptId, scriptName) = resolved
-        updateStatus(BootAutoStartPhase.STARTING_SCRIPT, "已检测到网络连接，正在启动脚本「$scriptName」", scriptName)
+        updateStatus(BootAutoStartPhase.STARTING_SCRIPT, "已检测到网络连接，正在启动脚本「$scriptName」", scriptName, generation)
         try {
             executor.awaitBackendReady()
         } catch (e: CancellationException) {
@@ -220,7 +219,7 @@ class BootAutoStartCoordinator private constructor(
         } catch (e: Throwable) {
             Timber.w(e, "BootAutoStart awaitBackendReady threw")
             val errMsg = e.message ?: e.javaClass.simpleName
-            updateStatus(BootAutoStartPhase.FAILED, "等待通道就绪异常：$errMsg", scriptName)
+            updateStatus(BootAutoStartPhase.FAILED, "等待通道就绪异常：$errMsg", scriptName, generation)
             executor.recordLog(scriptId, "BOOT_AUTO_START", "开机自启等待通道就绪异常：$errMsg")
             return
         }
@@ -234,22 +233,32 @@ class BootAutoStartCoordinator private constructor(
             Result.failure(e)
         }
         startResult.onSuccess { msg ->
-            updateStatus(BootAutoStartPhase.RUNNING, msg, scriptName)
+            updateStatus(BootAutoStartPhase.RUNNING, msg, scriptName, generation)
             executor.recordLog(scriptId, "BOOT_AUTO_START", "开机自启成功：$msg")
         }.onFailure { err ->
             val errMsg = err.message ?: "启动失败"
-            updateStatus(BootAutoStartPhase.FAILED, "脚本启动失败：$errMsg", scriptName)
+            updateStatus(BootAutoStartPhase.FAILED, "脚本启动失败：$errMsg", scriptName, generation)
             executor.recordLog(scriptId, "BOOT_AUTO_START", "开机自启脚本启动失败：$errMsg")
         }
     }
 
-    private fun updateStatus(phase: BootAutoStartPhase, detail: String, scriptName: String?) {
-        _status.value = BootAutoStartStatus(
-            phase = phase,
-            detail = detail,
-            scriptName = scriptName,
-            updatedAtMs = System.currentTimeMillis(),
-        )
+    private fun updateStatus(
+        phase: BootAutoStartPhase,
+        detail: String,
+        scriptName: String?,
+        expectedGeneration: Long? = null,
+    ) {
+        synchronized(jobLock) {
+            if (expectedGeneration != null && expectedGeneration != runGeneration) {
+                return
+            }
+            _status.value = BootAutoStartStatus(
+                phase = phase,
+                detail = detail,
+                scriptName = scriptName,
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        }
     }
 
     companion object {

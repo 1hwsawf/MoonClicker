@@ -80,7 +80,7 @@ class LifecycleAndBootHardeningTest {
     fun bootCoordinatorTransitionsToFailedWhenStartScriptThrows() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val recorded = mutableListOf<String>()
+            val recorded = java.util.concurrent.CopyOnWriteArrayList<String>()
             val gate = object : BootNetworkGate {
                 override fun isNetworkConnected(): Boolean = true
                 override suspend fun awaitNetworkConnected(pollIntervalMs: Long): Boolean = true
@@ -109,7 +109,11 @@ class LifecycleAndBootHardeningTest {
 
             assertTrue(coordinator.trigger("boot"))
             val deadline = System.currentTimeMillis() + 3_000
-            while (coordinator.status.value.phase != BootAutoStartPhase.FAILED && System.currentTimeMillis() < deadline) {
+            while (
+                (coordinator.status.value.phase != BootAutoStartPhase.FAILED ||
+                    recorded.none { it.contains("unexpected engine crash") }) &&
+                System.currentTimeMillis() < deadline
+            ) {
                 delay(20)
             }
             assertEquals(BootAutoStartPhase.FAILED, coordinator.status.value.phase)
