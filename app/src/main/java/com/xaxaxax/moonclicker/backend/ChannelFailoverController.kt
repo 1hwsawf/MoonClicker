@@ -1,6 +1,7 @@
 package com.xaxaxax.moonclicker.backend
 
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -11,6 +12,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import timber.log.Timber
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 单通道探测状态。
@@ -70,10 +73,11 @@ interface ChannelProbePort {
 /**
  * 注入通道故障自动降级与无感恢复控制器（AUD-A2 / M2-0）：
  *
- * - **生命周期对称**：提供成对的 [startHeartbeat] / [stopHeartbeat]，按需启动/释放协程，不泄漏后台任务。
+ * - **生命周期对称**：提供成对的 [startHeartbeat] / [stopHeartbeat]，按需启动/释放协程并带代次防 ABA 竞态。
  * - **优先原地重连**：首选通道异常时先尝试原地重连，连续失败达到阈值（或显式允许降级）后按确定性回退链切换可用通道。
+ * - **原子切换校验**：[ChannelProbePort.activateChannel] 抛出异常时绝不虚假更新激活状态，降级时继续探测后续候选项。
  * - **无感回切（Failback）**：处于降级态时心跳持续探测首选通道，一旦恢复健康即自动切回首选通道。
- * - **默认落盘可观测**：所有降级、重连、恢复与全通道不可用事件均自动写入 [PersistentLogStore]。
+ * - **默认落盘可观测**：所有降级、重连、恢复、切换异常与全通道不可用事件均自动写入 [PersistentLogStore]。
  */
 class ChannelFailoverController(
     private val scope: CoroutineScope,
@@ -83,6 +87,7 @@ class ChannelFailoverController(
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     private val probeMutex = Mutex()
+    private val heartbeatGeneration = AtomicLong(0L)
     private var heartbeatJob: Job? = null
 
     private val initialMode = port.currentPreferredMode()
@@ -123,28 +128,37 @@ class ChannelFailoverController(
         logStore?.appendSystem(CHANNEL_LOG_ID, "CHANNEL", "首选通道已切换为 ${newPreferred.name}", now)
     }
 
-    /** 启动周期性健康心跳探测（幂等，若已在运行则先停后启）。 */
+    /** 启动周期性健康心跳探测（幂等，若已在运行则直接返回；通过代次防止旧协程退出误清状态）。 */
     @Synchronized
     fun startHeartbeat(intervalMs: Long = DEFAULT_HEARTBEAT_INTERVAL_MS) {
         val safeInterval = intervalMs.coerceAtLeast(MIN_HEARTBEAT_INTERVAL_MS)
         if (heartbeatJob?.isActive == true) return
+        val gen = heartbeatGeneration.incrementAndGet()
+        _stateFlow.value = _stateFlow.value.copy(heartbeatRunning = true)
         heartbeatJob = scope.launch {
-            _stateFlow.value = _stateFlow.value.copy(heartbeatRunning = true)
             try {
                 while (isActive) {
                     delay(safeInterval)
-                    runCatching { probeAndRecover(trigger = "heartbeat", allowFailover = false) }
+                    try {
+                        probeAndRecover(trigger = "heartbeat", allowFailover = false)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Timber.w(t, "ChannelFailoverController heartbeat probe failed")
+                    }
                 }
             } finally {
-                _stateFlow.value = _stateFlow.value.copy(heartbeatRunning = false)
+                if (heartbeatGeneration.get() == gen) {
+                    _stateFlow.value = _stateFlow.value.copy(heartbeatRunning = false)
+                }
             }
         }
-        _stateFlow.value = _stateFlow.value.copy(heartbeatRunning = true)
     }
 
     /** 停止健康心跳探测（与 [startHeartbeat] 严格对称）。 */
     @Synchronized
     fun stopHeartbeat() {
+        heartbeatGeneration.incrementAndGet()
         heartbeatJob?.cancel()
         heartbeatJob = null
         _stateFlow.value = _stateFlow.value.copy(heartbeatRunning = false)
@@ -167,7 +181,14 @@ class ChannelFailoverController(
         val states = prev.channelStates.toMutableMap()
 
         suspend fun check(mode: WorkMode): Boolean {
-            val ok = runCatching { port.isChannelHealthy(mode) }.getOrDefault(false)
+            val ok = try {
+                port.isChannelHealthy(mode)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Timber.w(t, "ChannelFailoverController isChannelHealthy(%s) threw", mode.name)
+                false
+            }
             states[mode] = ChannelProbeState(
                 mode = mode,
                 healthy = ok,
@@ -177,11 +198,41 @@ class ChannelFailoverController(
             return ok
         }
 
+        suspend fun safeReconnect(mode: WorkMode): Boolean = try {
+            port.reconnectChannel(mode)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w(t, "ChannelFailoverController reconnectChannel(%s) threw", mode.name)
+            false
+        }
+
+        suspend fun safeActivate(mode: WorkMode, phase: String): Boolean = try {
+            port.activateChannel(mode)
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w(t, "ChannelFailoverController activateChannel(%s) failed during %s", mode.name, phase)
+            states[mode] = ChannelProbeState(
+                mode = mode,
+                healthy = false,
+                detail = "activate_failed:${t.message ?: t.javaClass.simpleName}",
+                lastCheckedAtMs = now,
+            )
+            logStore?.appendSystem(
+                CHANNEL_LOG_ID,
+                "CHANNEL",
+                "切换通道 ${mode.name} 失败（phase=$phase, trigger=$trigger）：${t.message ?: t.javaClass.simpleName}",
+                now,
+            )
+            false
+        }
+
         // 1. 若当前处于降级模式，优先检查首选通道是否已恢复（无感回切）
         if (activeBefore != preferred) {
             val preferredOk = check(preferred)
-            if (preferredOk) {
-                runCatching { port.activateChannel(preferred) }
+            if (preferredOk && safeActivate(preferred, phase = "failback")) {
                 val updated = prev.copy(
                     preferredMode = preferred,
                     activeMode = preferred,
@@ -231,7 +282,7 @@ class ChannelFailoverController(
         }
 
         // 3. 当前通道不健康：先尝试原地重连
-        val reconnected = runCatching { port.reconnectChannel(activeBefore) }.getOrDefault(false)
+        val reconnected = safeReconnect(activeBefore)
         if (reconnected && check(activeBefore)) {
             val updated = prev.copy(
                 preferredMode = preferred,
@@ -262,13 +313,12 @@ class ChannelFailoverController(
         val nextFailures = prev.consecutiveFailures + 1
         val shouldFailover = allowFailover || nextFailures >= failureThreshold
 
-        // 4. 按确定性回退链寻找可用替代通道
+        // 4. 按确定性回退链寻找可用替代通道；若 activateChannel 失败则跳过并尝试下一候选
         if (shouldFailover) {
             for (candidate in fallbackOrderFor(activeBefore, preferred)) {
                 val candidateReady = check(candidate) ||
-                    (runCatching { port.reconnectChannel(candidate) }.getOrDefault(false) && check(candidate))
-                if (candidateReady) {
-                    runCatching { port.activateChannel(candidate) }
+                    (safeReconnect(candidate) && check(candidate))
+                if (candidateReady && safeActivate(candidate, phase = "failover")) {
                     val degraded = candidate != preferred
                     val updated = prev.copy(
                         preferredMode = preferred,

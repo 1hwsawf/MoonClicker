@@ -1241,3 +1241,8 @@
 - **OCR 模型包安装器原子化与校验**：`OcrPackInstaller` 增加损坏 ZIP 暂存目录清理、`.bak` 备份与失败自动回滚、新增 `hasCompleteFiles()` 完整文件非空校验、`512MB` 下载体积上限、`httpDownload` 协议校验与断流保护、`Timber.w` 观测以及对称 `cleanupOrphanTemps()`。
 - **验证**：新增 `UciAndOcrHardeningTest` 端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁与 `:engine:testDebugUnitTest` 全部通过。
 - **每日自动发版（2026-12-26）**：构建签名 Release 包 `AutoLua_20261226.apk`（`v1.1.115` / `versionCode=117`，3.6 MB，SHA-256 `95a427ba922c811603e6fc29681ed0c69aa84d2464b93ee55a3f367bf92dd766`），已上传至谷歌云盘 `xq` 目录（[AutoLua_20261226.apk](https://drive.google.com/file/d/1jgoXJsLTj4z9H4i-P__zTPKDPODDUtZs/view?usp=drivesdk)）。
+
+### v1.1.116 (2026-12-26) — AUD-B30 常驻 Shell 有界输出与通道故障切换原子激活加固
+- **常驻 Shell 稳定性与防 OOM**：`PersistentShellSession` 新增 `maxOutputChars`（默认 1MB）有界截断与完整管道排空（防大输出 OOM 且不污染后续命令）、改用 16 线程有界读取池并容错饱和拒绝、拦截 NUL 字符命令、强杀回收等待与 `Timber.w` 观测。
+- **通道故障切换原子性与防竞态**：`ChannelFailoverController` 全路径显式传播 `CancellationException`，修复 `activateChannel` 抛异常时仍误改 `activeMode` 的状态失步缺陷（降级自动跳过坏候选继续回退，回切失败保留降级态并落盘日志），引入 `heartbeatGeneration` 消除快速启停心跳的 ABA 竞态。
+- **验证**：新增 `BackendChannelAndShellHardeningTest` 3 项端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。
