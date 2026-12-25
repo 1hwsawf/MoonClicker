@@ -1191,3 +1191,11 @@
   - 将定时规则 JSON 序列化迁移至向后兼容的纯函数 `kotlinx.serialization.json`（`encodeSchedulesJson`/`parseSchedulesJson`/`mergeImportedSchedules`/`pruneOrphanSchedules`），强制校验 `isValidScriptId` 拦截空值与 `..`/`/`/`\` 路径穿越注入，并新增对称 `pruneOrphans()` 清理已删除脚本的孤儿定时规则。
   - 新增 `ScriptSchedulerPersistenceTest` 3 项编解码、导入合并/覆盖与孤儿清理契约单测。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 16:26 (+09:00) — v1.1.107 (VERSION_CODE=109) [AUD-B21]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B21 [P1] REPL 管理器虚拟屏防误回收、租约防泄露、对称批量关闭与日志持久化闭环**。
+- **交付内容**：
+  - 加固 `ReplManager`：在 `init` 向 `VirtualDisplayReclaimer` 注册活跃 REPL 显示器 ID，杜绝孤儿回收误毁 REPL 正在使用的虚拟屏；引入 `resolveReplBaseDir` 经 `SafePath` 拦截非法/路径穿越 `scriptId`；通过 `safeCloseResources` 保障 `session.close()` 异常时 `logJob.cancel()` 与 `shizukuManager.leases.release()` 必然执行；新增对称 `closeAll()` 批量关闭；接入 `PersistentLogStore`（`_system_repl`）落盘 REPL 生命周期事件与 `log(...)` 输出，补齐 `Timber.w` 观测。
+  - 加固 `ScriptSession`：为实体屏镜像释放（停止/启动中止路径）补齐 `Timber.w` 异常日志。
+  - 新增 `ReplManagerLifecycleTest` 3 项路径安全、租约防泄露与系统日志通道保护契约单测。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。

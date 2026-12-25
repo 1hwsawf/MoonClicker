@@ -8,7 +8,9 @@ import com.xaxaxax.moonclicker.engine.ReplStatus
 import com.xaxaxax.moonclicker.engine.ReplTarget
 import com.xaxaxax.moonclicker.notification.ScriptStatusNotifier
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
+import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -18,9 +20,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -30,6 +32,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -49,7 +52,8 @@ class ReplLimitException : IllegalStateException("At most ${ReplManager.MAX_REPL
 
 /**
  * App 裡所有開著的 REPL，各自一個 [ReplSession]、互不影響。VS Code 與 MCP 預設各開各的，
- * 也可以接上別人開的那個（以 id 指定）。每個開著的 REPL 持有一份 UserService 租約。
+ * 也可以接上別人開的那個（以 id 指定）。每個開著的 REPL 持有一份 UserService 租約，
+ * 並向 [VirtualDisplayReclaimer] 註冊活躍顯示器以防虛擬屏在 REPL 會話期間被誤回收。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
@@ -59,6 +63,8 @@ class ReplManager @Inject constructor(
     private val scriptStore: ScriptStore,
     private val notifier: ScriptStatusNotifier,
     private val ocrManager: OcrManager,
+    private val logStore: PersistentLogStore,
+    private val displayReclaimer: VirtualDisplayReclaimer,
 ) {
     private class Entry(val info: ReplInfo, val session: ReplSession, val logJob: Job)
 
@@ -70,6 +76,12 @@ class ReplManager @Inject constructor(
 
     private val entries = MutableStateFlow<Map<String, Entry>>(emptyMap())
     private val running = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+    init {
+        displayReclaimer.registerActiveDisplayProvider {
+            entries.value.values.map { it.info.displayId }.toSet()
+        }
+    }
 
     /** 所有開著的 REPL，依開啟順序。 */
     val state: StateFlow<List<ReplState>> =
@@ -107,12 +119,29 @@ class ReplManager @Inject constructor(
     /** 以同樣的 id 與目標重開，清空 state。沒有這個 REPL 時回 null。 */
     suspend fun reset(id: String): Result<ReplInfo>? = lifecycle.withLock {
         val info = entries.value[id]?.info ?: return@withLock null
-        closeLocked(id)
-        openLocked(info)
+        closeLocked(id, reason = "reset")
+        openLocked(info).also { res ->
+            if (res.isSuccess) {
+                logStore.appendSystem(LOG_CHANNEL_ID, "REPL_RESET", "已重置 REPL #$id (display=${info.displayId}, script=${info.scriptId ?: "*"})")
+            }
+        }
     }
 
     /** 沒有這個 REPL 時回 false。 */
-    suspend fun close(id: String): Boolean = lifecycle.withLock { closeLocked(id) }
+    suspend fun close(id: String): Boolean = lifecycle.withLock { closeLocked(id, reason = "close") }
+
+    /** 對稱關閉全部已開啟的 REPL 會話並釋放對應租約，返回關閉數量。 */
+    suspend fun closeAll(): Int = lifecycle.withLock {
+        val ids = entries.value.keys.toList()
+        var closed = 0
+        for (id in ids) {
+            if (closeLocked(id, reason = "close_all")) closed++
+        }
+        if (closed > 0) {
+            logStore.appendSystem(LOG_CHANNEL_ID, "REPL_CLOSE_ALL", "已批量關閉 $closed 個 REPL 會話")
+        }
+        closed
+    }
 
     /** 跑一段程式碼並等結果。沒有這個 REPL 時回 [ReplStatus.CLOSED]。 */
     suspend fun eval(id: String, code: String, client: String): ReplResult {
@@ -126,6 +155,13 @@ class ReplManager @Inject constructor(
                 if (left > 0) counts + (id to left) else counts - id
             }
         }
+        if (result.status != ReplStatus.OK) {
+            logStore.appendSystem(
+                LOG_CHANNEL_ID,
+                "REPL_EVAL",
+                "REPL #$id ($client) status=${result.status}: ${result.output.take(240)}",
+            )
+        }
         _chunks.emit(ReplChunk(id, client, code, result))
         return result
     }
@@ -134,18 +170,19 @@ class ReplManager @Inject constructor(
     fun interrupt(id: String): Boolean {
         val entry = entries.value[id] ?: return false
         entry.session.interrupt()
+        logStore.appendSystem(LOG_CHANNEL_ID, "REPL_INTERRUPT", "已發送中斷信號至 REPL #$id")
         return true
     }
 
     private suspend fun openLocked(info: ReplInfo): Result<ReplInfo> {
-        val baseDir = if (info.scriptId == null) {
-            scriptStore.root
-        } else {
-            ScriptStore.scan(scriptStore.root).find { it.id == info.scriptId }?.dir
-                ?: return Result.failure(IllegalArgumentException("Script not found: ${info.scriptId}"))
+        val baseDir = resolveReplBaseDir(scriptStore.root, info.scriptId).getOrElse { err ->
+            Timber.w(err, "Failed to resolve REPL base dir for scriptId=%s", info.scriptId)
+            return Result.failure(err)
         }
         val opened = shizukuManager.withService { service ->
-            val display = runCatching { service.getDisplayInfo(info.displayId) }.getOrNull()
+            val display = runCatching { service.getDisplayInfo(info.displayId) }
+                .onFailure { Timber.w(it, "Failed to query display %d for REPL", info.displayId) }
+                .getOrNull()
                 ?: return@withService Result.failure<ReplSession>(IllegalArgumentException("Display ${info.displayId} not found"))
             ReplSession.open(
                 context = context,
@@ -155,25 +192,83 @@ class ReplManager @Inject constructor(
                 onNotify = { title, text -> notifier.showScriptMessage(title, text) },
                 onOpenUri = context::openIntentUri,
             ).onSuccess { shizukuManager.leases.acquire() }
-        }.getOrElse { Result.failure(IllegalStateException("Shizuku service unavailable")) }
+        }.getOrElse { err ->
+            Timber.w(err, "Shizuku service unavailable when opening REPL #%s", info.id)
+            Result.failure(IllegalStateException("Shizuku service unavailable", err))
+        }
 
         return opened.map { repl ->
-            val logJob = scope.launch { repl.logLines.collect { _logLines.emit(ReplLogLine(info.id, it)) } }
+            val logJob = scope.launch {
+                repl.logLines.collect { line ->
+                    logStore.append(LOG_CHANNEL_ID, formatReplLog(info.id, line))
+                    _logLines.emit(ReplLogLine(info.id, line))
+                }
+            }
             entries.update { it + (info.id to Entry(info, repl, logJob)) }
+            logStore.appendSystem(
+                LOG_CHANNEL_ID,
+                "REPL_OPEN",
+                "已開啟 REPL #${info.id} (display=${info.displayId}, script=${info.scriptId ?: "*"})",
+            )
             info
         }
     }
 
-    companion object {
-        const val MAX_REPLS = 4
-    }
-
-    private fun closeLocked(id: String): Boolean {
+    private fun closeLocked(id: String, reason: String): Boolean {
         val entry = entries.value[id] ?: return false
         entries.update { it - id }
-        entry.session.close()
-        entry.logJob.cancel()
-        shizukuManager.leases.release()
+        safeCloseResources(
+            closeSession = { entry.session.close() },
+            cancelLogJob = { entry.logJob.cancel() },
+            releaseLease = { shizukuManager.leases.release() },
+            onError = { Timber.w(it, "Failed to close REPL #%s session cleanly", id) },
+        )
+        logStore.appendSystem(
+            LOG_CHANNEL_ID,
+            "REPL_CLOSE",
+            "已關閉 REPL #$id (reason=$reason, display=${entry.info.displayId})",
+        )
         return true
+    }
+
+    companion object {
+        const val MAX_REPLS = 4
+        const val LOG_CHANNEL_ID = "_system_repl"
+
+        /**
+         * 經 [SafePath] 驗證後解析 REPL 工作根目錄（純函式，便於 JVM 測試）。
+         * - [scriptId] 為 null 時返回 [scriptsRoot]；
+         * - 否則拒絕路徑穿越與空白 ID，並確認目標腳本目錄與 `main.lua` 存在。
+         */
+        fun resolveReplBaseDir(scriptsRoot: File, scriptId: String?): Result<File> {
+            if (scriptId == null) return Result.success(scriptsRoot)
+            val trimmed = scriptId.trim()
+            if (trimmed.isEmpty() || '/' in trimmed || '\\' in trimmed || trimmed.contains("..")) {
+                return Result.failure(SecurityException("Invalid scriptId: $scriptId"))
+            }
+            val dir = SafePath.resolve(scriptsRoot, trimmed)
+                ?: return Result.failure(SecurityException("Script path escapes scripts root: $scriptId"))
+            if (!dir.isDirectory || !File(dir, Script.MAIN_FILE).isFile) {
+                return Result.failure(IllegalArgumentException("Script not found: $trimmed"))
+            }
+            return Result.success(dir)
+        }
+
+        fun formatReplLog(replId: String, line: String): String = "[repl#$replId] $line"
+
+        /** 確保即使 session.close() 拋出異常，日誌協程與 Shizuku 租約也必然釋放不洩漏。 */
+        internal fun safeCloseResources(
+            closeSession: () -> Unit,
+            cancelLogJob: () -> Unit,
+            releaseLease: () -> Unit,
+            onError: (Throwable) -> Unit = {},
+        ) {
+            try {
+                runCatching { closeSession() }.onFailure(onError)
+            } finally {
+                runCatching { cancelLogJob() }.onFailure(onError)
+                runCatching { releaseLease() }.onFailure(onError)
+            }
+        }
     }
 }

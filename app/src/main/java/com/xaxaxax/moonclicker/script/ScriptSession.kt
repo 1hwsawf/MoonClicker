@@ -243,6 +243,7 @@ class ScriptSession @Inject constructor(
                     if (physicalMirrorHeldForScript) {
                         physicalMirrorHeldForScript = false
                         runCatching { shizukuManager.service?.releaseDisplayMirror(0) }
+                            .onFailure { Timber.w(it, "Failed to release physical display mirror on script stop") }
                         displayReclaimer.releaseMirrorLease(0)
                     }
                     shizukuManager.leases.release()
@@ -363,6 +364,7 @@ class ScriptSession @Inject constructor(
                 if (preflight.acquiredNewMirror) {
                     physicalMirrorHeldForScript = false
                     runCatching { service.releaseDisplayMirror(0) }
+                        .onFailure { Timber.w(it, "Failed to release physical display mirror on start abort") }
                     displayReclaimer.releaseMirrorLease(0)
                 }
             }
