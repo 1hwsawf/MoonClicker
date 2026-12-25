@@ -2,6 +2,7 @@ package com.xaxaxax.moonclicker.script
 
 import com.xaxaxax.moonclicker.IMoonClickerService
 import kotlinx.coroutines.delay
+import timber.log.Timber
 
 /** 启动前显示器与画面镜像预检失败原因分类。 */
 enum class PreflightFailureCode {
@@ -47,30 +48,39 @@ class ServiceDisplayPreflightPort(
 ) : DisplayPreflightPort {
     override fun isDisplayKnown(displayId: Int): Boolean {
         if (displayId == 0) return true
-        return runCatching { service.getDisplayInfo(displayId) != null }.getOrDefault(false)
+        return runCatching { service.getDisplayInfo(displayId) != null }
+            .onFailure { Timber.w(it, "Preflight getDisplayInfo failed for display=%d", displayId) }
+            .getOrDefault(false)
     }
 
     override fun getSurfaceSize(displayId: Int): Pair<Int, Int> {
-        val raw = runCatching { service.getDisplaySurfaceSize(displayId) }.getOrNull() ?: return 0 to 0
+        val raw = runCatching { service.getDisplaySurfaceSize(displayId) }
+            .onFailure { Timber.w(it, "Preflight getDisplaySurfaceSize failed for display=%d", displayId) }
+            .getOrNull() ?: return 0 to 0
         if (raw.size < 2) return 0 to 0
         return raw[0].coerceAtLeast(0) to raw[1].coerceAtLeast(0)
     }
 
     override fun isMirrorActive(displayId: Int): Boolean =
-        runCatching { service.isDisplayMirrorActive(displayId) }.getOrDefault(false)
+        runCatching { service.isDisplayMirrorActive(displayId) }
+            .onFailure { Timber.w(it, "Preflight isDisplayMirrorActive failed for display=%d", displayId) }
+            .getOrDefault(false)
 
     override fun acquireMirror(displayId: Int): Boolean =
-        runCatching { service.acquireDisplayMirror(displayId) }.getOrDefault(false)
+        runCatching { service.acquireDisplayMirror(displayId) }
+            .onFailure { Timber.w(it, "Preflight acquireDisplayMirror failed for display=%d", displayId) }
+            .getOrDefault(false)
 
     override fun releaseMirror(displayId: Int) {
         runCatching { service.releaseDisplayMirror(displayId) }
+            .onFailure { Timber.w(it, "Preflight releaseDisplayMirror failed for display=%d", displayId) }
     }
 }
 
 /**
  * 脚本启动前画面与镜像预检器（M2-6）：
  * - 在进入 `ScriptEngine.start` 之前校验目标显示器存在性、主屏镜像激活状态及 Surface 有效帧尺寸。
- * - 若新申请的主屏镜像后续检测到 Surface 持续 0x0，立即对称释放镜像，避免租约泄漏。
+ * - 若新申请的主屏镜像后续检测到 Surface 持续 0x0，或在轮询等待期间被协程取消/异常中断，立即对称释放镜像，避免租约泄漏。
  * - 提供无副作用的 [inspect] 供 MCP / 诊断入口实时探测显示器就绪度。
  */
 class DisplayPreflightChecker(
@@ -128,17 +138,26 @@ class DisplayPreflightChecker(
         }
 
         // 若脚本不依赖视觉且无需主屏镜像，仍做一次非阻塞探测即可；需要视觉时轮询确认 Surface 有效尺寸。
+        // 若轮询期间协程被取消或底层抛异常，必须对称释放本次新申请的主屏镜像，杜绝租约泄漏。
         val attempts = if (effectiveVision) pollAttempts.coerceAtLeast(1) else 1
         var width = 0
         var height = 0
-        for (i in 0 until attempts) {
-            val (w, h) = port.getSurfaceSize(displayId)
-            width = w
-            height = h
-            if (width > 0 && height > 0) break
-            if (i + 1 < attempts && pollDelayMs > 0L) {
-                delay(pollDelayMs)
+        try {
+            for (i in 0 until attempts) {
+                val (w, h) = port.getSurfaceSize(displayId)
+                width = w
+                height = h
+                if (width > 0 && height > 0) break
+                if (i + 1 < attempts && pollDelayMs > 0L) {
+                    delay(pollDelayMs)
+                }
             }
+        } catch (t: Throwable) {
+            if (acquiredNewMirror) {
+                runCatching { port.releaseMirror(0) }
+                    .onFailure { Timber.w(it, "Failed to release acquired mirror on preflight abort") }
+            }
+            throw t
         }
 
         if (effectiveVision && (width <= 0 || height <= 0)) {

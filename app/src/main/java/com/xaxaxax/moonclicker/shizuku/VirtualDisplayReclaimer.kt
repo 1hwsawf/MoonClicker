@@ -1,12 +1,15 @@
 package com.xaxaxax.moonclicker.shizuku
 
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import timber.log.Timber
 import java.io.File
+import java.io.IOException
 
 /** 虚拟屏/镜像回收器使用的轻量显示描述符（无 Android Context 依赖，便于单测）。 */
 data class ManagedDisplayDescriptor(
@@ -62,21 +65,48 @@ class FileDisplayLeaseStore(private val file: File) {
     fun read(): PersistedDisplayLeases = synchronized(lock) {
         if (!file.isFile) return@synchronized PersistedDisplayLeases()
         runCatching { json.decodeFromString<PersistedDisplayLeases>(file.readText(Charsets.UTF_8)) }
+            .onFailure { Timber.w(it, "Failed to read display lease store %s", file.name) }
             .getOrDefault(PersistedDisplayLeases())
     }
 
     fun update(transform: (PersistedDisplayLeases) -> PersistedDisplayLeases): PersistedDisplayLeases =
         synchronized(lock) {
             val next = transform(read())
+            val encoded = json.encodeToString(next)
             file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(json.encodeToString(next), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(json.encodeToString(next), Charsets.UTF_8)
-                tmp.delete()
+            try {
+                tmp.writeText(encoded, Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(encoded, Charsets.UTF_8)
+                    tmp.delete()
+                }
+            } catch (e: IOException) {
+                runCatching { tmp.delete() }
+                    .onFailure { Timber.w(it, "Failed to cleanup lease temp file %s", tmp.name) }
+                Timber.w(e, "Failed to persist display lease store %s", file.name)
+                throw e
             }
             next
         }
+
+    /** 对称清空持久化租约表及残留 `.tmp` 临时文件。 */
+    fun clear(): Boolean = synchronized(lock) {
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        runCatching { if (tmp.exists()) tmp.delete() }
+            .onFailure { Timber.w(it, "Failed to delete lease temp file %s", tmp.name) }
+        if (!file.exists()) return@synchronized true
+        runCatching { file.delete() }
+            .onFailure { Timber.w(it, "Failed to delete display lease store %s", file.name) }
+            .getOrDefault(false)
+    }
+
+    /** 回收异常中断遗留的 `${file.name}.tmp` 孤儿临时文件。 */
+    fun cleanupOrphanTemps(): Int = synchronized(lock) {
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        if (!tmp.isFile) return@synchronized 0
+        if (runCatching { tmp.delete() }.getOrDefault(false)) 1 else 0
+    }
 }
 
 /**
@@ -98,8 +128,15 @@ class VirtualDisplayReclaimer(
     /** 注册活跃显示提供者（如 ScriptSession / ReplManager），防止回收正在执行脚本的显示。 */
     fun registerActiveDisplayProvider(provider: () -> Set<Int>) {
         synchronized(providersLock) {
-            extraActiveProviders += provider
+            if (provider !in extraActiveProviders) {
+                extraActiveProviders += provider
+            }
         }
+    }
+
+    /** 对称注销活跃显示提供者，防止测试/组件销毁后遗留悬空回调。 */
+    fun unregisterActiveDisplayProvider(provider: () -> Set<Int>): Boolean = synchronized(providersLock) {
+        extraActiveProviders.remove(provider)
     }
 
     fun recordVirtualDisplayLease(displayId: Int, ownerTag: String) {
@@ -138,13 +175,21 @@ class VirtualDisplayReclaimer(
         trigger: String,
         includeAllIdleManaged: Boolean = false,
     ): DisplayReclaimResult = mutex.withLock {
+        leaseStore.cleanupOrphanTemps()
         val report = computeOrphanReport(includeAllIdleManaged)
         val destroyed = mutableListOf<Int>()
         val releasedMirrors = mutableListOf<Int>()
         val failed = mutableListOf<Int>()
 
         for (vdId in report.orphanVirtualDisplayIds) {
-            val ok = runCatching { port.destroyVirtualDisplay(vdId) }.getOrDefault(false)
+            val ok = try {
+                port.destroyVirtualDisplay(vdId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Timber.w(e, "destroyVirtualDisplay failed for display=%d", vdId)
+                false
+            }
             if (ok) {
                 destroyed += vdId
                 leaseStore.update { cur ->
@@ -153,7 +198,8 @@ class VirtualDisplayReclaimer(
                         mirrorDisplays = cur.mirrorDisplays - vdId,
                     )
                 }
-                onDisplayCleaned(vdId)
+                runCatching { onDisplayCleaned(vdId) }
+                    .onFailure { Timber.w(it, "onDisplayCleaned callback failed for display=%d", vdId) }
                 logStore.appendSystem(
                     DISPLAY_LOG_ID,
                     "DISPLAY",
@@ -170,11 +216,19 @@ class VirtualDisplayReclaimer(
         }
 
         for (mirrorId in report.orphanMirrorDisplayIds) {
-            val ok = runCatching { port.releaseDisplayMirror(mirrorId) }.getOrDefault(false)
+            val ok = try {
+                port.releaseDisplayMirror(mirrorId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Timber.w(e, "releaseDisplayMirror failed for display=%d", mirrorId)
+                false
+            }
             if (ok) {
                 releasedMirrors += mirrorId
                 leaseStore.update { cur -> cur.copy(mirrorDisplays = cur.mirrorDisplays - mirrorId) }
-                onDisplayCleaned(mirrorId)
+                runCatching { onDisplayCleaned(mirrorId) }
+                    .onFailure { Timber.w(it, "onDisplayCleaned callback failed for mirror display=%d", mirrorId) }
                 logStore.appendSystem(
                     DISPLAY_LOG_ID,
                     "DISPLAY",
@@ -210,10 +264,28 @@ class VirtualDisplayReclaimer(
     }
 
     private suspend fun computeOrphanReport(includeAllIdleManaged: Boolean): OrphanDisplayReport {
-        val displays = runCatching { port.listDisplays() }.getOrDefault(emptyList())
-        val baseActive = runCatching { port.activeDisplayIds() }.getOrDefault(emptySet())
+        val displays = try {
+            port.listDisplays()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Timber.w(e, "VirtualDisplayReclaimer listDisplays failed")
+            emptyList()
+        }
+        val baseActive = try {
+            port.activeDisplayIds()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Timber.w(e, "VirtualDisplayReclaimer activeDisplayIds failed")
+            emptySet()
+        }
         val extraActive = synchronized(providersLock) { extraActiveProviders.toList() }
-            .flatMap { p -> runCatching { p() }.getOrDefault(emptySet()) }
+            .flatMap { p ->
+                runCatching { p() }
+                    .onFailure { Timber.w(it, "Active display provider threw exception") }
+                    .getOrDefault(emptySet())
+            }
         val activeIds = baseActive + extraActive
         val leases = leaseStore.read()
 
@@ -241,7 +313,16 @@ class VirtualDisplayReclaimer(
     }
 
     private suspend fun pruneStaleLeases(report: OrphanDisplayReport) {
-        val liveIds = runCatching { port.listDisplays().map { it.displayId }.toSet() }.getOrNull() ?: return
+        val liveIds = try {
+            port.listDisplays().map { it.displayId }.toSet()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Timber.w(e, "VirtualDisplayReclaimer pruneStaleLeases listDisplays failed")
+            return
+        }
+        // 底层服务瞬时断连返回空列表时（连主屏 0 都未返回）绝不误删已持久化租约
+        if (liveIds.isEmpty()) return
         val staleVds = report.trackedVirtualDisplayIds - liveIds
         val staleMirrors = report.trackedMirrorDisplayIds - liveIds
         if (staleVds.isNotEmpty() || staleMirrors.isNotEmpty()) {

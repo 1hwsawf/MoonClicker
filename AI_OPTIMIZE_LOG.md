@@ -1210,3 +1210,8 @@
 - **TLS 代理防耗尽与无阻塞回收**：`WorkbenchTlsProxy` 升级为有界 `ThreadPoolExecutor` + 并发连接上限（默认 64），在 `acceptLoop` 提交前无竞态登记 `activeSockets` 并处理 `RejectedExecutionException`，下行转发关闭等待增加 2s 有界超时防线程长期挂死，新增连接计数观测与 `awaitTermination`。
 - **串流与手势边界修复**：`WorkbenchDisplayRoutes` 的 H.264 WebSocket 显式重抛 `CancellationException`，`MirrorGesture.toLogical` 防护零/负尺寸崩溃；`WorkbenchStreamSupport` 安全编码 `NaN`/`Infinity` 非有限浮点。
 - **验证**：新增 `WorkbenchTlsProxyAndStreamResilienceTest` 3 项端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。
+
+### v1.1.110 (2026-12-25) — AUD-B24 虚拟屏回收与启动预检取消防泄露、断连租约保护
+- **预检镜像防泄露**：`DisplayPreflightChecker.checkAndPrepare` 轮询等待期间若遇协程取消或异常中断，强制对称释放新申请的主屏镜像；`ServiceDisplayPreflightPort` 全路径补齐 `Timber.w` IPC 异常观测。
+- **回收器与租约存储加固**：`VirtualDisplayReclaimer` 修复挂起端口误吞 `CancellationException`、断连返回空显示列表误清持久化租约与 `onDisplayCleaned` 回调异常中断循环问题，补齐 `unregisterActiveDisplayProvider` 对称注销；`FileDisplayLeaseStore` 补齐 `.tmp` 失败清理、对称 `clear()` 与 `cleanupOrphanTemps()`。
+- **验证**：新增 `DisplayLifecycleHardeningTest` 3 项端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。
