@@ -7,8 +7,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import timber.log.Timber
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * M3-12 脚本生命周期钩子事件类型（对称覆盖暂停/恢复与停止/异常退出）。
@@ -124,7 +126,9 @@ class ScriptLifecycleHookDispatcher(
         val kvSynced = syncLifecycleSnapshot(ctx)
         val mainFile = File(ctx.scriptDir, "main.lua")
         val source = if (mainFile.isFile) {
-            runCatching { mainFile.readText(Charsets.UTF_8) }.getOrDefault("")
+            runCatching { mainFile.readText(Charsets.UTF_8) }
+                .onFailure { Timber.w(it, "Failed to read main.lua for lifecycle hooks: %s", ctx.scriptId) }
+                .getOrDefault("")
         } else {
             ""
         }
@@ -246,36 +250,66 @@ class ScriptLifecycleHookDispatcher(
                 map["_lifecycle.last_timestamp_ms"] = JsonPrimitive(ctx.timestampMs)
             }
             true
+        }.onFailure {
+            Timber.w(it, "Failed to sync lifecycle KV snapshot for %s", ctx.scriptId)
         }.getOrDefault(false)
     }
 
     private fun mutateKv(scriptDir: File, mutator: (LinkedHashMap<String, JsonElement>) -> Unit) {
-        val kvFile = File(scriptDir, KV_FILE_NAME)
-        val merged = LinkedHashMap<String, JsonElement>()
-        if (kvFile.isFile) {
-            runCatching {
-                val parsed = Json.parseToJsonElement(kvFile.readText(Charsets.UTF_8)).jsonObject
-                merged.putAll(parsed)
+        synchronized(kvLockFor(scriptDir)) {
+            val kvFile = File(scriptDir, KV_FILE_NAME)
+            val merged = LinkedHashMap<String, JsonElement>()
+            if (kvFile.isFile) {
+                runCatching {
+                    val parsed = Json.parseToJsonElement(kvFile.readText(Charsets.UTF_8)).jsonObject
+                    merged.putAll(parsed)
+                }.onFailure {
+                    Timber.w(it, "Corrupted script KV file %s, rebuilding clean snapshot", kvFile.path)
+                }
             }
-        }
-        mutator(merged)
-        val tmp = File(scriptDir, "$KV_FILE_NAME.tmp")
-        tmp.writeText(JsonObject(merged).toString(), Charsets.UTF_8)
-        if (!tmp.renameTo(kvFile)) {
-            kvFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-            tmp.delete()
+            mutator(merged)
+            val encoded = JsonObject(merged).toString()
+            val tmp = File(scriptDir, "$KV_FILE_NAME.tmp")
+            try {
+                tmp.writeText(encoded, Charsets.UTF_8)
+                if (!tmp.renameTo(kvFile)) {
+                    kvFile.writeText(encoded, Charsets.UTF_8)
+                    tmp.delete()
+                }
+            } catch (e: IOException) {
+                runCatching { tmp.delete() }
+                    .onFailure { Timber.w(it, "Failed to cleanup temp KV file %s", tmp.name) }
+                throw e
+            }
         }
     }
 
     companion object {
         const val KV_FILE_NAME = ".moonclicker_kv.json"
         private const val WEBHOOK_TIMEOUT_MS = 3_000
+        private val kvLocks = ConcurrentHashMap<String, Any>()
+
+        private fun kvLockFor(scriptDir: File): Any {
+            val key = runCatching { scriptDir.canonicalPath }.getOrDefault(scriptDir.absolutePath)
+            return kvLocks.computeIfAbsent(key) { Any() }
+        }
+
+        /** 回收异常中断遗留的 `.moonclicker_kv.json.tmp` 孤儿临时文件。 */
+        fun cleanupOrphanTemps(scriptDir: File): Int {
+            if (!scriptDir.isDirectory) return 0
+            synchronized(kvLockFor(scriptDir)) {
+                val tmp = File(scriptDir, "$KV_FILE_NAME.tmp")
+                if (!tmp.isFile) return 0
+                return if (runCatching { tmp.delete() }.getOrDefault(false)) 1 else 0
+            }
+        }
 
         fun defaultWebhookPost(url: String, jsonBody: String): Result<Int> = runCatching {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = WEBHOOK_TIMEOUT_MS
                 readTimeout = WEBHOOK_TIMEOUT_MS
+                instanceFollowRedirects = false
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }

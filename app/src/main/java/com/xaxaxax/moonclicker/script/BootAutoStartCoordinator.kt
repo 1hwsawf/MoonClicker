@@ -13,10 +13,13 @@ import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.overlay.FloatingControlService
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -108,7 +111,7 @@ class BootAutoStartCoordinator private constructor(
     private val _status = MutableStateFlow(BootAutoStartStatus())
     val status: StateFlow<BootAutoStartStatus> = _status.asStateFlow()
 
-    @Volatile
+    private val jobLock = Any()
     private var activeJob: Job? = null
 
     /**
@@ -120,18 +123,21 @@ class BootAutoStartCoordinator private constructor(
             Timber.i("BootAutoStartCoordinator skipped (disabled, reason=%s)", reason)
             return false
         }
-        activeJob?.cancel()
-        val job = scope.launch {
-            runSequence(reason)
+        synchronized(jobLock) {
+            activeJob?.cancel()
+            activeJob = scope.launch {
+                runSequence(reason)
+            }
         }
-        activeJob = job
         return true
     }
 
     /** 对称取消：立即中止正在进行的网络等待或启动流程。 */
     fun cancel(reason: String = "user_cancel") {
-        activeJob?.cancel()
-        activeJob = null
+        synchronized(jobLock) {
+            activeJob?.cancel()
+            activeJob = null
+        }
         updateStatus(BootAutoStartPhase.CANCELLED, "已取消开机自启（$reason）", null)
         val preferred = targetScriptIdProvider().takeIf { it.isNotBlank() }
         executor.recordLog(preferred, "BOOT_AUTO_START", "开机自启已取消（原因：$reason）")
@@ -146,13 +152,18 @@ class BootAutoStartCoordinator private constructor(
 
     private suspend fun runSequence(reason: String) {
         val preferredId = targetScriptIdProvider()
-        val resolvedEarly = executor.resolveTargetScript(preferredId)
+        val resolvedEarly = runCatching { executor.resolveTargetScript(preferredId) }
+            .onFailure { Timber.w(it, "BootAutoStart early resolveTargetScript failed") }
+            .getOrNull()
         val logScriptId = resolvedEarly?.first ?: preferredId.takeIf { it.isNotBlank() }
 
         // 第一步：无论网络是否就绪，先启动软件（满足“需要先启动软件”）
         updateStatus(BootAutoStartPhase.LAUNCHING_APP, "正在自动启动软件（触发源：$reason）", resolvedEarly?.second)
-        val launched = runCatching { executor.launchApp() }.getOrDefault(false)
+        val launched = runCatching { executor.launchApp() }
+            .onFailure { Timber.w(it, "BootAutoStart launchApp threw") }
+            .getOrDefault(false)
         runCatching { executor.ensureFloatingOverlayIfEnabled() }
+            .onFailure { Timber.w(it, "BootAutoStart ensureFloatingOverlayIfEnabled threw") }
         executor.recordLog(
             logScriptId,
             "BOOT_AUTO_START",
@@ -161,15 +172,27 @@ class BootAutoStartCoordinator private constructor(
 
         // 第二步：若开启网络检测门控，等待网络连接后才能运行脚本
         if (requireNetworkProvider()) {
-            if (!networkGate.isNetworkConnected()) {
+            val initiallyConnected = runCatching { networkGate.isNetworkConnected() }
+                .onFailure { Timber.w(it, "BootAutoStart isNetworkConnected threw") }
+                .getOrDefault(false)
+            if (!initiallyConnected) {
                 updateStatus(
                     BootAutoStartPhase.WAITING_FOR_NETWORK,
                     "软件已启动，暂未检测到网络连接，正在等待联网…",
                     resolvedEarly?.second,
                 )
                 executor.recordLog(logScriptId, "BOOT_AUTO_START", "软件已启动，当前无网络，等待网络连接后再运行脚本")
-                val connected = networkGate.awaitNetworkConnected()
-                if (!connected || !scope.isActive) {
+                val connected = try {
+                    networkGate.awaitNetworkConnected()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Timber.w(e, "BootAutoStart awaitNetworkConnected failed")
+                    updateStatus(BootAutoStartPhase.FAILED, "网络等待异常：${e.message ?: e.javaClass.simpleName}", resolvedEarly?.second)
+                    executor.recordLog(logScriptId, "BOOT_AUTO_START", "开机自启等待网络异常：${e.message ?: e.javaClass.simpleName}")
+                    return
+                }
+                if (!connected || !currentCoroutineContext().isActive) {
                     updateStatus(BootAutoStartPhase.CANCELLED, "等待网络已中止", resolvedEarly?.second)
                     return
                 }
@@ -180,7 +203,9 @@ class BootAutoStartCoordinator private constructor(
         }
 
         // 第三步：解析目标脚本、等待底层通道初始化并运行脚本
-        val resolved = executor.resolveTargetScript(targetScriptIdProvider())
+        val resolved = runCatching { executor.resolveTargetScript(targetScriptIdProvider()) }
+            .onFailure { Timber.w(it, "BootAutoStart resolveTargetScript failed") }
+            .getOrNull()
         if (resolved == null) {
             updateStatus(BootAutoStartPhase.FAILED, "未找到可运行的脚本，请先导入或创建脚本", null)
             executor.recordLog(logScriptId, "BOOT_AUTO_START", "开机自启失败：未找到任何可运行脚本")
@@ -188,9 +213,26 @@ class BootAutoStartCoordinator private constructor(
         }
         val (scriptId, scriptName) = resolved
         updateStatus(BootAutoStartPhase.STARTING_SCRIPT, "已检测到网络连接，正在启动脚本「$scriptName」", scriptName)
-        executor.awaitBackendReady()
+        try {
+            executor.awaitBackendReady()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Timber.w(e, "BootAutoStart awaitBackendReady threw")
+            val errMsg = e.message ?: e.javaClass.simpleName
+            updateStatus(BootAutoStartPhase.FAILED, "等待通道就绪异常：$errMsg", scriptName)
+            executor.recordLog(scriptId, "BOOT_AUTO_START", "开机自启等待通道就绪异常：$errMsg")
+            return
+        }
 
-        val startResult = executor.startScript(scriptId)
+        val startResult = try {
+            executor.startScript(scriptId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Timber.w(e, "BootAutoStart startScript threw for %s", scriptId)
+            Result.failure(e)
+        }
         startResult.onSuccess { msg ->
             updateStatus(BootAutoStartPhase.RUNNING, msg, scriptName)
             executor.recordLog(scriptId, "BOOT_AUTO_START", "开机自启成功：$msg")
@@ -256,49 +298,79 @@ internal class AndroidBootNetworkGate(
         } else {
             cm.activeNetworkInfo?.isConnected == true
         }
+    }.onFailure {
+        Timber.w(it, "AndroidBootNetworkGate isNetworkConnected failed")
     }.getOrDefault(false)
 
     override suspend fun awaitNetworkConnected(pollIntervalMs: Long): Boolean {
         if (isNetworkConnected()) return true
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         if (cm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-            while (!isNetworkConnected()) {
-                delay(pollIntervalMs.coerceAtLeast(500L))
-            }
-            return true
+            return awaitByPolling(pollIntervalMs)
         }
-        return suspendCancellableCoroutine { cont ->
-            val callback = object : ConnectivityManager.NetworkCallback() {
+        val callbackResult = suspendCancellableCoroutine<Boolean?> { cont ->
+            val resumed = AtomicBoolean(false)
+            lateinit var callback: ConnectivityManager.NetworkCallback
+
+            fun finish(value: Boolean?, shouldUnregister: Boolean) {
+                if (resumed.compareAndSet(false, true)) {
+                    if (shouldUnregister) {
+                        runCatching { cm.unregisterNetworkCallback(callback) }
+                            .onFailure { Timber.w(it, "Failed to unregister boot network callback") }
+                    }
+                    if (cont.isActive) {
+                        cont.resume(value)
+                    }
+                }
+            }
+
+            callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (isNetworkConnected() && cont.isActive) {
-                        runCatching { cm.unregisterNetworkCallback(this) }
-                        cont.resume(true)
+                    if (isNetworkConnected()) {
+                        finish(true, shouldUnregister = true)
                     }
                 }
 
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                    if (isNetworkConnected() && cont.isActive) {
-                        runCatching { cm.unregisterNetworkCallback(this) }
-                        cont.resume(true)
+                    if (isNetworkConnected()) {
+                        finish(true, shouldUnregister = true)
                     }
                 }
             }
+
             val registered = runCatching {
                 cm.registerDefaultNetworkCallback(callback)
                 true
+            }.onFailure {
+                Timber.w(it, "registerDefaultNetworkCallback failed, falling back to polling")
             }.getOrDefault(false)
 
+            if (!registered) {
+                // 回调注册失败时返回 null 立即切回轮询兜底，绝不永久挂起
+                finish(null, shouldUnregister = false)
+                return@suspendCancellableCoroutine
+            }
+
             cont.invokeOnCancellation {
-                if (registered) {
+                if (resumed.compareAndSet(false, true)) {
                     runCatching { cm.unregisterNetworkCallback(callback) }
+                        .onFailure { Timber.w(it, "Failed to unregister boot network callback on cancel") }
                 }
             }
             // 注册回调后再复查一次，避免竞态错过刚连上的网络
-            if (isNetworkConnected() && cont.isActive) {
-                if (registered) runCatching { cm.unregisterNetworkCallback(callback) }
-                cont.resume(true)
+            if (isNetworkConnected()) {
+                finish(true, shouldUnregister = true)
             }
         }
+        return callbackResult ?: awaitByPolling(pollIntervalMs)
+    }
+
+    private suspend fun awaitByPolling(pollIntervalMs: Long): Boolean {
+        val interval = pollIntervalMs.coerceAtLeast(500L)
+        while (currentCoroutineContext().isActive && !isNetworkConnected()) {
+            delay(interval)
+        }
+        return currentCoroutineContext().isActive
     }
 }
 
@@ -350,6 +422,7 @@ internal class AndroidBootAutoStartExecutor(
         withTimeoutOrNull(maxWaitMs) {
             while (isActive) {
                 runCatching { shizukuManager.refreshAccess() }
+                    .onFailure { Timber.w(it, "BootAutoStart refreshAccess failed") }
                 if (shizukuManager.statusFlow.value.isConnected) break
                 delay(1_000L)
             }

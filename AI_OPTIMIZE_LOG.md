@@ -1220,3 +1220,8 @@
 - **调度协调器容错闭环**：`ScheduleConflictCoordinator` 隔离 `resultNotifier` 异常并落盘日志，避免丢失 `autoStopAtMs`/重试态；`environmentProvider` 异常按条件未满足保守跳过；`port.start`/`stopAndAwait` 显式重抛 `CancellationException`，业务/IPC 异常统一转入失败重试与告警闭环。
 - **悬浮窗协调器对称治理**：`OverlayMirrorCoordinator` 新增带引用身份校验的对称 `unregisterScreenOffDismisser`、残留全屏状态应急恢复 `forceResetFullscreenState` 与 `Timber.w` 观测。
 - **验证**：新增 `CoordinatorResilienceTest` 3 项端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。
+
+### v1.1.112 (2026-12-25) — AUD-B26 生命周期钩子并发 KV 加固与开机自启网络等待防挂死
+- **生命周期钩子并发与安全加固**：`ScriptLifecycleHooks` 为 `mutateKv` 引入按目录粒度的并发互斥锁与失败 `.tmp` 清理，补齐 KV 与 `main.lua` 读取 `Timber.w` 观测及 `cleanupOrphanTemps` 对称清理；`defaultWebhookPost` 禁用自动 HTTP 重定向（`instanceFollowRedirects = false`）防 SSRF 与自定义请求头泄露。
+- **开机自启协调器状态收敛与防挂死**：`BootAutoStartCoordinator` 以 `jobLock` 保护 `trigger`/`cancel` 竞态、修正循环存活检查为 `currentCoroutineContext().isActive`，并将网络/后端/脚本启动的非取消异常统一收敛为 `FAILED` 状态与持久化日志；`AndroidBootNetworkGate` 通过 `AtomicBoolean` 消除双恢复竞态并在 `registerDefaultNetworkCallback` 失败时自动降级轮询兜底。
+- **验证**：新增 `LifecycleAndBootHardeningTest` 3 项端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。
