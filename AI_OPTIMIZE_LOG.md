@@ -4,6 +4,17 @@
 
 ## 已完成优化记录
 
+### 2026-12-26 07:22 (+09:00) — AUD-B35 (v1.1.121)
+- **【优先级】** P1 音量键急停防抖与脚本会话生命周期稳定性加固
+- **【改动摘要】** 加固 `VolumeKeyEmergencyStopper`（修复壁钟回拨导致急停被误拦截、钳制负数防抖、新增对称 `reset()` 与 `fromStorageId` 规范化）及 `ScriptSession`（`physicalMirrorHeldForScript` 升级为 `AtomicBoolean`+CAS、`pause`/`resume`/`togglePauseAll` 幂等防重复钩子、`stop`/`stopAll`/`stopAndAwait` 对称日志与单引擎异常隔离、`openFullscreen` 后台启动异常隔离、`observeRunCompletion` `try/finally` 保障显示校准注销、`preflightDisplay`/`launchRun` 透传 `CancellationException`、`openIntentUri` 拦截空白/控制字符）。版本递增至 `1.1.121` (`VERSION_CODE=123`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/VolumeKeyEmergencyStopper.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptSession.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptSessionAndStopperHardeningTest.kt`
+  - `version.properties`
+  - `AUDIT_BACKLOG.md`
+  - `AI_OPTIMIZE_LOG.md`
+
 ### 2026-12-26 06:33 (+09:00) — AUD-B34 (v1.1.120)
 - **【优先级】** P1 温控保护、通知隔离与系统广播稳定性加固
 - **【改动摘要】** 加固 `BatteryThermalGuard`（新增 `safeOverheatTempC` 对齐摘要与健康体检阈值、修复自动暂停期间低电量/过热原因演变未更新 `autoPausedReason` 缺陷、修复 `0.0°C` 识别与 `fromRawExtras` 越界电量钳制）、`ScriptStatusNotifier`（引入线程安全 `ScriptNotificationIdAllocator` 环形分配与槽位回收隔离各通知 ID 区间、补齐 `cancelAllRunning`/`cancelProtectionAlert` 与异常隔离）、`SystemHealthService`（重抛 `CancellationException` 与 `Timber.w` 日志）及 `ScriptScheduleReceiver`（隔离广播启动异常防崩溃）。版本递增至 `1.1.120` (`VERSION_CODE=122`)。

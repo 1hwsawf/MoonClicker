@@ -29,6 +29,7 @@ import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import com.xaxaxax.moonclicker.shizuku.VirtualDisplayReclaimer
 import com.xaxaxax.moonclicker.shizuku.createVirtualDisplay
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -54,6 +55,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -116,7 +118,7 @@ class ScriptSession @Inject constructor(
     private val runs = MutableStateFlow<Map<String, Run>>(emptyMap())
     private val startFailures = MutableStateFlow<Map<String, String>>(emptyMap())
     private var lastLaunched: Pair<Script, ScriptTarget>? = null
-    private var physicalMirrorHeldForScript = false
+    private val physicalMirrorHeldForScript = AtomicBoolean(false)
 
     /** 序列化啟動：檢查「這支腳本是否在跑」與啟動之間不能插進另一次啟動。 */
     private val startMutex = Mutex()
@@ -240,8 +242,7 @@ class ScriptSession @Inject constructor(
                 }
                 if (!running && holding) {
                     unregisterDisplayCalibrationListener()
-                    if (physicalMirrorHeldForScript) {
-                        physicalMirrorHeldForScript = false
+                    if (physicalMirrorHeldForScript.compareAndSet(true, false)) {
                         runCatching { shizukuManager.service?.releaseDisplayMirror(0) }
                             .onFailure { Timber.w(it, "Failed to release physical display mirror on script stop") }
                         displayReclaimer.releaseMirrorLease(0)
@@ -280,7 +281,9 @@ class ScriptSession @Inject constructor(
             DisplayPreflightChecker(ServiceDisplayPreflightPort(service))
                 .inspect(displayId = displayId, requireVision = requireVision)
         }
-        return result.getOrElse {
+        return result.getOrElse { err ->
+            if (err is CancellationException) throw err
+            Timber.w(err, "Display preflight failed for display=%d", displayId)
             DisplayPreflightResult(
                 ready = false,
                 displayId = displayId,
@@ -355,14 +358,13 @@ class ScriptSession @Inject constructor(
                 return@withService ScriptStartOutcome.Failed(preflight.message)
             }
             if (preflight.acquiredNewMirror) {
-                physicalMirrorHeldForScript = true
+                physicalMirrorHeldForScript.set(true)
                 displayReclaimer.recordMirrorLease(0, script.id)
             }
             logStore.appendSystem(script.id, "PREFLIGHT", preflight.message)
 
             fun releaseNewMirrorOnAbort() {
-                if (preflight.acquiredNewMirror) {
-                    physicalMirrorHeldForScript = false
+                if (preflight.acquiredNewMirror && physicalMirrorHeldForScript.compareAndSet(true, false)) {
                     runCatching { service.releaseDisplayMirror(0) }
                         .onFailure { Timber.w(it, "Failed to release physical display mirror on start abort") }
                     displayReclaimer.releaseMirrorLease(0)
@@ -418,7 +420,9 @@ class ScriptSession @Inject constructor(
             if (target.hasVision && settings.autoOpenFullscreen.value) openFullscreen(displayId)
             ScriptStartOutcome.Started
         }
-        return result.getOrElse {
+        return result.getOrElse { err ->
+            if (err is CancellationException) throw err
+            Timber.w(err, "Script start failed because backend service is unavailable: script=%s", script.id)
             val msg = "Shizuku service unavailable"
             runHistoryStore.recordStartFailure(script.id, script.name, -1, triggerSource, msg)
             ScriptStartOutcome.Failed(msg)
@@ -433,65 +437,78 @@ class ScriptSession @Inject constructor(
             val terminal = engine.state.map { it.runState }.first { st ->
                 st is EngineRunState.Finished || st is EngineRunState.Error || st is EngineRunState.Stopped
             }
-            val (reason, errSummary) = when (terminal) {
-                is EngineRunState.Finished -> RunExitReason.NORMAL to null
-                is EngineRunState.Error -> RunExitReason.CRASH to terminal.message
-                is EngineRunState.Stopped -> (pendingStopReasons.remove(scriptId) ?: RunExitReason.MANUAL_STOP) to null
-                else -> RunExitReason.MANUAL_STOP to null
-            }
-            if (terminal is EngineRunState.Error) {
-                val reportFile = crashLogManager.writeLuaError(
-                    scriptId = scriptId,
-                    scriptName = script.name,
-                    rawError = terminal.message,
-                    scriptDir = script.dir,
-                    displayId = displayId,
-                    appVersionName = BuildConfig.VERSION_NAME,
-                    appVersionCode = BuildConfig.VERSION_CODE,
-                )
-                if (reportFile != null) {
-                    logStore.appendSystem(scriptId, "CRASH", "已归档 Lua 异常报告: ${reportFile.name}")
+            try {
+                val (reason, errSummary) = when (terminal) {
+                    is EngineRunState.Finished -> RunExitReason.NORMAL to null
+                    is EngineRunState.Error -> RunExitReason.CRASH to terminal.message
+                    is EngineRunState.Stopped -> (pendingStopReasons.remove(scriptId) ?: RunExitReason.MANUAL_STOP) to null
+                    else -> RunExitReason.MANUAL_STOP to null
                 }
-            }
-            val finished = runHistoryStore.recordFinish(
-                scriptId = scriptId,
-                runId = runId,
-                exitReason = reason,
-                errorSummary = errSummary,
-            )
-            val durStr = finished?.let { ScriptRunHistoryFormatter.formatDuration(it.durationMs) } ?: "0s"
-            val suffix = errSummary?.let { " | $it" }.orEmpty()
-            logStore.appendSystem(scriptId, "SESSION", "脚本结束 (${reason.label}, 耗时 $durStr)$suffix")
-            val durationMs = finished?.durationMs ?: 0L
-            if (terminal is EngineRunState.Error) {
-                lifecycleHookDispatcher.dispatch(
+                if (terminal is EngineRunState.Error) {
+                    val reportFile = runCatching {
+                        crashLogManager.writeLuaError(
+                            scriptId = scriptId,
+                            scriptName = script.name,
+                            rawError = terminal.message,
+                            scriptDir = script.dir,
+                            displayId = displayId,
+                            appVersionName = BuildConfig.VERSION_NAME,
+                            appVersionCode = BuildConfig.VERSION_CODE,
+                        )
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        Timber.w(err, "Failed to write Lua crash report for script=%s", scriptId)
+                    }.getOrNull()
+                    if (reportFile != null) {
+                        logStore.appendSystem(scriptId, "CRASH", "已归档 Lua 异常报告: ${reportFile.name}")
+                    }
+                }
+                val finished = runCatching {
+                    runHistoryStore.recordFinish(
+                        scriptId = scriptId,
+                        runId = runId,
+                        exitReason = reason,
+                        errorSummary = errSummary,
+                    )
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Timber.w(err, "Failed to record run finish for script=%s runId=%s", scriptId, runId)
+                }.getOrNull()
+                val durStr = finished?.let { ScriptRunHistoryFormatter.formatDuration(it.durationMs) } ?: "0s"
+                val suffix = errSummary?.let { " | $it" }.orEmpty()
+                logStore.appendSystem(scriptId, "SESSION", "脚本结束 (${reason.label}, 耗时 $durStr)$suffix")
+                val durationMs = finished?.durationMs ?: 0L
+                if (terminal is EngineRunState.Error) {
+                    dispatchLifecycleHookSafely(
+                        LifecycleHookContext(
+                            scriptId = scriptId,
+                            scriptName = script.name,
+                            scriptDir = script.dir,
+                            event = LifecycleHookEvent.ON_ERROR,
+                            reason = reason.label,
+                            errorMessage = errSummary.orEmpty(),
+                            durationMs = durationMs,
+                        ),
+                    )
+                }
+                dispatchLifecycleHookSafely(
                     LifecycleHookContext(
                         scriptId = scriptId,
                         scriptName = script.name,
                         scriptDir = script.dir,
-                        event = LifecycleHookEvent.ON_ERROR,
+                        event = LifecycleHookEvent.ON_STOP,
                         reason = reason.label,
                         errorMessage = errSummary.orEmpty(),
                         durationMs = durationMs,
                     ),
                 )
-            }
-            lifecycleHookDispatcher.dispatch(
-                LifecycleHookContext(
-                    scriptId = scriptId,
-                    scriptName = script.name,
-                    scriptDir = script.dir,
-                    event = LifecycleHookEvent.ON_STOP,
-                    reason = reason.label,
-                    errorMessage = errSummary.orEmpty(),
-                    durationMs = durationMs,
-                ),
-            )
-            val stillRunningOnDisplay = runs.value.values.any {
-                it.script.id != scriptId && it.displayId == displayId && it.engine.isRunning
-            }
-            if (!stillRunningOnDisplay) {
-                calibrationCoordinator.unregisterDisplay(displayId)
+            } finally {
+                val stillRunningOnDisplay = runs.value.values.any {
+                    it.script.id != scriptId && it.displayId == displayId && it.engine.isRunning
+                }
+                if (!stillRunningOnDisplay) {
+                    calibrationCoordinator.unregisterDisplay(displayId)
+                }
             }
         }
     }
@@ -598,17 +615,29 @@ class ScriptSession @Inject constructor(
     fun stop(scriptId: String, reason: RunExitReason = RunExitReason.MANUAL_STOP) {
         pendingStopReasons[scriptId] = reason
         logStore.appendSystem(scriptId, "SESSION", "收到停止指令 (${reason.label})")
-        scope.launch { runs.value[scriptId]?.engine?.stop() }
+        scope.launch {
+            val run = runs.value[scriptId] ?: return@launch
+            stopEngineSafely(run)
+        }
     }
 
     fun stopAll(reason: RunExitReason = RunExitReason.MANUAL_STOP) {
-        runs.value.keys.forEach { pendingStopReasons[it] = reason }
-        scope.launch { runs.value.values.forEach { it.engine.stop() } }
+        val snapshot = runs.value.values.toList()
+        snapshot.forEach { run ->
+            pendingStopReasons[run.script.id] = reason
+            if (run.engine.isRunning) {
+                logStore.appendSystem(run.script.id, "SESSION", "收到全部停止指令 (${reason.label})")
+            }
+        }
+        scope.launch {
+            snapshot.forEach { run -> stopEngineSafely(run) }
+        }
     }
 
     fun pause(scriptId: String? = null) {
         runs.value.filterKeys { scriptId == null || it == scriptId }.values
-            .filter { it.engine.isRunning }.forEach { run ->
+            .filter { it.engine.isRunning && !it.engine.isPaused.value }
+            .forEach { run ->
                 run.engine.pause()
                 dispatchLifecycleHookAsync(run.script, LifecycleHookEvent.ON_PAUSE, reason = "已暂停")
             }
@@ -616,7 +645,8 @@ class ScriptSession @Inject constructor(
 
     fun resume(scriptId: String? = null) {
         runs.value.filterKeys { scriptId == null || it == scriptId }.values
-            .filter { it.engine.isRunning }.forEach { run ->
+            .filter { it.engine.isRunning && it.engine.isPaused.value }
+            .forEach { run ->
                 run.engine.resume()
                 dispatchLifecycleHookAsync(run.script, LifecycleHookEvent.ON_RESUME, reason = "已恢复")
             }
@@ -628,15 +658,31 @@ class ScriptSession @Inject constructor(
         val shouldPause = active.none { it.engine.isPaused.value }
         val event = if (shouldPause) LifecycleHookEvent.ON_PAUSE else LifecycleHookEvent.ON_RESUME
         val reason = if (shouldPause) "已暂停" else "已恢复"
-        active.forEach { run ->
+        active.filter { it.engine.isPaused.value != shouldPause }.forEach { run ->
             run.engine.setPaused(shouldPause)
             dispatchLifecycleHookAsync(run.script, event, reason = reason)
         }
     }
 
+    private suspend fun stopEngineSafely(run: Run) {
+        runCatching { run.engine.stop() }
+            .onFailure { err ->
+                if (err is CancellationException) throw err
+                Timber.w(err, "Failed to stop script engine: script=%s", run.script.id)
+            }
+    }
+
+    private suspend fun dispatchLifecycleHookSafely(ctx: LifecycleHookContext) {
+        runCatching { lifecycleHookDispatcher.dispatch(ctx) }
+            .onFailure { err ->
+                if (err is CancellationException) throw err
+                Timber.w(err, "Lifecycle hook %s failed for script=%s", ctx.event.name, ctx.scriptId)
+            }
+    }
+
     private fun dispatchLifecycleHookAsync(script: Script, event: LifecycleHookEvent, reason: String) {
         scope.launch {
-            lifecycleHookDispatcher.dispatch(
+            dispatchLifecycleHookSafely(
                 LifecycleHookContext(
                     scriptId = script.id,
                     scriptName = script.name,
@@ -670,11 +716,15 @@ class ScriptSession @Inject constructor(
         reason: RunExitReason = RunExitReason.MANUAL_STOP,
     ) {
         val targets = runs.value.filterKeys { scriptId == null || it == scriptId }
-        if (targets.keys.none(::isRunning)) return
-        targets.keys.forEach { pendingStopReasons[it] = reason }
-        targets.values.forEach { it.engine.stop() }
-        withTimeoutOrNull(timeoutMs) {
-            states.first { map -> targets.keys.none { map[it]?.isRunning == true } }
+        val activeTargets = targets.filterKeys(::isRunning)
+        if (activeTargets.isEmpty()) return
+        activeTargets.keys.forEach { id ->
+            pendingStopReasons[id] = reason
+            logStore.appendSystem(id, "SESSION", "收到停止指令 (${reason.label})")
+        }
+        activeTargets.values.forEach { run -> stopEngineSafely(run) }
+        withTimeoutOrNull(timeoutMs.coerceAtLeast(0L)) {
+            states.first { map -> activeTargets.keys.none { map[it]?.isRunning == true } }
         }
     }
 
@@ -774,24 +824,39 @@ class ScriptSession @Inject constructor(
             info.densityDpi == config.densityDpi
     }
 
-    private fun openFullscreen(displayId: Int) {
-        context.startActivity(
-            Intent(context, FullscreenDisplayActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .putExtra("displayId", displayId)
-        )
-    }
+    internal fun openFullscreen(displayId: Int): Boolean =
+        runCatching {
+            context.startActivity(
+                Intent(context, FullscreenDisplayActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra("displayId", displayId),
+            )
+            true
+        }.onFailure { err ->
+            Timber.w(err, "Failed to auto-open FullscreenDisplayActivity for display=%d", displayId)
+        }.getOrDefault(false)
 
     private fun openUri(uri: String) = context.openIntentUri(uri)
 }
 
+internal fun isSafeIntentUri(uri: String): Boolean {
+    val trimmed = uri.trim()
+    if (trimmed.isEmpty()) return false
+    if (trimmed.any { it == '\r' || it == '\n' || it == '\u0000' }) return false
+    return true
+}
+
 /** Lua `device.open_uri` 的實作。 */
 internal fun Context.openIntentUri(uri: String) {
+    if (!isSafeIntentUri(uri)) {
+        Timber.w("device.open_uri rejected blank or control-char uri")
+        return
+    }
     try {
-        val intent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)
+        val intent = Intent.parseUri(uri.trim(), Intent.URI_INTENT_SCHEME)
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         startActivity(intent)
     } catch (e: Exception) {
-        Timber.e(e, "device.open_uri failed for $uri")
+        Timber.e(e, "device.open_uri failed for %s", uri)
     }
 }
