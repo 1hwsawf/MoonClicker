@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import timber.log.Timber
 import java.io.File
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -24,6 +25,8 @@ class ScriptStore @Inject constructor(
     val root: File
         get() = File(context.getExternalFilesDir(null), ROOT_DIR_NAME).also { it.mkdirs() }
 
+    private val writeLock = Any()
+
     private val _scripts = MutableStateFlow<List<Script>>(emptyList())
     val scripts: StateFlow<List<Script>> = _scripts.asStateFlow()
 
@@ -31,6 +34,7 @@ class ScriptStore @Inject constructor(
     val sourceRevision: StateFlow<Long> = _sourceRevision.asStateFlow()
 
     init {
+        ScriptArchive.cleanupOrphanStagingDirs(root)
         refresh()
     }
 
@@ -44,39 +48,94 @@ class ScriptStore @Inject constructor(
         _scripts.value.firstOrNull { it.uniqueId == uniqueId }
 
     /** 讀 `main.lua`。讀不到就回 null——UI 需要能區分「空腳本」與「檔案不見了」。 */
-    fun readSource(script: Script): String? =
-        runCatching { script.mainFile.readText() }.getOrNull()
+    fun readSource(script: Script): String? {
+        if (!script.mainFile.isFile) return null
+        return runCatching { script.mainFile.readText(Charsets.UTF_8) }
+            .onFailure { Timber.w(it, "Could not read ${script.mainFile.path}") }
+            .getOrNull()
+    }
 
-    /** 寫回 `main.lua` 並通知觀察者重新讀取。 */
-    fun writeSource(script: Script, content: String): Boolean = runCatching {
-        script.mainFile.writeText(content, Charsets.UTF_8)
-        _sourceRevision.value += 1L
-        true
-    }.onFailure { Timber.w(it, "Could not write ${script.mainFile.path}") }.getOrDefault(false)
+    /** 原子寫回 `main.lua` 並通知觀察者重新讀取，避免異常中斷導致腳本截斷。 */
+    fun writeSource(script: Script, content: String): Boolean = synchronized(writeLock) {
+        runCatching {
+            writeTextAtomically(script.mainFile, content)
+            _sourceRevision.value += 1L
+            true
+        }.onFailure { Timber.w(it, "Could not write ${script.mainFile.path}") }.getOrDefault(false)
+    }
 
     /** 外部（如 MCP 或統一倉儲層）修改 `main.lua` 後主動觸發 UI 重新載入。 */
     fun notifySourceChanged() {
         _sourceRevision.value += 1L
     }
 
-    /** 腳本資料夾裡的圖片，也就是 `vision` 用得到的模板。 */
-    fun templates(script: Script): List<File> =
-        script.dir.walkTopDown()
+    /** 腳本資料夾裡的圖片，也就是 `vision` 用得到的模板（防符號連結越界）。 */
+    fun templates(script: Script): List<File> {
+        val rootPath = script.dir.canonicalFile.toPath()
+        return script.dir.walkTopDown()
             .maxDepth(TEMPLATE_SCAN_DEPTH)
-            .filter { it.isFile && it.extension.lowercase() in IMAGE_EXTENSIONS }
+            .filter { file ->
+                if (!file.isFile || file.extension.lowercase() !in IMAGE_EXTENSIONS) return@filter false
+                runCatching { file.canonicalFile.toPath().startsWith(rootPath) }.getOrDefault(false)
+            }
             .sortedBy { it.name }
             .toList()
+    }
 
     fun delete(script: Script): Boolean {
-        val deleted = script.dir.deleteRecursively()
+        val deleted = safeDeleteScriptDir(root, script.dir)
         refresh()
         return deleted
     }
 
     companion object {
         const val ROOT_DIR_NAME = "scripts"
+        private const val TMP_SUFFIX = ".tmp"
         private const val TEMPLATE_SCAN_DEPTH = 3
         private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
+
+        /** 原子寫入 UTF-8 文本到目標檔案，失敗時自動清理殘留 `.tmp`。 */
+        fun writeTextAtomically(target: File, content: String) {
+            val parent = target.parentFile ?: throw IOException("Missing parent directory for ${target.path}")
+            parent.mkdirs()
+            val tmp = File(parent, "${target.name}$TMP_SUFFIX")
+            try {
+                tmp.writeText(content, Charsets.UTF_8)
+                if (tmp.renameTo(target)) return
+                if (target.exists() && !target.delete()) {
+                    throw IOException("Failed to replace ${target.name}")
+                }
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    if (!tmp.delete()) {
+                        Timber.w("Failed to delete tmp file after fallback copy: %s", tmp.name)
+                    }
+                }
+            } catch (e: IOException) {
+                if (tmp.exists() && !tmp.delete()) {
+                    Timber.w("Failed to delete leftover tmp file: %s", tmp.name)
+                }
+                throw e
+            }
+        }
+
+        /**
+         * 經由 [SafePath] 驗證後安全刪除腳本目錄，防止異常路徑越界刪除 [root] 本身或外部目錄。
+         */
+        fun safeDeleteScriptDir(root: File, scriptDir: File): Boolean {
+            val resolved = SafePath.resolve(root, scriptDir.name) ?: run {
+                Timber.w("Refusing to delete script dir outside root: %s", scriptDir.path)
+                return false
+            }
+            val rootCanonical = runCatching { root.canonicalFile }.getOrNull() ?: return false
+            val targetCanonical = runCatching { scriptDir.canonicalFile }.getOrNull() ?: return false
+            val resolvedCanonical = runCatching { resolved.canonicalFile }.getOrNull() ?: return false
+            if (targetCanonical == rootCanonical || targetCanonical != resolvedCanonical) {
+                Timber.w("Refusing to delete script dir failing boundary check: %s", scriptDir.path)
+                return false
+            }
+            return targetCanonical.deleteRecursively()
+        }
 
         /**
          * 純函式，好在 JVM 測試裡直接餵一個暫存目錄進來。
@@ -92,7 +151,7 @@ class ScriptStore @Inject constructor(
                 if (!File(dir, Script.MAIN_FILE).isFile) return@mapNotNull null
                 val metaFile = File(dir, Script.META_FILE)
                 val metaJson = if (metaFile.isFile) {
-                    runCatching { metaFile.readText() }
+                    runCatching { metaFile.readText(Charsets.UTF_8) }
                         .onFailure { Timber.w(it, "Could not read ${metaFile.path}") }
                         .getOrNull()
                 } else {

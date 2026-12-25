@@ -1,6 +1,7 @@
 package com.xaxaxax.moonclicker.script
 
 import kotlinx.serialization.json.Json
+import timber.log.Timber
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -36,6 +37,8 @@ object ScriptArchive {
     /** zip bomb 的粗略上限——腳本是幾個 .lua 加幾張截圖，正常不會接近這個量級。 */
     private const val MAX_ENTRIES = 2_000
     private const val MAX_TOTAL_BYTES = 200L * 1024 * 1024
+    private const val IMPORT_STAGING_PREFIX = ".import-"
+    private const val DEFAULT_ORPHAN_STAGING_AGE_MS = 60L * 60L * 1000L
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -50,33 +53,40 @@ object ScriptArchive {
      * （見 issue #103：使用者可能是刻意要對齊外部工具，系統偷改值只會讓兩邊對不上）。
      */
     fun import(input: InputStream, root: File, suggestedName: String, checkSyntax: Boolean = true): ImportResult {
-        val stagingDir = File(root, ".import-${UUID.randomUUID()}")
+        val stagingDir = File(root, "$IMPORT_STAGING_PREFIX${UUID.randomUUID()}")
         stagingDir.deleteRecursively()
         if (!stagingDir.mkdirs()) return ImportResult.Failed("Failed to create staging directory")
 
-        val contentRoot = when (val extracted = extractZip(input, stagingDir)) {
-            is ExtractResult.Failed -> {
-                stagingDir.deleteRecursively()
-                return ImportResult.Failed(extracted.reason)
+        var keepStagingForConflict = false
+        try {
+            val contentRoot = when (val extracted = extractZip(input, stagingDir)) {
+                is ExtractResult.Failed -> return ImportResult.Failed(extracted.reason)
+                is ExtractResult.Success -> extracted.contentRoot
             }
-            is ExtractResult.Success -> extracted.contentRoot
-        }
 
-        if (checkSyntax) {
-            val syntaxResult = LuaSyntaxChecker.checkDirectory(contentRoot)
-            if (syntaxResult is LuaSyntaxResult.Invalid) {
+            if (checkSyntax) {
+                val syntaxResult = LuaSyntaxChecker.checkDirectory(contentRoot)
+                if (syntaxResult is LuaSyntaxResult.Invalid) {
+                    return ImportResult.Failed("Lua 语法预检失败: ${syntaxResult.formatSummary()}")
+                }
+            }
+
+            val uniqueId = ensureUniqueId(contentRoot)
+            findScriptByUniqueId(root, uniqueId)?.let { existingDir ->
+                keepStagingForConflict = true
+                return ImportResult.Conflict(existingDir, uniqueId, stagingDir, contentRoot)
+            }
+
+            val destination = File(root, uniqueFolderName(root, sanitizeId(suggestedName)))
+            return moveToDestination(contentRoot, destination, stagingDir)
+        } catch (e: Throwable) {
+            Timber.w(e, "Unexpected failure during script archive import: %s", suggestedName)
+            return ImportResult.Failed(e.message ?: "Failed to import archive")
+        } finally {
+            if (!keepStagingForConflict && stagingDir.exists()) {
                 stagingDir.deleteRecursively()
-                return ImportResult.Failed("Lua 语法预检失败: ${syntaxResult.formatSummary()}")
             }
         }
-
-        val uniqueId = ensureUniqueId(contentRoot)
-        findScriptByUniqueId(root, uniqueId)?.let { existingDir ->
-            return ImportResult.Conflict(existingDir, uniqueId, stagingDir, contentRoot)
-        }
-
-        val destination = File(root, uniqueFolderName(root, sanitizeId(suggestedName)))
-        return moveToDestination(contentRoot, destination, stagingDir)
     }
 
     /**
@@ -92,6 +102,31 @@ object ScriptArchive {
         return moveToDestination(conflict.contentRoot, conflict.existingDir, conflict.stagingDir)
     }
 
+    /**
+     * 清理 [root] 下因進程中斷或未處理衝突殘留的過期 `.import-*` 暫存目錄，返回清理數量。
+     */
+    fun cleanupOrphanStagingDirs(
+        root: File,
+        maxAgeMs: Long = DEFAULT_ORPHAN_STAGING_AGE_MS,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int {
+        if (!root.isDirectory) return 0
+        var removed = 0
+        root.listFiles()
+            ?.filter { it.isDirectory && it.name.startsWith(IMPORT_STAGING_PREFIX) }
+            ?.forEach { dir ->
+                val ageMs = nowMs - dir.lastModified()
+                if (maxAgeMs <= 0L || ageMs >= maxAgeMs) {
+                    if (dir.deleteRecursively()) {
+                        removed++
+                    } else {
+                        Timber.w("Failed to delete orphan import staging dir: %s", dir.name)
+                    }
+                }
+            }
+        return removed
+    }
+
     private sealed interface ExtractResult {
         data class Success(val contentRoot: File) : ExtractResult
         data class Failed(val reason: String) : ExtractResult
@@ -105,32 +140,35 @@ object ScriptArchive {
             ZipInputStream(input).use { zip ->
                 var entry: ZipEntry? = zip.nextEntry
                 while (entry != null) {
-                    if (++entries > MAX_ENTRIES) {
-                        return ExtractResult.Failed("Archive contains too many entries (exceeds $MAX_ENTRIES)")
-                    }
+                    try {
+                        if (++entries > MAX_ENTRIES) {
+                            return ExtractResult.Failed("Archive contains too many entries (exceeds $MAX_ENTRIES)")
+                        }
 
-                    // SafePath 把 `..` 解掉，逃出目標目錄的 entry 在這裡被擋下（zip slip）。
-                    val target = SafePath.resolve(stagingDir, entry.name)
-                        ?: return ExtractResult.Failed("Archive contains insecure path: ${entry.name}")
+                        // SafePath 把 `..` 解掉，逃出目標目錄的 entry 在這裡被擋下（zip slip）。
+                        val target = SafePath.resolve(stagingDir, entry.name)
+                            ?: return ExtractResult.Failed("Archive contains insecure path: ${entry.name}")
 
-                    if (entry.isDirectory) {
-                        target.mkdirs()
-                    } else {
-                        target.parentFile?.mkdirs()
-                        target.outputStream().use { out ->
-                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                            while (true) {
-                                val read = zip.read(buffer)
-                                if (read <= 0) break
-                                totalBytes += read
-                                if (totalBytes > MAX_TOTAL_BYTES) {
-                                    return ExtractResult.Failed("Extracted archive size is too large")
+                        if (entry.isDirectory) {
+                            target.mkdirs()
+                        } else {
+                            target.parentFile?.mkdirs()
+                            target.outputStream().use { out ->
+                                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                                while (true) {
+                                    val read = zip.read(buffer)
+                                    if (read <= 0) break
+                                    totalBytes += read
+                                    if (totalBytes > MAX_TOTAL_BYTES) {
+                                        return ExtractResult.Failed("Extracted archive size is too large")
+                                    }
+                                    out.write(buffer, 0, read)
                                 }
-                                out.write(buffer, 0, read)
                             }
                         }
+                    } finally {
+                        runCatching { zip.closeEntry() }
                     }
-                    zip.closeEntry()
                     entry = zip.nextEntry
                 }
             }
@@ -139,6 +177,7 @@ object ScriptArchive {
                 ?: return ExtractResult.Failed("Archive missing ${Script.MAIN_FILE}")
             return ExtractResult.Success(contentRoot)
         } catch (e: IOException) {
+            Timber.w(e, "Failed to extract script archive into %s", stagingDir.name)
             return ExtractResult.Failed(e.message ?: "Failed to read archive")
         }
     }
@@ -155,22 +194,29 @@ object ScriptArchive {
             )
             ImportResult.Imported(committed.dir)
         } catch (e: Throwable) {
+            Timber.w(e, "Failed to commit imported script archive to %s", destination.name)
             ImportResult.Failed(e.message ?: "Failed to install archive")
         } finally {
             stagingDir.deleteRecursively()
         }
     }
 
-    /** 把腳本資料夾寫成 zip。 */
+    /** 把腳本資料夾寫成 zip（過濾 `.tmp` 臨時檔並阻止符號連結越界匯出）。 */
     fun export(script: Script, output: OutputStream) {
+        val rootPath = script.dir.canonicalFile.toPath()
         ZipOutputStream(output).use { zip ->
             script.dir.walkTopDown()
-                .filter { it.isFile }
+                .filter { it.isFile && !it.name.endsWith(".tmp", ignoreCase = true) }
                 .forEach { file ->
-                    val relative = file.relativeTo(script.dir).invariantSeparatorsPath
+                    val canonicalPath = runCatching { file.canonicalFile.toPath() }.getOrNull() ?: return@forEach
+                    if (!canonicalPath.startsWith(rootPath)) return@forEach
+                    val relative = rootPath.relativize(canonicalPath).toString().replace('\\', '/')
                     zip.putNextEntry(ZipEntry(relative))
-                    file.inputStream().use { it.copyTo(zip) }
-                    zip.closeEntry()
+                    try {
+                        file.inputStream().use { it.copyTo(zip) }
+                    } finally {
+                        zip.closeEntry()
+                    }
                 }
         }
     }
@@ -201,14 +247,17 @@ object ScriptArchive {
         return "$base-$index"
     }
 
-    /** 讀 [contentRoot] 的 `script.json`，缺 `uniqueId`（或格式不符）就產生一個並寫回去。 */
+    /** 讀 [contentRoot] 的 `script.json`，缺 `uniqueId`（或格式不符）就產生一個並原子寫回去。 */
     private fun ensureUniqueId(contentRoot: File): String {
         val metaFile = File(contentRoot, Script.META_FILE)
         val existingMeta = readMeta(metaFile)
         existingMeta?.uniqueId?.takeIf { Script.UNIQUE_ID_PATTERN.matches(it) }?.let { return it }
 
         val generated = UUID.randomUUID().toString().take(8)
-        metaFile.writeText(json.encodeToString((existingMeta ?: ScriptMeta()).copy(uniqueId = generated)))
+        ScriptStore.writeTextAtomically(
+            metaFile,
+            json.encodeToString((existingMeta ?: ScriptMeta()).copy(uniqueId = generated)),
+        )
         return generated
     }
 
@@ -220,7 +269,13 @@ object ScriptArchive {
 
     private fun readMeta(metaFile: File): ScriptMeta? {
         if (!metaFile.isFile) return null
-        val text = runCatching { metaFile.readText() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
-        return runCatching { json.decodeFromString<ScriptMeta>(text) }.getOrNull()
+        val text = runCatching { metaFile.readText(Charsets.UTF_8) }
+            .onFailure { Timber.w(it, "Failed to read script metadata: %s", metaFile.path) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        return runCatching { json.decodeFromString<ScriptMeta>(text) }
+            .onFailure { Timber.w(it, "Failed to decode script metadata: %s", metaFile.path) }
+            .getOrNull()
     }
 }

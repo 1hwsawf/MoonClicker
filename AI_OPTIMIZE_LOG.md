@@ -1167,3 +1167,11 @@
   - 加固 `ScriptVariableRepository`：引入 `ioLock` 消除 UI/MCP 并发修改 `main.lua` 竞态，升级为 `main.lua.tmp` 原子落盘并补齐 `Timber.w` 日志与 `cleanupOrphanTemps()`。
   - 新增 `TemplateAndVariableStoreSecurityTest` 3 项安全/并发/原子性契约单测。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
+
+### 2026-12-25 13:55 (+09:00) — v1.1.104 (VERSION_CODE=106) [AUD-B18]
+- **目标**：深度审计新登记并闭环 `AUDIT_BACKLOG.md` **AUD-B18 [P1] 脚本仓库原子落盘/边界安全删除与 ZIP 导入导出防泄露清理闭环**。
+- **交付内容**：
+  - 加固 `ScriptStore`：`writeSource` 接入 `writeLock` 与 `writeTextAtomically` 原子写盘（失败自动清理 `.tmp`）；`readSource` 补齐 `Timber.w` 观测；`templates()` 过滤符号链接越界；`delete` 经 `safeDeleteScriptDir`（`SafePath` + 规范路径边界校验）防止误删 `root` 或越界目录；`init` 自动调用 `ScriptArchive.cleanupOrphanStagingDirs(root)` 回收过期孤儿暂存。
+  - 加固 `ScriptArchive`：`extractZip` 以 `try/finally` 保障每次循环均调用 `zip.closeEntry()`；`import` 异常出口强制回收 `stagingDir` 防泄露；`ensureUniqueId` 原子写盘 `script.json`；`export` 过滤 `*.tmp` 临时文件并拦截越界符号链接；补齐 `readMeta`/`moveToDestination` 的 `Timber.w` 日志并新增 `cleanupOrphanStagingDirs()`。
+  - 新增 `ScriptStoreAndArchiveSecurityTest` 3 项安全/原子性/孤儿清理契约单测。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁全量通过。
