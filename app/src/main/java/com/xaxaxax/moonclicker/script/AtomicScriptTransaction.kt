@@ -24,20 +24,34 @@ object DownloadPayloadVerifier {
     /**
      * 校验下载负载的非空性、预期字节长度与可选 SHA-256 摘要，防止半包/截断/损坏包落盘。
      */
+    const val DEFAULT_MAX_PAYLOAD_BYTES: Long = 64L * 1024L * 1024L
+
     fun verifyPayload(
         bytes: ByteArray,
         expectedSizeBytes: Long? = null,
         expectedSha256: String? = null,
         label: String = "payload",
+        maxPayloadBytes: Long = DEFAULT_MAX_PAYLOAD_BYTES,
     ) {
         if (bytes.isEmpty()) {
             throw IOException("$label 校验失败: 内容为空")
         }
+        if (maxPayloadBytes > 0L && bytes.size.toLong() > maxPayloadBytes) {
+            throw IOException("$label 校验失败: 体积 ${bytes.size} 字节超过安全上限 ($maxPayloadBytes 字节)")
+        }
         if (expectedSizeBytes != null && expectedSizeBytes >= 0L && bytes.size.toLong() != expectedSizeBytes) {
             throw IOException("$label 断点校验失败: 预期 $expectedSizeBytes 字节，实际 ${bytes.size} 字节")
         }
-        val cleanSha = expectedSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-        if (cleanSha != null) {
+        val rawSha = expectedSha256?.trim()?.takeIf { it.isNotEmpty() }
+        if (rawSha != null) {
+            val cleanSha = if (rawSha.startsWith("sha256:", ignoreCase = true)) {
+                rawSha.substring("sha256:".length).trim().lowercase()
+            } else {
+                rawSha.lowercase()
+            }
+            if (cleanSha.isEmpty()) {
+                throw IOException("$label 摘要校验失败: SHA-256 声明为空")
+            }
             val actual = sha256Hex(bytes)
             if (actual != cleanSha) {
                 throw IOException("$label 摘要校验失败: 预期 SHA-256=$cleanSha，实际 $actual")

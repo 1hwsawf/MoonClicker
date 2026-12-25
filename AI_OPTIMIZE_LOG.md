@@ -4,6 +4,17 @@
 
 ## 已完成优化记录
 
+### 2026-12-26 05:37 (+09:00) — AUD-B33 (v1.1.119)
+- **【优先级】** P1 远程订阅安全与可靠性加固
+- **【改动摘要】** 加固 `ScriptSubscriptionManager` 与 `DownloadPayloadVerifier`：引入 `stateLock` 消除订阅配置并发竞态并对称清理 `script_subscriptions.json.tmp`；全链路强制 `requireHttpUrl` 拦截 manifest/Atom 危险协议与 CRLF 注入；`defaultHttpFetcher` 升级 `64MB` 头/流有界读取与 `4KB` 错误体截断；修复 `importFromUrl`/`fetchWithDefaultFeedFallback` 吞没 `CancellationException` 问题并补齐 Atom 订阅增量跳过与 diff 汇总；`DownloadPayloadVerifier.verifyPayload` 新增体积上限与 `sha256:` 前缀规范化。版本递增至 `1.1.119` (`VERSION_CODE=121`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/ScriptSubscriptionManager.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/script/AtomicScriptTransaction.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/script/ScriptSubscriptionHardeningTest.kt`
+  - `version.properties`
+  - `AUDIT_BACKLOG.md`
+  - `AI_OPTIMIZE_LOG.md`
+
 ### 2026-12-21 22:28 (+09:00)
 - **【时间】** 2026-12-21 22:28 (+09:00)
 - **【优先级】** P0 稳定性与防崩溃

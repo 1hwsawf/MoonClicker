@@ -2,6 +2,7 @@ package com.xaxaxax.moonclicker.script
 
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,8 +20,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import timber.log.Timber
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -111,6 +114,8 @@ class ScriptSubscriptionManager internal constructor(
         File(storageFile.parentFile ?: scriptsRoot, "script_snapshots"),
     )
 
+    private val stateLock = Any()
+
     private val _subscriptions = MutableStateFlow<List<ScriptSubscription>>(emptyList())
     val subscriptions: StateFlow<List<ScriptSubscription>> = _subscriptions.asStateFlow()
 
@@ -188,6 +193,10 @@ class ScriptSubscriptionManager internal constructor(
         if (cleanedTemps > 0) {
             logEvent("RECOVERY", "已清理 $cleanedTemps 个快照遗留临时文件")
         }
+        val cleanedStorageTmp = cleanupOrphanStorageTemp()
+        if (cleanedStorageTmp) {
+            logEvent("RECOVERY", "已清理订阅配置遗留临时文件 ${storageFile.name}.tmp")
+        }
         return records
     }
 
@@ -196,11 +205,26 @@ class ScriptSubscriptionManager internal constructor(
         load()
     }
 
-    private fun load() {
+    /** 对称清理中断遗留的 `script_subscriptions.json.tmp` 临时文件。 */
+    fun cleanupOrphanStorageTemp(): Boolean = synchronized(stateLock) {
+        val parent = storageFile.parentFile ?: return@synchronized false
+        val tmp = File(parent, "${storageFile.name}.tmp")
+        if (tmp.isFile) {
+            val deleted = tmp.delete()
+            if (!deleted) {
+                Timber.w("Failed to delete orphan subscription temp file: %s", tmp.name)
+            }
+            deleted
+        } else {
+            false
+        }
+    }
+
+    private fun load() = synchronized(stateLock) {
         val file = storageFile
         if (!file.isFile) {
-            save(listOf(defaultSubscription()))
-            return
+            saveLocked(listOf(defaultSubscription()))
+            return@synchronized
         }
         runCatching {
             val loaded = json.decodeFromString<List<ScriptSubscription>>(file.readText())
@@ -213,19 +237,19 @@ class ScriptSubscriptionManager internal constructor(
                     sub
                 }
             }
-            if (migrated) save(normalized) else _subscriptions.value = normalized
+            if (migrated) saveLocked(normalized) else _subscriptions.value = normalized
         }.onFailure {
             Timber.w(it, "Failed to load script_subscriptions.json")
             logEvent("LOAD_ERROR", "订阅配置损坏，已重置为默认源: ${it.message}")
-            save(listOf(defaultSubscription()))
+            saveLocked(listOf(defaultSubscription()))
         }
     }
 
-    private fun save(list: List<ScriptSubscription>) {
+    private fun saveLocked(list: List<ScriptSubscription>) {
         _subscriptions.value = list
+        val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
         runCatching {
             storageFile.parentFile?.mkdirs()
-            val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
             val serialized = json.encodeToString(list)
             tmp.writeText(serialized, Charsets.UTF_8)
             if (!tmp.renameTo(storageFile)) {
@@ -233,6 +257,7 @@ class ScriptSubscriptionManager internal constructor(
                 tmp.delete()
             }
         }.onFailure {
+            tmp.delete()
             Timber.w(it, "Failed to save script_subscriptions.json")
             logEvent("SAVE_ERROR", "保存订阅配置失败: ${it.message}")
         }
@@ -245,10 +270,10 @@ class ScriptSubscriptionManager internal constructor(
         rollbackCount: Int = 0,
         skippedCount: Int = 0,
         changelog: String? = null,
-    ) {
+    ) = synchronized(stateLock) {
         val current = _subscriptions.value
-        if (current.none { it.id == id }) return
-        save(
+        if (current.none { it.id == id }) return@synchronized
+        saveLocked(
             current.map { sub ->
                 if (sub.id == id) {
                     sub.copy(
@@ -273,21 +298,25 @@ class ScriptSubscriptionManager internal constructor(
     ): Pair<ScriptSubscription, UrlImportSummary> {
         val cleanUrl = requireHttpUrl(url)
         val displayName = name.trim().ifEmpty { inferNameFromUrl(cleanUrl) }
-        val existing = _subscriptions.value.firstOrNull {
-            it.url.trimEnd('/').equals(cleanUrl.trimEnd('/'), ignoreCase = true)
+        val (sub, isUpdate) = synchronized(stateLock) {
+            val current = _subscriptions.value
+            val existing = current.firstOrNull {
+                it.url.trimEnd('/').equals(cleanUrl.trimEnd('/'), ignoreCase = true)
+            }
+            val next = existing?.copy(name = displayName) ?: ScriptSubscription(
+                name = displayName,
+                url = cleanUrl,
+            )
+            val updatedList = if (existing != null) {
+                current.map { if (it.id == existing.id) next else it }
+            } else {
+                current + next
+            }
+            saveLocked(updatedList)
+            next to (existing != null)
         }
-        val sub = existing?.copy(name = displayName) ?: ScriptSubscription(
-            name = displayName,
-            url = cleanUrl,
-        )
-        val updatedList = if (existing != null) {
-            _subscriptions.value.map { if (it.id == existing.id) sub else it }
-        } else {
-            _subscriptions.value + sub
-        }
-        save(updatedList)
         logEvent(
-            if (existing != null) "SUB_UPDATE" else "SUB_ADD",
+            if (isUpdate) "SUB_UPDATE" else "SUB_ADD",
             "${sub.name} (id=${sub.id}, url=${sub.url}, syncNow=$syncNow)",
         )
         val summary = if (syncNow) {
@@ -301,8 +330,12 @@ class ScriptSubscriptionManager internal constructor(
 
     fun removeSubscription(id: String): Boolean {
         val cleanId = id.trim()
-        val existing = _subscriptions.value.firstOrNull { it.id == cleanId } ?: return false
-        save(_subscriptions.value.filterNot { it.id == cleanId })
+        val existing = synchronized(stateLock) {
+            val current = _subscriptions.value
+            val target = current.firstOrNull { it.id == cleanId } ?: return false
+            saveLocked(current.filterNot { it.id == cleanId })
+            target
+        }
         logEvent("SUB_REMOVE", "${existing.name} (id=${existing.id}, url=${existing.url})")
         return true
     }
@@ -392,10 +425,11 @@ class ScriptSubscriptionManager internal constructor(
 
     suspend fun importFromUrl(rawUrl: String, overwrite: Boolean = true): UrlImportSummary =
         withContext(Dispatchers.IO) {
-            val url = rawUrl.trim()
-            if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                val msg = "请输入有效的 http/https 地址"
-                logEvent("INVALID_URL", "$url -> $msg")
+            val url = try {
+                requireHttpUrl(rawUrl)
+            } catch (e: IllegalArgumentException) {
+                val msg = e.message ?: "请输入有效的 http/https 地址"
+                logEvent("INVALID_URL", "${rawUrl.trim()} -> $msg")
                 return@withContext UrlImportSummary(emptyList(), listOf(msg))
             }
 
@@ -421,6 +455,7 @@ class ScriptSubscriptionManager internal constructor(
                 // 3. 一般文件链接（.zip / .lua / .json 清单）
                 importSingleFileUrl(url, overwrite)
             }.getOrElse {
+                if (it is CancellationException) throw it
                 Timber.e(it, "importFromUrl failed for $url")
                 val reason = it.message ?: "下载失败"
                 val rolledBack = if (it is ScriptUpdateRolledBackException && it.rolledBack) {
@@ -959,10 +994,11 @@ class ScriptSubscriptionManager internal constructor(
     }
 
     private fun httpGetBytes(urlStr: String, accept: String = "*/*"): ByteArray {
-        val resp = fetcher.fetch(urlStr, accept)
+        val cleanUrl = requireHttpUrl(urlStr)
+        val resp = fetcher.fetch(cleanUrl, sanitizeHeaderValue(accept, "*/*"))
         if (resp.contentLength >= 0L && resp.bytes.size.toLong() != resp.contentLength) {
             throw IOException(
-                "下载截断 ($urlStr): 预期 Content-Length=${resp.contentLength} 字节，实际接收 ${resp.bytes.size} 字节",
+                "下载截断 ($cleanUrl): 预期 Content-Length=${resp.contentLength} 字节，实际接收 ${resp.bytes.size} 字节",
             )
         }
         return resp.bytes
@@ -1004,6 +1040,7 @@ class ScriptSubscriptionManager internal constructor(
         return try {
             url to httpGetBytes(url, accept = accept)
         } catch (primaryErr: Throwable) {
+            if (primaryErr is CancellationException) throw primaryErr
             val trimmed = url.trim()
             val fallback = when {
                 trimmed.equals(DEFAULT_SUBSCRIPTION_URL, ignoreCase = true) -> DEFAULT_SUBSCRIPTION_FALLBACK_URL
@@ -1020,10 +1057,14 @@ class ScriptSubscriptionManager internal constructor(
     }
 
     private fun listAtomFeedZipFiles(feedUrl: String): List<RemoteZipItem> {
-        if (!feedUrl.startsWith("http://") && !feedUrl.startsWith("https://")) return emptyList()
+        val cleanFeedUrl = runCatching { requireHttpUrl(feedUrl) }.getOrNull() ?: return emptyList()
         val (effectiveUrl, bytes) = runCatching {
-            fetchWithDefaultFeedFallback(feedUrl, accept = "application/atom+xml, application/xml, text/xml, */*")
-        }.getOrNull() ?: return emptyList()
+            fetchWithDefaultFeedFallback(cleanFeedUrl, accept = "application/atom+xml, application/xml, text/xml, */*")
+        }.getOrElse { err ->
+            if (err is CancellationException) throw err
+            Timber.w(err, "Failed to fetch atom feed list from %s", cleanFeedUrl)
+            return emptyList()
+        }
         val body = String(bytes, Charsets.UTF_8)
         val trimmed = body.trimStart()
         if (!trimmed.startsWith("<?xml", ignoreCase = true) && !trimmed.startsWith("<feed", ignoreCase = true)) {
@@ -1051,6 +1092,9 @@ class ScriptSubscriptionManager internal constructor(
             return UrlImportSummary(emptyList(), listOf("Atom 订阅源中未找到可下载的脚本包"))
         }
         val imported = mutableListOf<String>()
+        val skipped = mutableListOf<String>()
+        val diffs = mutableListOf<ScriptUpdateDiff>()
+        val snapshots = LinkedHashMap<String, String>()
         val errors = mutableListOf<String>()
         val rolledBack = mutableListOf<String>()
         for (entry in entries) {
@@ -1062,14 +1106,25 @@ class ScriptSubscriptionManager internal constructor(
                     explicitFileName = entry.suggestedFileName,
                 )
             }.getOrElse { err ->
-                UrlImportSummary(emptyList(), listOf("${entry.title}: ${err.message ?: "下载失败"}"))
+                if (err is CancellationException) throw err
+                val msg = "${entry.title}: ${err.message ?: "下载失败"}"
+                logEvent("ATOM_ITEM_FAILED", msg)
+                val rb = if (err is ScriptUpdateRolledBackException && err.rolledBack) {
+                    listOf(err.scriptId)
+                } else {
+                    emptyList()
+                }
+                UrlImportSummary(emptyList(), listOf(msg), rb)
             }
             imported += res.importedIds
+            skipped += res.skippedUnchangedIds
+            diffs += res.diffs
+            snapshots.putAll(res.snapshotIdsByScript)
             errors += res.errors
             rolledBack += res.rolledBackIds
         }
-        logEvent("ATOM_SYNC", "$feedUrl 共解析 ${entries.size} 个条目，成功导入 ${imported.size} 个")
-        return UrlImportSummary(imported, errors, rolledBack.distinct())
+        logEvent("ATOM_SYNC", "$feedUrl 共解析 ${entries.size} 个条目，成功导入 ${imported.size} 个，跳过 ${skipped.size} 个")
+        return UrlImportSummary(imported, errors, rolledBack.distinct(), skipped, diffs, snapshots)
     }
 
     data class AtomFeedScriptEntry(
@@ -1144,12 +1199,18 @@ class ScriptSubscriptionManager internal constructor(
                     }
                 }
                 val rawHref = enclosureHref ?: continue
-                val resolvedUrl = rewriteAtomEnclosureUrl(rawHref, feedUrl)
+                val resolvedUrl = runCatching {
+                    requireHttpUrl(rewriteAtomEnclosureUrl(rawHref, feedUrl))
+                }.onFailure { err ->
+                    Timber.w(err, "Skipping unsafe Atom enclosure URL: %s", rawHref)
+                }.getOrNull() ?: continue
                 val cleanBaseName = extractScriptNameFromTitle(title)
-                val suggestedFile = if (cleanBaseName.endsWith(".zip", ignoreCase = true)) {
-                    cleanBaseName
-                } else {
-                    "$cleanBaseName.zip"
+                val urlPath = resolvedUrl.substringBefore('?').substringBefore('#')
+                val suggestedFile = when {
+                    cleanBaseName.endsWith(".zip", ignoreCase = true) ||
+                        cleanBaseName.endsWith(".lua", ignoreCase = true) -> cleanBaseName
+                    urlPath.endsWith(".lua", ignoreCase = true) -> "$cleanBaseName.lua"
+                    else -> "$cleanBaseName.zip"
                 }
                 out += AtomFeedScriptEntry(
                     title = title.ifBlank { cleanBaseName },
@@ -1223,23 +1284,70 @@ class ScriptSubscriptionManager internal constructor(
         private val GITHUB_REPO_REGEX =
             Regex("""^https?://github\.com/([^/]+)/([^/]+?)(/tree/([^/]+)/?(.*))?$""")
 
-        private fun defaultHttpFetcher(): RemoteFetcher = RemoteFetcher { urlStr, accept ->
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+        const val DEFAULT_MAX_FETCH_BYTES: Long = 64L * 1024L * 1024L
+        private const val MAX_ERROR_BODY_BYTES: Int = 4 * 1024
+
+        internal fun sanitizeHeaderValue(raw: String, fallback: String): String {
+            val clean = raw.filterNot { it == '\r' || it == '\n' || it.isISOControl() }.trim()
+            return clean.ifEmpty { fallback }
+        }
+
+        private fun readBoundedSnippet(input: InputStream, maxBytes: Int): String {
+            val buf = ByteArray(minOf(maxBytes, 1024))
+            val out = ByteArrayOutputStream()
+            var remaining = maxBytes
+            while (remaining > 0) {
+                val read = input.read(buf, 0, minOf(buf.size, remaining))
+                if (read <= 0) break
+                out.write(buf, 0, read)
+                remaining -= read
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
+
+        internal fun readBoundedBytes(input: InputStream, maxBytes: Long): ByteArray {
+            val cap = maxBytes.coerceAtLeast(1L)
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            val out = ByteArrayOutputStream()
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > cap) {
+                    throw IOException("远程响应体积超过安全上限 ($cap 字节)")
+                }
+                out.write(buffer, 0, read)
+            }
+            return out.toByteArray()
+        }
+
+        internal fun defaultHttpFetcher(maxBytes: Long = DEFAULT_MAX_FETCH_BYTES): RemoteFetcher = RemoteFetcher { urlStr, accept ->
+            val cleanUrl = requireHttpUrl(urlStr)
+            val cleanAccept = sanitizeHeaderValue(accept, "*/*")
+            val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "MoonClicker-XQ/1.1.42")
-                setRequestProperty("Accept", accept)
+                setRequestProperty("Accept", cleanAccept)
             }
             try {
                 val code = conn.responseCode
                 if (code !in 200..299) {
-                    val err = runCatching { conn.errorStream?.bufferedReader()?.readText()?.take(160) }.getOrNull()
+                    val err = runCatching {
+                        conn.errorStream?.use { stream ->
+                            readBoundedSnippet(stream, MAX_ERROR_BODY_BYTES)
+                        }?.take(160)
+                    }.getOrNull()
                     throw IllegalStateException("HTTP $code${if (!err.isNullOrBlank()) ": $err" else ""}")
                 }
                 val contentLength = conn.contentLengthLong
-                val bytes = conn.inputStream.use { it.readBytes() }
+                if (contentLength > maxBytes) {
+                    throw IOException("远程响应声明体积 ($contentLength 字节) 超过安全上限 ($maxBytes 字节)")
+                }
+                val bytes = conn.inputStream.use { readBoundedBytes(it, maxBytes) }
                 RemoteFetchResponse(bytes = bytes, contentLength = contentLength)
             } finally {
                 conn.disconnect()
