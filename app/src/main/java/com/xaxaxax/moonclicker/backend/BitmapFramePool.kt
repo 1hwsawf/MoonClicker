@@ -1,6 +1,7 @@
 package com.xaxaxax.moonclicker.backend
 
 import android.graphics.Bitmap
+import timber.log.Timber
 import java.util.ArrayDeque
 
 /**
@@ -19,15 +20,19 @@ data class FramePoolStats(
  * 通用有界帧缓冲对象池（纯 JVM 可测），按最大槽位数与最大字节预算执行 LRU 淘汰。
  */
 class BoundedFramePool<T : Any>(
-    private val maxEntries: Int = 4,
-    private val maxBytes: Long = 32L * 1024L * 1024L,
+    maxEntries: Int = 4,
+    maxBytes: Long = 32L * 1024L * 1024L,
     private val byteSizeOf: (T) -> Long,
     private val canReuseFor: (item: T, width: Int, height: Int) -> Boolean,
     private val isReusable: (T) -> Boolean,
     private val disposeItem: (T) -> Unit,
 ) {
+    private data class PooledEntry<T>(val item: T, val bytes: Long)
+
+    private val safeMaxEntries: Int = maxEntries.coerceAtLeast(0)
+    private val safeMaxBytes: Long = maxBytes.coerceAtLeast(0L)
     private val lock = Any()
-    private val pool = ArrayDeque<T>()
+    private val pool = ArrayDeque<PooledEntry<T>>()
     private var pooledBytes: Long = 0L
     private var hits: Long = 0L
     private var misses: Long = 0L
@@ -40,17 +45,17 @@ class BoundedFramePool<T : Any>(
         synchronized(lock) {
             val iter = pool.iterator()
             while (iter.hasNext()) {
-                val candidate = iter.next()
-                if (!isReusable(candidate)) {
+                val entry = iter.next()
+                if (!isReusable(entry.item)) {
                     iter.remove()
-                    pooledBytes = (pooledBytes - byteSizeOf(candidate)).coerceAtLeast(0L)
+                    pooledBytes = (pooledBytes - entry.bytes).coerceAtLeast(0L)
                     continue
                 }
-                if (canReuseFor(candidate, width, height)) {
+                if (canReuseFor(entry.item, width, height)) {
                     iter.remove()
-                    pooledBytes = (pooledBytes - byteSizeOf(candidate)).coerceAtLeast(0L)
+                    pooledBytes = (pooledBytes - entry.bytes).coerceAtLeast(0L)
                     hits++
-                    return candidate
+                    return entry.item
                 }
             }
             misses++
@@ -61,38 +66,45 @@ class BoundedFramePool<T : Any>(
     /** 归还缓冲对象；若不可复用或超预算则立即释放，避免内存泄漏与 OOM。 */
     fun release(item: T?) {
         if (item == null) return
-        val bytes = byteSizeOf(item)
+        val bytes = runCatching { byteSizeOf(item) }
+            .onFailure { Timber.w(it, "BoundedFramePool byteSizeOf failed") }
+            .getOrDefault(0L)
         var toDispose: MutableList<T>? = null
         synchronized(lock) {
             releases++
-            if (!isReusable(item) || bytes <= 0L || bytes > maxBytes || maxEntries <= 0) {
+            if (!isReusable(item) || bytes <= 0L || bytes > safeMaxBytes || safeMaxEntries <= 0) {
                 toDispose = mutableListOf(item)
             } else {
                 // 防止同一对象重复入池导致双释放
-                if (pool.any { it === item }) return
-                pool.addLast(item)
+                if (pool.any { it.item === item }) return
+                pool.addLast(PooledEntry(item, bytes))
                 pooledBytes += bytes
-                while (pool.size > maxEntries || pooledBytes > maxBytes) {
+                while (pool.size > safeMaxEntries || pooledBytes > safeMaxBytes) {
                     val oldest = pool.pollFirst() ?: break
-                    pooledBytes = (pooledBytes - byteSizeOf(oldest)).coerceAtLeast(0L)
+                    pooledBytes = (pooledBytes - oldest.bytes).coerceAtLeast(0L)
                     evictions++
                     if (toDispose == null) toDispose = mutableListOf()
-                    toDispose.add(oldest)
+                    toDispose.add(oldest.item)
                 }
             }
         }
-        toDispose?.forEach { runCatching { disposeItem(it) } }
+        toDispose?.forEach { safeDispose(it) }
     }
 
     /** 立即清空并释放池内全部对象。 */
     fun clear() {
         val drained: List<T>
         synchronized(lock) {
-            drained = pool.toList()
+            drained = pool.map { it.item }
             pool.clear()
             pooledBytes = 0L
         }
-        drained.forEach { runCatching { disposeItem(it) } }
+        drained.forEach { safeDispose(it) }
+    }
+
+    private fun safeDispose(item: T) {
+        runCatching { disposeItem(item) }
+            .onFailure { Timber.w(it, "BoundedFramePool disposeItem failed") }
     }
 
     fun stats(): FramePoolStats = synchronized(lock) {

@@ -112,11 +112,15 @@ class AccessibilityMoonClickerService(
                 .distinct()
                 .sorted()
                 .toMutableList()
-        }.getOrDefault(mutableListOf())
+        }.onFailure { Timber.w(it, "Accessibility queryLauncherApps failed") }
+            .getOrDefault(mutableListOf())
     }
 
     override fun getAppTasks(): Array<MoonClickerAppTask> {
-        val pkg = MoonClickerAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString()
+        val pkg = runCatching {
+            MoonClickerAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString()
+        }.onFailure { Timber.w(it, "Accessibility getAppTasks failed to read rootInActiveWindow") }
+            .getOrNull()
             ?: return emptyArray()
         return arrayOf(MoonClickerAppTask().apply {
             packageName = pkg
@@ -141,8 +145,11 @@ class AccessibilityMoonClickerService(
     override fun injectMotionEvent(event: MotionEvent?, displayId: Int): Boolean {
         if (displayId != Display.DEFAULT_DISPLAY || event == null) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            val x = event.x.toInt()
-            val y = event.y.toInt()
+            val rawX = event.x
+            val rawY = event.y
+            if (!rawX.isFinite() || !rawY.isFinite()) return false
+            val x = rawX.toInt()
+            val y = rawY.toInt()
             return MoonClickerAccessibilityService.instance?.performGesturePath(intArrayOf(x, y, x, y), 50L) ?: false
         }
         return true

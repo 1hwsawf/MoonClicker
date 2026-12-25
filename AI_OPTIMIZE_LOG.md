@@ -4,6 +4,19 @@
 
 ## 已完成优化记录
 
+### 2026-12-26 08:21 (+09:00) — AUD-B36 (v1.1.122)
+- **【优先级】** P1 截屏帧泵、帧池与无障碍通道并发容错加固
+- **【改动摘要】** 加固 `LocalDisplayFramePump`（拦截 `NaN`/`Infinity` 帧率并钳制最小间隔、`putIfAbsent` 原子去重与 `DeadObjectException` 死 Binder 回滚、单调时钟 `nanoTime` 防壁钟回拨冻结、新增 `activeSinkCount` 与 `Timber.w` 观测）、`BoundedFramePool`（按入池字节精确扣减防外部回收导致预算永久泄漏、负数参数钳制与释放异常观测）、`AccessibilityHealthMonitor`（修复包名前缀边界误匹配与异常日志）及 `AccessibilityMoonClickerService`（隔离 `rootInActiveWindow` 异常、非有限坐标校验与 `Timber.w` 观测）。版本递增至 `1.1.122` (`VERSION_CODE=124`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/LocalDisplayFramePump.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/BitmapFramePool.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/AccessibilityHealthMonitor.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/AccessibilityMoonClickerService.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/backend/FramePumpAndAccessibilityHardeningTest.kt`
+  - `version.properties`
+  - `AUDIT_BACKLOG.md`
+  - `AI_OPTIMIZE_LOG.md`
+
 ### 2026-12-26 07:22 (+09:00) — AUD-B35 (v1.1.121)
 - **【优先级】** P1 音量键急停防抖与脚本会话生命周期稳定性加固
 - **【改动摘要】** 加固 `VolumeKeyEmergencyStopper`（修复壁钟回拨导致急停被误拦截、钳制负数防抖、新增对称 `reset()` 与 `fromStorageId` 规范化）及 `ScriptSession`（`physicalMirrorHeldForScript` 升级为 `AtomicBoolean`+CAS、`pause`/`resume`/`togglePauseAll` 幂等防重复钩子、`stop`/`stopAll`/`stopAndAwait` 对称日志与单引擎异常隔离、`openFullscreen` 后台启动异常隔离、`observeRunCompletion` `try/finally` 保障显示校准注销、`preflightDisplay`/`launchRun` 透传 `CancellationException`、`openIntentUri` 拦截空白/控制字符）。版本递增至 `1.1.121` (`VERSION_CODE=123`)。

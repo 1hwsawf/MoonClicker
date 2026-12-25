@@ -3,6 +3,7 @@ package com.xaxaxax.moonclicker.backend
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.IBinder
+import android.os.RemoteException
 import android.view.Surface
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
@@ -13,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap
  * 掛載的消費者 [Surface]（包含 `NativeImageReader` 視覺辨識與 `DisplayScreenshot` 截圖）。
  */
 class LocalDisplayFramePump(
-    private val intervalMs: Long,
+    intervalMs: Long,
     private val bitmapPool: BitmapFramePool? = null,
     private val captureFrame: () -> Bitmap?,
 ) {
@@ -23,37 +24,53 @@ class LocalDisplayFramePump(
         val deathRecipient: IBinder.DeathRecipient,
     )
 
+    private val defaultIntervalMs: Long = intervalMs.coerceAtLeast(MIN_INTERVAL_MS)
     private val sinks = ConcurrentHashMap<IBinder, SinkEntry>()
     private val workerLock = Any()
+
     @Volatile
     private var targetFps: Float = 0f
-    @Volatile
-    private var activeIntervalMs: Long = intervalMs
 
-    /** 動態調整本地截屏幀率上限（fps <= 0 恢復預設間隔，低幀率可顯著降低截屏功耗）。 */
+    @Volatile
+    private var activeIntervalMs: Long = defaultIntervalMs
+
+    /** 動態調整本地截屏幀率上限（非有限數或 fps <= 0 恢復預設間隔，低幀率可顯著降低截屏功耗）。 */
     fun setTargetFps(fps: Float) {
-        if (fps <= 0f) {
+        if (!fps.isFinite() || fps <= 0f) {
             targetFps = 0f
-            activeIntervalMs = intervalMs
+            activeIntervalMs = defaultIntervalMs
         } else {
             val clamped = fps.coerceIn(1f, 60f)
             targetFps = clamped
-            activeIntervalMs = (1000f / clamped).toLong().coerceIn(30L, 2000L)
+            activeIntervalMs = (1000f / clamped).toLong().coerceIn(MIN_INTERVAL_MS, MAX_INTERVAL_MS)
         }
     }
 
     fun currentTargetFps(): Float = targetFps
 
     fun currentIntervalMs(): Long = activeIntervalMs
+
+    fun activeSinkCount(): Int = sinks.size
+
     @Volatile
     private var workerGeneration: Long = 0L
     private var worker: Thread? = null
 
     fun attach(surface: Surface, token: IBinder): Boolean {
-        if (!surface.isValid || sinks.containsKey(token)) return false
+        if (!surface.isValid) return false
         val death = IBinder.DeathRecipient { detach(token) }
-        runCatching { token.linkToDeath(death, 0) }
-        sinks[token] = SinkEntry(surface, token, death)
+        val entry = SinkEntry(surface, token, death)
+        if (sinks.putIfAbsent(token, entry) != null) return false
+        try {
+            token.linkToDeath(death, 0)
+        } catch (e: RemoteException) {
+            // 绑定死亡通知失败意味着对端 Binder 已死亡，回滚登记避免泄漏僵尸消费者与空转线程
+            sinks.remove(token, entry)
+            Timber.w(e, "LocalDisplayFramePump rejected dead sink binder token")
+            return false
+        } catch (e: RuntimeException) {
+            Timber.w(e, "LocalDisplayFramePump linkToDeath failed unexpectedly")
+        }
         ensureRunning()
         return true
     }
@@ -61,6 +78,7 @@ class LocalDisplayFramePump(
     fun detach(token: IBinder): Boolean {
         val removed = sinks.remove(token) ?: return false
         runCatching { token.unlinkToDeath(removed.deathRecipient, 0) }
+            .onFailure { Timber.w(it, "LocalDisplayFramePump unlinkToDeath failed") }
         if (sinks.isEmpty()) stopWorker()
         return true
     }
@@ -98,7 +116,7 @@ class LocalDisplayFramePump(
     private fun loop(myGen: Long) {
         try {
             while (workerGeneration == myGen && sinks.isNotEmpty()) {
-                val start = System.currentTimeMillis()
+                val startNs = System.nanoTime()
                 val bmp = runCatching { captureFrame() }.onFailure {
                     Timber.w(it, "LocalDisplayFramePump capture failed")
                 }.getOrNull()
@@ -153,8 +171,9 @@ class LocalDisplayFramePump(
                 }
 
                 if (workerGeneration != myGen || sinks.isEmpty()) break
-                val elapsed = System.currentTimeMillis() - start
-                val sleepMs = (activeIntervalMs - elapsed).coerceAtLeast(30L)
+                val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+                val targetInterval = activeIntervalMs.coerceAtLeast(MIN_INTERVAL_MS)
+                val sleepMs = (targetInterval - elapsedMs).coerceIn(MIN_INTERVAL_MS, targetInterval)
                 try {
                     Thread.sleep(sleepMs)
                 } catch (_: InterruptedException) {
@@ -172,5 +191,10 @@ class LocalDisplayFramePump(
                 }
             }
         }
+    }
+
+    companion object {
+        private const val MIN_INTERVAL_MS = 30L
+        private const val MAX_INTERVAL_MS = 2000L
     }
 }

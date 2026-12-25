@@ -3,6 +3,7 @@ package com.xaxaxax.moonclicker.backend
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import timber.log.Timber
 
 /**
  * 无障碍服务健康状态枚举：区分「未开启」与最常见的「假开启/被系统强杀断连（Zombie）」。
@@ -66,7 +67,7 @@ object AccessibilityHealthMonitor {
         serviceClassName: String,
     ): Boolean {
         if (enabledServicesSetting.isNullOrBlank()) return false
-        val shortName = if (serviceClassName.startsWith(packageName)) {
+        val shortName = if (serviceClassName.startsWith("$packageName.")) {
             serviceClassName.removePrefix(packageName)
         } else {
             serviceClassName
@@ -88,7 +89,8 @@ object AccessibilityHealthMonitor {
                 context.contentResolver,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
             )
-        }.getOrNull()
+        }.onFailure { Timber.w(it, "Failed to read ENABLED_ACCESSIBILITY_SERVICES setting") }
+            .getOrNull()
         return isComponentEnabledInSettingString(
             enabledServicesSetting = setting,
             packageName = context.packageName,
@@ -110,7 +112,7 @@ object AccessibilityHealthMonitor {
             val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
-        }
+        }.onFailure { Timber.w(it, "Failed to open Android accessibility settings") }
     }
 
     fun bannerTitle(state: AccessibilityHealthState): String = when (state) {
