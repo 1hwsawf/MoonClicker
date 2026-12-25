@@ -1246,3 +1246,8 @@
 - **常驻 Shell 稳定性与防 OOM**：`PersistentShellSession` 新增 `maxOutputChars`（默认 1MB）有界截断与完整管道排空（防大输出 OOM 且不污染后续命令）、改用 16 线程有界读取池并容错饱和拒绝、拦截 NUL 字符命令、强杀回收等待与 `Timber.w` 观测。
 - **通道故障切换原子性与防竞态**：`ChannelFailoverController` 全路径显式传播 `CancellationException`，修复 `activateChannel` 抛异常时仍误改 `activeMode` 的状态失步缺陷（降级自动跳过坏候选继续回退，回切失败保留降级态并落盘日志），引入 `heartbeatGeneration` 消除快速启停心跳的 ABA 竞态。
 - **验证**：新增 `BackendChannelAndShellHardeningTest` 3 项端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。
+
+### v1.1.117 (2026-12-26) — AUD-B31 镜像地址严格校验与断点续传安全上限/原子元数据闭环
+- **镜像解析安全加固**：`DownloadMirrorResolver.isValidHttpUrl` 改用 `URI` 严格校验非空 `host`、协议白名单与空白/控制字符（CRLF）拦截。
+- **断点续传防超限与防损坏**：`ResumableMirrorDownloader` 新增 `maxDownloadBytes`（默认 512MB）响应头与流式双上限及超限自动清片、`If-Range`/`User-Agent` 防 CRLF 注入、HTTP `206` 缺失 `Content-Range` 起始偏移自动安全重置重下、`.meta.json` 原子 `.tmp` 落盘、`Timber.w` 观测与对称 `cleanupOrphanTemps()`。
+- **验证**：新增 `MirrorDownloaderHardeningTest` 端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。

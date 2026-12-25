@@ -1,5 +1,7 @@
 package com.xaxaxax.moonclicker.core
 
+import java.net.URI
+
 /**
  * 扩展组件与引擎的下载线路模式。
  * 默认使用 [AUTO_MIRROR]，优先通过国内可访问的 GitHub 加速镜像拉取，自动回退直连，
@@ -60,11 +62,16 @@ object DownloadMirrorResolver {
 
     fun isValidHttpUrl(url: String): Boolean {
         val trimmed = url.trim()
-        return trimmed.startsWith("https://", ignoreCase = true) ||
-            trimmed.startsWith("http://", ignoreCase = true)
+        if (trimmed.isEmpty()) return false
+        if (trimmed.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) return false
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        return !uri.host.isNullOrBlank()
     }
 
     fun isGitHubUrl(url: String): Boolean {
+        if (!isValidHttpUrl(url)) return false
         val lower = url.trim().lowercase()
         return lower.startsWith("https://github.com/") ||
             lower.startsWith("https://raw.githubusercontent.com/") ||

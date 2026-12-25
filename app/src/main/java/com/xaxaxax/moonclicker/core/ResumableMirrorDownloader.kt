@@ -6,6 +6,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import timber.log.Timber
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -75,15 +76,18 @@ class Sha256MismatchException(
  *
  * 关键保证：
  * 1. 多镜像自动回退：前序镜像 4xx/5xx/断连时，保留已写入的有效 `.part` 与 `.meta.json`，下一镜像自动续传。
- * 2. 严格响应码处理：`206` 追加写入并校验 `Content-Range` 起始与总长；`200` 自动回退从 0 覆写；
+ * 2. 严格响应码处理：`206` 追加写入并校验 `Content-Range` 起始与总长（缺失起始偏移时安全重置重下）；`200` 自动回退从 0 覆写；
  *    `416` 时若偏移已等于服务端总长直接完成，否则清空旧 `.part` 并从 0 重试一次。
- * 3. SHA-256 强校验：若提供 `expectedSha256`，校验不通过时立即销毁损坏 `.part` 与元数据并切换下一镜像，
+ * 3. 安全与资源边界：强制校验 http/https 协议与请求头防 CRLF 注入，强制 [maxDownloadBytes] 体积上限（超限即中止并清理损坏分片），
+ *    `.meta.json` 采用 `.tmp` 原子替换并提供对称 [cleanupOrphanTemps]。
+ * 4. SHA-256 强校验：若提供 `expectedSha256`，校验不通过时立即销毁损坏 `.part` 与元数据并切换下一镜像，
  *    绝不覆盖既有有效目标文件。
  */
 class ResumableMirrorDownloader(
     private val connectTimeoutMs: Int = 15_000,
     private val readTimeoutMs: Int = 60_000,
     private val userAgent: String = DEFAULT_USER_AGENT,
+    private val maxDownloadBytes: Long = DEFAULT_MAX_DOWNLOAD_BYTES,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -138,6 +142,7 @@ class ResumableMirrorDownloader(
                     httpCode = transfer.httpCode,
                 )
                 metaFileFor(partFile).delete()
+                metaTmpFileFor(partFile).delete()
                 return ResumableDownloadResult(
                     partFile = partFile,
                     sha256 = actualSha256,
@@ -182,8 +187,16 @@ class ResumableMirrorDownloader(
         allowResetRetry: Boolean,
         onProgress: (MirrorDownloadProgress) -> Unit,
     ): SingleTransferResult {
+        if (!DownloadMirrorResolver.isValidHttpUrl(url)) {
+            throw IllegalArgumentException("仅支持合法的 http/https 下载地址: $url")
+        }
+        val sizeCap = maxDownloadBytes.coerceAtLeast(1L)
         val existingMeta = readMeta(partFile)
-        val existingOffset = existingPartialBytes(partFile)
+        var existingOffset = existingPartialBytes(partFile)
+        if (existingOffset > sizeCap) {
+            clearPartial(partFile)
+            existingOffset = 0L
+        }
 
         val conn = openConnection(url, existingOffset, existingMeta)
         try {
@@ -194,7 +207,7 @@ class ResumableMirrorDownloader(
                     if (existingOffset <= 0L) {
                         throw IOException("未请求 Range 却收到 HTTP 206")
                     }
-                    if (range?.start != null && range.start != existingOffset) {
+                    if (range?.start == null || range.start != existingOffset) {
                         clearPartial(partFile)
                         if (allowResetRetry) {
                             return downloadFromSingleMirror(
@@ -202,12 +215,16 @@ class ResumableMirrorDownloader(
                                 allowResetRetry = false, onProgress = onProgress,
                             )
                         }
-                        throw IOException("Content-Range 起始偏移不匹配：期望 $existingOffset 实际 ${range.start}")
+                        throw IOException("Content-Range 起始偏移异常：期望 $existingOffset 实际 ${range?.start}")
                     }
-                    val remoteTotal = range?.total
+                    val remoteTotal = range.total
                         ?: conn.contentLengthLong.takeIf { it > 0L }?.let { existingOffset + it }
                         ?: existingMeta?.totalBytes
                         ?: 0L
+                    if (remoteTotal > sizeCap) {
+                        clearPartial(partFile)
+                        throw IOException("远端文件大小 $remoteTotal 超过安全上限 $sizeCap 字节")
+                    }
                     if (existingMeta != null && existingMeta.totalBytes > 0L &&
                         remoteTotal > 0L && remoteTotal != existingMeta.totalBytes
                     ) {
@@ -237,6 +254,7 @@ class ResumableMirrorDownloader(
                         append = true,
                         startOffset = existingOffset,
                         totalBytes = remoteTotal,
+                        sizeCap = sizeCap,
                         mirrorIndex = mirrorIndex,
                         mirrorCount = mirrorCount,
                         mirrorHost = host,
@@ -247,6 +265,10 @@ class ResumableMirrorDownloader(
 
                 HttpURLConnection.HTTP_OK -> {
                     val total = conn.contentLengthLong.coerceAtLeast(0L)
+                    if (total > sizeCap) {
+                        clearPartial(partFile)
+                        throw IOException("远端文件大小 $total 超过安全上限 $sizeCap 字节")
+                    }
                     writeMeta(
                         partFile,
                         PartialDownloadMeta(
@@ -263,6 +285,7 @@ class ResumableMirrorDownloader(
                         append = false,
                         startOffset = 0L,
                         totalBytes = total,
+                        sizeCap = sizeCap,
                         mirrorIndex = mirrorIndex,
                         mirrorCount = mirrorCount,
                         mirrorHost = host,
@@ -274,7 +297,7 @@ class ResumableMirrorDownloader(
                 416 -> {
                     val range = parseContentRange(conn.getHeaderField("Content-Range"))
                     val remoteTotal = range?.total ?: 0L
-                    if (remoteTotal > 0L && existingOffset == remoteTotal) {
+                    if (remoteTotal > 0L && remoteTotal <= sizeCap && existingOffset == remoteTotal) {
                         onProgress(
                             MirrorDownloadProgress(
                                 bytes = existingOffset,
@@ -310,6 +333,7 @@ class ResumableMirrorDownloader(
         append: Boolean,
         startOffset: Long,
         totalBytes: Long,
+        sizeCap: Long,
         mirrorIndex: Int,
         mirrorCount: Int,
         mirrorHost: String,
@@ -329,32 +353,44 @@ class ResumableMirrorDownloader(
                 resumedFromBytes = startOffset,
             ),
         )
-        conn.inputStream.use { input ->
-            FileOutputStream(partFile, append).use { output ->
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val read = input.read(buffer)
-                    if (read <= 0) break
-                    output.write(buffer, 0, read)
-                    downloaded += read
-                    val now = System.currentTimeMillis()
-                    if (downloaded - lastEmitBytes >= 128 * 1024 || now - lastEmitTime >= 150L) {
-                        lastEmitBytes = downloaded
-                        lastEmitTime = now
-                        onProgress(
-                            MirrorDownloadProgress(
-                                bytes = downloaded,
-                                total = totalBytes,
-                                mirrorIndex = mirrorIndex,
-                                mirrorCount = mirrorCount,
-                                mirrorHost = mirrorHost,
-                                resumedFromBytes = startOffset,
-                            ),
-                        )
+        var exceededCap = false
+        try {
+            conn.inputStream.use { input ->
+                FileOutputStream(partFile, append).use { output ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        downloaded += read
+                        if (downloaded > sizeCap) {
+                            exceededCap = true
+                            throw IOException("下载流超过安全上限 $sizeCap 字节")
+                        }
+                        output.write(buffer, 0, read)
+                        val now = System.currentTimeMillis()
+                        if (downloaded - lastEmitBytes >= 128 * 1024 || now - lastEmitTime >= 150L) {
+                            lastEmitBytes = downloaded
+                            lastEmitTime = now
+                            onProgress(
+                                MirrorDownloadProgress(
+                                    bytes = downloaded,
+                                    total = totalBytes,
+                                    mirrorIndex = mirrorIndex,
+                                    mirrorCount = mirrorCount,
+                                    mirrorHost = mirrorHost,
+                                    resumedFromBytes = startOffset,
+                                ),
+                            )
+                        }
                     }
+                    output.flush()
                 }
-                output.flush()
             }
+        } catch (t: Throwable) {
+            if (exceededCap) {
+                clearPartial(partFile)
+            }
+            throw t
         }
         onProgress(
             MirrorDownloadProgress(
@@ -376,18 +412,21 @@ class ResumableMirrorDownloader(
         existingOffset: Long,
         existingMeta: PartialDownloadMeta?,
     ): HttpURLConnection {
-        return (URL(urlStr).openConnection() as HttpURLConnection).apply {
+        val rawConn = URL(urlStr).openConnection()
+        val conn = rawConn as? HttpURLConnection
+            ?: throw IllegalArgumentException("不支持的非 HTTP 连接类型: $urlStr")
+        return conn.apply {
             requestMethod = "GET"
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", userAgent)
+            setRequestProperty("User-Agent", sanitizeHeaderValue(userAgent) ?: DEFAULT_USER_AGENT)
             setRequestProperty("Accept", "*/*")
             if (existingOffset > 0L) {
                 setRequestProperty("Range", "bytes=$existingOffset-")
                 if (existingMeta != null && existingMeta.url == urlStr) {
-                    val validator = existingMeta.etag?.takeIf { it.isNotBlank() }
-                        ?: existingMeta.lastModified?.takeIf { it.isNotBlank() }
+                    val validator = sanitizeHeaderValue(existingMeta.etag)
+                        ?: sanitizeHeaderValue(existingMeta.lastModified)
                     if (validator != null) {
                         setRequestProperty("If-Range", validator)
                     }
@@ -401,29 +440,68 @@ class ResumableMirrorDownloader(
         if (!metaFile.isFile) return null
         return runCatching {
             json.decodeFromString<PartialDownloadMeta>(metaFile.readText(Charsets.UTF_8))
+        }.onFailure {
+            Timber.w(it, "ResumableMirrorDownloader failed to parse meta: %s", metaFile.name)
         }.getOrNull()
     }
 
     private fun writeMeta(partFile: File, meta: PartialDownloadMeta) {
         val metaFile = metaFileFor(partFile)
+        val tmpFile = metaTmpFileFor(partFile)
         runCatching {
             metaFile.parentFile?.mkdirs()
-            metaFile.writeText(json.encodeToString(meta), Charsets.UTF_8)
+            tmpFile.writeText(json.encodeToString(meta), Charsets.UTF_8)
+            if (!tmpFile.renameTo(metaFile)) {
+                metaFile.writeText(tmpFile.readText(Charsets.UTF_8), Charsets.UTF_8)
+                tmpFile.delete()
+            }
+        }.onFailure {
+            Timber.w(it, "ResumableMirrorDownloader failed to persist meta: %s", metaFile.name)
+            runCatching { tmpFile.delete() }
         }
     }
 
     companion object {
         const val DEFAULT_USER_AGENT = "MoonClicker-XQ/1.1.59"
+        const val DEFAULT_MAX_DOWNLOAD_BYTES = 512L * 1024L * 1024L
 
         fun metaFileFor(partFile: File): File = File(partFile.parentFile, "${partFile.name}.meta.json")
+
+        internal fun metaTmpFileFor(partFile: File): File = File(partFile.parentFile, "${partFile.name}.meta.json.tmp")
 
         fun existingPartialBytes(partFile: File): Long =
             if (partFile.isFile) partFile.length().coerceAtLeast(0L) else 0L
 
         fun clearPartial(partFile: File) {
             runCatching { if (partFile.exists()) partFile.delete() }
+                .onFailure { Timber.w(it, "Failed to delete part file: %s", partFile.name) }
             val meta = metaFileFor(partFile)
             runCatching { if (meta.exists()) meta.delete() }
+                .onFailure { Timber.w(it, "Failed to delete meta file: %s", meta.name) }
+            val tmp = metaTmpFileFor(partFile)
+            runCatching { if (tmp.exists()) tmp.delete() }
+                .onFailure { Timber.w(it, "Failed to delete meta tmp file: %s", tmp.name) }
+        }
+
+        /** 对称清理下载目录中残留的孤儿 `.meta.json.tmp` 临时文件（不误删有效 `.part` 续传分片）。 */
+        fun cleanupOrphanTemps(directory: File): Int {
+            if (!directory.isDirectory) return 0
+            var removed = 0
+            directory.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".meta.json.tmp")) {
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        removed++
+                    }
+                }
+            }
+            return removed
+        }
+
+        internal fun sanitizeHeaderValue(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val trimmed = raw.trim()
+            if (trimmed.any { it == '\r' || it == '\n' || it == '\u0000' }) return null
+            return trimmed
         }
 
         fun extractHost(url: String): String {
