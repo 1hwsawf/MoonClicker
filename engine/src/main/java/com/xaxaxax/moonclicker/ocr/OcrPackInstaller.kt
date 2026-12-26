@@ -53,8 +53,9 @@ class OcrPackInstaller(
     private val pack: OcrPack?,
     private val unsupportedAbi: String,
     private val open: (url: String) -> PackDownload = ::httpDownload,
-    private val maxDownloadBytes: Long = DEFAULT_MAX_DOWNLOAD_BYTES,
+    maxDownloadBytes: Long = DEFAULT_MAX_DOWNLOAD_BYTES,
 ) {
+    private val effectiveMaxDownloadBytes: Long = maxDownloadBytes.coerceAtLeast(1L)
     private val mutex = Mutex()
 
     private val _state = MutableStateFlow(installedState())
@@ -87,6 +88,9 @@ class OcrPackInstaller(
                     try {
                         open(url).let { download ->
                             download.stream.use { input ->
+                                if (download.length > effectiveMaxDownloadBytes) {
+                                    throw IOException("OCR 套件声明体积超过安全上限（${download.length} > $effectiveMaxDownloadBytes 字节）")
+                                }
                                 part.outputStream().use { output ->
                                     val buffer = ByteArray(64 * 1024)
                                     var bytes = 0L
@@ -96,8 +100,8 @@ class OcrPackInstaller(
                                         val read = input.read(buffer)
                                         if (read < 0) break
                                         bytes += read
-                                        if (bytes > maxDownloadBytes) {
-                                            throw IOException("OCR 套件下载超过安全上限（$maxDownloadBytes 字节）")
+                                        if (bytes > effectiveMaxDownloadBytes) {
+                                            throw IOException("OCR 套件下载超过安全上限（$effectiveMaxDownloadBytes 字节）")
                                         }
                                         output.write(buffer, 0, read)
                                         _state.value = OcrPackState.Downloading(bytes, download.length)
@@ -137,8 +141,11 @@ class OcrPackInstaller(
                     val file = File(dir, name)
                     if (!file.isFile) return@withContext false
                     zos.putNextEntry(ZipEntry(name))
-                    file.inputStream().use { it.copyTo(zos) }
-                    zos.closeEntry()
+                    try {
+                        file.inputStream().use { it.copyTo(zos) }
+                    } finally {
+                        runCatching { zos.closeEntry() }
+                    }
                 }
             }
             true
@@ -187,6 +194,7 @@ class OcrPackInstaller(
         staging.mkdirs()
 
         val seen = mutableSetOf<String>()
+        var totalExtractedBytes = 0L
         try {
             ZipInputStream(zip.inputStream().buffered()).use { entries ->
                 while (true) {
@@ -200,6 +208,10 @@ class OcrPackInstaller(
                             while (true) {
                                 val read = entries.read(buffer)
                                 if (read < 0) break
+                                totalExtractedBytes += read
+                                if (totalExtractedBytes > effectiveMaxDownloadBytes) {
+                                    throw IOException("OCR 套件解压体积超过安全上限（$effectiveMaxDownloadBytes 字节）")
+                                }
                                 digest.update(buffer, 0, read)
                                 output.write(buffer, 0, read)
                             }

@@ -2,6 +2,7 @@ package com.xaxaxax.moonclicker.security
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import timber.log.Timber
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.Base64
@@ -65,12 +66,15 @@ class AesGcmSecretCipher(
         val payloadB64 = storedValue.removePrefix(KeystoreSecretCipher.PREFIX_V1)
         return runCatching {
             val combined = Base64.getDecoder().decode(payloadB64)
-            if (combined.size <= GCM_IV_BYTES + GCM_MIN_TAG_BYTES) return null
+            // 空明文经 AES-256-GCM 加密后恰好为 12 字节 IV + 16 字节认证标签（28 字节），必须使用严格小于判定
+            if (combined.size < GCM_IV_BYTES + GCM_MIN_TAG_BYTES) return null
             val iv = combined.copyOfRange(0, GCM_IV_BYTES)
             val ciphertext = combined.copyOfRange(GCM_IV_BYTES, combined.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, keyProvider(), GCMParameterSpec(GCM_TAG_BITS, iv))
             String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        }.onFailure {
+            Timber.w(it, "AesGcmSecretCipher decrypt failed")
         }.getOrNull()
     }
 
@@ -106,12 +110,14 @@ object KeystoreSecretCipher {
     fun defaultCipher(alias: String = DEFAULT_ALIAS): SecretCipher {
         if (alias == DEFAULT_ALIAS) {
             cachedDefault?.let { return it }
+            synchronized(lock) {
+                cachedDefault?.let { return it }
+                val created = createAndroidKeystoreCipher(alias) ?: PassThroughSecretCipher
+                cachedDefault = created
+                return created
+            }
         }
-        val created = createAndroidKeystoreCipher(alias) ?: PassThroughSecretCipher
-        if (alias == DEFAULT_ALIAS) {
-            cachedDefault = created
-        }
-        return created
+        return createAndroidKeystoreCipher(alias) ?: PassThroughSecretCipher
     }
 
     /** 供 JVM 单元测试注入真实 AES-256-GCM 密钥。 */
@@ -124,6 +130,8 @@ object KeystoreSecretCipher {
             // 预先确保主密钥可读/可建，验证当前运行环境支持 AndroidKeyStore。
             getOrCreateKey(alias)
             AesGcmSecretCipher(keyProvider = { getOrCreateKey(alias) })
+        }.onFailure {
+            Timber.w(it, "KeystoreSecretCipher fallback to pass-through for alias=%s", alias)
         }.getOrNull()
     }
 

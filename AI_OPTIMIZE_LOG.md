@@ -1414,3 +1414,8 @@
 - **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B49）
 - **【改动摘要】** 加固 `ScriptFileSystem`（追加写累计体积上限阻断无限膨胀、4 项构造上限钳制、重命名 `.bak.tmp` 备份与失败自动回滚、拒绝非末尾 Base64 填充及规范路径异常隔离）、`AppControlBridge`（`execShellBounded` 异步有界排空 `1MB` + 3 秒硬超时防 `su`/`dumpsys` 管道死锁、`dispatch` 与各分支补齐异常隔离及 `Timber.w` 观测）及 `DeviceBridge`（`parseVolumeLevel`/`parseBrightnessLevel` 拦截 `NaN%`/`Infinity%` 防崩溃、`dispatch` 隔离适配器 OEM 异常、`runOnMainSync` 中断恢复与 `AndroidDeviceSystemAdapter.playTone` 并发 `ToneGenerator` 释放防泄漏），新增 `EngineFsAppDeviceHardeningTest` 契约单测。版本递增至 `1.1.135` (`VERSION_CODE=137`)。
 - **【修改文件】** `ScriptFileSystem.kt`、`AppControlBridge.kt`、`DeviceBridge.kt`、`EngineFsAppDeviceHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.136 (2026-12-26) — AUD-B50：引擎主密钥空明文修复、OCR 安装防炸弹与 UCI 解析/预算边界加固
+- **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B50）
+- **【改动摘要】** 加固 `KeystoreSecretCipher`（修复空明文 28 字节 AES-GCM 密文误判截断缺陷、同步初始化 `cachedDefault` 并补齐 `Timber.w` 观测）、`OcrPackInstaller`（钳制非正数 `maxDownloadBytes`、前置校验 `download.length`、解压阶段累加拦截 Zip 炸弹并清理暂存目录、`exportToZip` 补齐 `try/finally` `closeEntry()`）、`UciMultiPvSupport`（过滤 `NaN`/`Infinity` `urgencyFactor`、忽略 `info string` 调试行、`sanitizeOptionPath` 拦截全量 ASCII 控制字符）及 `UciJson`（`MAX_PARSE_DEPTH=64` 与 `2MB` 长度上限防栈溢出/OOM、`optDouble` 过滤非有限浮点），新增 `EngineSecurityOcrUciHardeningTest` 契约单测。版本递增至 `1.1.136` (`VERSION_CODE=138`)。
+- **【修改文件】** `KeystoreSecretCipher.kt`、`OcrPackInstaller.kt`、`UciMultiPvSupport.kt`、`UciJson.kt`、`EngineSecurityOcrUciHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`

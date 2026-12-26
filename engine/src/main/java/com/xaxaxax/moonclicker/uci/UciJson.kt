@@ -1,13 +1,21 @@
 package com.xaxaxax.moonclicker.uci
 
+import timber.log.Timber
+
 /**
  * 零外部依赖的轻量纯 Kotlin JSON 编解码工具（严格遵循 RFC 8259 转义与类型语义），
  * 用于 [UciEngineManager]，避免在纯 JVM 契约单测中受 Android `org.json` stub 限制。
  */
 internal object UciJson {
+    const val MAX_PARSE_DEPTH: Int = 64
+    const val MAX_JSON_LENGTH: Int = 2 * 1024 * 1024
 
     fun parseObject(raw: String?): Map<String, Any?> {
         if (raw.isNullOrBlank()) return emptyMap()
+        if (raw.length > MAX_JSON_LENGTH) {
+            Timber.w("UciJson skipped oversized JSON (%d chars)", raw.length)
+            return emptyMap()
+        }
         return runCatching {
             val parser = Parser(raw)
             parser.skipWs()
@@ -16,6 +24,8 @@ internal object UciJson {
             if (!parser.eof()) emptyMap() else (v as? Map<*, *>)?.entries
                 ?.associate { (k, value) -> k.toString() to value }
                 ?: emptyMap()
+        }.onFailure {
+            Timber.w(it, "UciJson parseObject failed")
         }.getOrDefault(emptyMap())
     }
 
@@ -51,8 +61,8 @@ internal object UciJson {
 
     fun Map<String, Any?>.optDouble(key: String, default: Double = 0.0): Double =
         when (val v = this[key]) {
-            is Number -> v.toDouble()
-            is String -> v.toDoubleOrNull() ?: default
+            is Number -> v.toDouble().takeIf { it.isFinite() } ?: default
+            is String -> v.toDoubleOrNull()?.takeIf { it.isFinite() } ?: default
             else -> default
         }
 
@@ -119,6 +129,7 @@ internal object UciJson {
 
     private class Parser(private val s: String) {
         private var pos = 0
+        private var depth = 0
 
         fun eof(): Boolean = pos >= s.length
 
@@ -148,54 +159,64 @@ internal object UciJson {
         }
 
         private fun parseObject(): Map<String, Any?> {
-            pos++ // '{'
-            skipWs()
-            val out = LinkedHashMap<String, Any?>()
-            if (!eof() && s[pos] == '}') {
-                pos++
-                return out
-            }
-            while (true) {
+            if (++depth > MAX_PARSE_DEPTH) throw IllegalArgumentException("JSON nesting exceeds $MAX_PARSE_DEPTH")
+            try {
+                pos++ // '{'
                 skipWs()
-                if (eof() || s[pos] != '"') throw IllegalArgumentException("Expected key string at $pos")
-                val key = parseString()
-                skipWs()
-                if (eof() || s[pos] != ':') throw IllegalArgumentException("Expected ':' at $pos")
-                pos++
-                out[key] = parseValue()
-                skipWs()
-                if (eof()) throw IllegalArgumentException("Unterminated object")
-                when (s[pos]) {
-                    ',' -> pos++
-                    '}' -> {
-                        pos++
-                        return out
-                    }
-                    else -> throw IllegalArgumentException("Expected ',' or '}' at $pos")
+                val out = LinkedHashMap<String, Any?>()
+                if (!eof() && s[pos] == '}') {
+                    pos++
+                    return out
                 }
+                while (true) {
+                    skipWs()
+                    if (eof() || s[pos] != '"') throw IllegalArgumentException("Expected key string at $pos")
+                    val key = parseString()
+                    skipWs()
+                    if (eof() || s[pos] != ':') throw IllegalArgumentException("Expected ':' at $pos")
+                    pos++
+                    out[key] = parseValue()
+                    skipWs()
+                    if (eof()) throw IllegalArgumentException("Unterminated object")
+                    when (s[pos]) {
+                        ',' -> pos++
+                        '}' -> {
+                            pos++
+                            return out
+                        }
+                        else -> throw IllegalArgumentException("Expected ',' or '}' at $pos")
+                    }
+                }
+            } finally {
+                depth--
             }
         }
 
         private fun parseArray(): List<Any?> {
-            pos++ // '['
-            skipWs()
-            val out = ArrayList<Any?>()
-            if (!eof() && s[pos] == ']') {
-                pos++
-                return out
-            }
-            while (true) {
-                out += parseValue()
+            if (++depth > MAX_PARSE_DEPTH) throw IllegalArgumentException("JSON nesting exceeds $MAX_PARSE_DEPTH")
+            try {
+                pos++ // '['
                 skipWs()
-                if (eof()) throw IllegalArgumentException("Unterminated array")
-                when (s[pos]) {
-                    ',' -> pos++
-                    ']' -> {
-                        pos++
-                        return out
-                    }
-                    else -> throw IllegalArgumentException("Expected ',' or ']' at $pos")
+                val out = ArrayList<Any?>()
+                if (!eof() && s[pos] == ']') {
+                    pos++
+                    return out
                 }
+                while (true) {
+                    out += parseValue()
+                    skipWs()
+                    if (eof()) throw IllegalArgumentException("Unterminated array")
+                    when (s[pos]) {
+                        ',' -> pos++
+                        ']' -> {
+                            pos++
+                            return out
+                        }
+                        else -> throw IllegalArgumentException("Expected ',' or ']' at $pos")
+                    }
+                }
+            } finally {
+                depth--
             }
         }
 

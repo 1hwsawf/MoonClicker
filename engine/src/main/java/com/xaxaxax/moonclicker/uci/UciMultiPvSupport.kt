@@ -52,8 +52,11 @@ object UciMultiPvSupport {
     fun parseCandidates(lines: List<String>): List<UciCandidateMove> {
         val byRank = LinkedHashMap<Int, UciCandidateMove>()
         for (raw in lines) {
-            if (!raw.startsWith("info ")) continue
-            val parts = raw.trim().split(Regex("\\s+"))
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("info ")) continue
+            val parts = trimmed.split(Regex("\\s+"))
+            // UCI 规范：info string 为自由调试文本，不得误解析为候选走法
+            if (parts.getOrNull(1) == "string") continue
             val scoreIdx = parts.indexOf("score")
             val pvIdx = parts.indexOf("pv")
             if (scoreIdx < 0 || pvIdx < 0 || pvIdx + 1 >= parts.size) continue
@@ -135,7 +138,11 @@ object UciMultiPvSupport {
             else -> 20
         }
 
-        val urgency = input.urgencyFactor.coerceIn(0.4, 2.0)
+        val urgency = if (input.urgencyFactor.isFinite()) {
+            input.urgencyFactor.coerceIn(0.4, 2.0)
+        } else {
+            1.0
+        }
         val baseShare = usableRemaining.toDouble() / effectiveMovesToGo.toDouble()
         val incBonus = input.incrementMs.coerceAtLeast(0L).toDouble() * 0.75
         val rawBudget = ((baseShare + incBonus) * urgency).roundToLong()
@@ -149,13 +156,13 @@ object UciMultiPvSupport {
     }
 
     /**
-     * 校验开局库/残局库文件路径安全性（禁止控制字符、换行注入与 `..` 路径穿越）。
+     * 校验开局库/残局库文件路径安全性（禁止 ASCII 控制字符、换行注入与 `..` 路径穿越）。
      */
     fun sanitizeOptionPath(rawPath: String?): String? {
         if (rawPath == null) return null
         val trimmed = rawPath.trim()
         if (trimmed.isEmpty()) return ""
-        if (trimmed.any { it == '\n' || it == '\r' || it == '\u0000' }) return null
+        if (trimmed.any { it.code < 0x20 || it.code == 0x7F }) return null
         val segments = trimmed.split('/', '\\')
         if (segments.any { it == ".." }) return null
         return trimmed
