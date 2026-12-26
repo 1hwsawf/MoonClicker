@@ -9,8 +9,8 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Collections
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -36,6 +36,7 @@ class WorkbenchTlsProxy(
     private val maxConcurrentConnections: Int = DEFAULT_MAX_CONCURRENT_CONNECTIONS,
     private val shutdownJoinTimeoutMs: Long = DEFAULT_SHUTDOWN_JOIN_TIMEOUT_MS,
 ) {
+    private val lifecycleLock = Any()
     private val running = AtomicBoolean(false)
     private val activeSockets: MutableSet<Socket> = Collections.synchronizedSet(HashSet())
     private val activeConnectionCount = AtomicInteger(0)
@@ -59,11 +60,14 @@ class WorkbenchTlsProxy(
 
     fun totalRejectedConnections(): Long = rejectedConnections.get()
 
-    fun start(): Int {
-        if (!running.compareAndSet(false, true)) {
+    fun start(): Int = synchronized(lifecycleLock) {
+        if (running.get()) {
             return boundPort
         }
-        return try {
+        require(httpsPort in 0..65535) { "Invalid httpsPort: $httpsPort" }
+        require(upstreamPort in 1..65535) { "Invalid upstreamPort: $upstreamPort" }
+        running.set(true)
+        try {
             val sslCtx = tlsMaterial.createServerSslContext()
             val factory = sslCtx.serverSocketFactory
             val bindAddr = InetAddress.getByName(bindHost)
@@ -91,13 +95,16 @@ class WorkbenchTlsProxy(
             pool.execute { acceptLoop(srv, pool) }
             srv.localPort
         } catch (t: Throwable) {
-            running.set(false)
-            stop()
+            stopLocked()
             throw t
         }
     }
 
-    fun stop() {
+    fun stop() = synchronized(lifecycleLock) {
+        stopLocked()
+    }
+
+    private fun stopLocked() {
         running.set(false)
         closeQuietly(serverSocket)
         serverSocket = null

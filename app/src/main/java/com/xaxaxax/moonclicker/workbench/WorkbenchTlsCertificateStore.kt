@@ -5,7 +5,6 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.math.BigInteger
-import java.net.InetAddress
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -84,8 +83,9 @@ class WorkbenchTlsCertificateStore(
     private fun buildTargetIps(lanIpv4: String?): Set<String> {
         val ips = LinkedHashSet<String>()
         ips.add("127.0.0.1")
-        if (!lanIpv4.isNullOrBlank() && lanIpv4 != "0.0.0.0") {
-            ips.add(lanIpv4.trim())
+        val trimmed = lanIpv4?.trim().orEmpty()
+        if (trimmed.isNotEmpty() && trimmed != "0.0.0.0" && parseIpv4Bytes(trimmed) != null) {
+            ips.add(trimmed)
         }
         return ips
     }
@@ -148,7 +148,7 @@ class WorkbenchTlsCertificateStore(
                 tmp.delete()
             }
         }.onFailure { err ->
-            tmp.delete()
+            runCatching { if (tmp.exists()) tmp.delete() }
             Timber.w(err, "Failed to persist workbench_tls.p12 (continuing in-memory)")
         }
 
@@ -176,7 +176,9 @@ class WorkbenchTlsCertificateStore(
 
     private fun extractSanIps(cert: X509Certificate): Set<String> {
         val result = LinkedHashSet<String>()
-        val sans = runCatching { cert.subjectAlternativeNames }.getOrNull() ?: return result
+        val sans = runCatching { cert.subjectAlternativeNames }
+            .onFailure { Timber.w(it, "Failed to read SAN entries from TLS certificate") }
+            .getOrNull() ?: return result
         for (entry in sans) {
             val type = entry.getOrNull(0) as? Int ?: continue
             val value = entry.getOrNull(1) as? String ?: continue
@@ -202,6 +204,21 @@ class WorkbenchTlsCertificateStore(
         private val OID_EXT_KEY_USAGE = intArrayOf(2, 5, 29, 37)
         private val OID_SERVER_AUTH = intArrayOf(1, 3, 6, 1, 5, 5, 7, 3, 1)
         private val OID_SUBJECT_ALT_NAME = intArrayOf(2, 5, 29, 17)
+
+        /** 严格解析点分十进制 IPv4 字面量，杜绝非法字符串触发阻塞式 DNS 解析。 */
+        internal fun parseIpv4Bytes(ip: String): ByteArray? {
+            val parts = ip.split('.')
+            if (parts.size != 4) return null
+            val out = ByteArray(4)
+            for (i in 0 until 4) {
+                val p = parts[i]
+                if (p.isEmpty() || p.length > 3 || !p.all { it in '0'..'9' }) return null
+                val v = p.toIntOrNull() ?: return null
+                if (v !in 0..255) return null
+                out[i] = v.toByte()
+            }
+            return out
+        }
 
         internal fun buildSelfSignedX509V3Der(
             publicKeySpki: ByteArray,
@@ -245,7 +262,7 @@ class WorkbenchTlsCertificateStore(
                 sanEntries += derTag(0x82, dns.toByteArray(Charsets.US_ASCII))
             }
             for (ip in ipAddresses) {
-                val addr = runCatching { InetAddress.getByName(ip).address }.getOrNull() ?: continue
+                val addr = parseIpv4Bytes(ip) ?: continue
                 sanEntries += derTag(0x87, addr)
             }
             extList += derExtension(

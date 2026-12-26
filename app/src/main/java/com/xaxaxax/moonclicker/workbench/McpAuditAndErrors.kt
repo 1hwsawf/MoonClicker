@@ -3,6 +3,7 @@ package com.xaxaxax.moonclicker.workbench
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -82,9 +83,12 @@ data class McpAuditRecord(
 @Singleton
 class McpAuditStore private constructor(
     private val auditFile: File,
-    private val maxEntries: Int,
-    private val maxBytes: Long,
+    maxEntries: Int,
+    maxBytes: Long,
 ) {
+    private val safeMaxEntries: Int = maxEntries.coerceAtLeast(1)
+    private val safeMaxBytes: Long = maxBytes.coerceAtLeast(1024L)
+
     @Inject
     constructor(@ApplicationContext context: Context) : this(
         auditFile = File(File(context.getExternalFilesDir(null) ?: context.filesDir, AUDIT_DIR), AUDIT_FILE_NAME),
@@ -134,11 +138,11 @@ class McpAuditStore private constructor(
         toolFilter: String? = null,
         onlyErrors: Boolean = false,
     ): List<McpAuditRecord> {
-        val safeLimit = limit.coerceIn(1, maxEntries)
+        val safeLimit = limit.coerceIn(1, safeMaxEntries)
         val filter = toolFilter?.trim()?.takeIf { it.isNotEmpty() }
         synchronized(lock) {
             if (!auditFile.isFile) return emptyList()
-            val rawLines = runCatching { auditFile.readLines(Charsets.UTF_8) }
+            val rawLines = runCatching { readBoundedTailLinesLocked() }
                 .onFailure { Timber.w(it, "Failed to read MCP audit log: %s", auditFile.name) }
                 .getOrDefault(emptyList())
             val all = rawLines
@@ -180,21 +184,41 @@ class McpAuditStore private constructor(
         removed
     }
 
+    private fun readBoundedTailLinesLocked(): List<String> {
+        val scanLimit = maxOf(safeMaxBytes * 2L, MIN_TAIL_SCAN_BYTES).coerceAtMost(MAX_TAIL_SCAN_BYTES)
+        val length = auditFile.length()
+        if (length <= scanLimit) {
+            return auditFile.readLines(Charsets.UTF_8)
+        }
+        val startOffset = (length - scanLimit).coerceAtLeast(0L)
+        val bytes = ByteArray(scanLimit.toInt())
+        RandomAccessFile(auditFile, "r").use { raf ->
+            raf.seek(startOffset)
+            raf.readFully(bytes)
+        }
+        val text = String(bytes, Charsets.UTF_8)
+        // 跳过截断的第一条残缺行
+        val firstNewline = text.indexOf('\n')
+        val clean = if (firstNewline >= 0) text.substring(firstNewline + 1) else text
+        return clean.lines()
+    }
+
     private fun trimIfNeededLocked() {
         if (!auditFile.isFile) return
-        if (auditFile.length() <= maxBytes) {
-            val lines = auditFile.readLines(Charsets.UTF_8)
-            if (lines.size <= maxEntries) return
-            rewriteLocked(lines.takeLast(maxEntries))
+        if (auditFile.length() <= safeMaxBytes) {
+            val lines = readBoundedTailLinesLocked()
+            if (lines.size <= safeMaxEntries) return
+            rewriteLocked(lines.takeLast(safeMaxEntries))
             return
         }
-        val lines = auditFile.readLines(Charsets.UTF_8)
+        val lines = readBoundedTailLinesLocked()
         val kept = ArrayDeque<String>()
         var bytes = 0L
         for (i in lines.lastIndex downTo 0) {
             val line = lines[i]
+            if (line.isBlank()) continue
             val lineBytes = line.toByteArray(Charsets.UTF_8).size + 1L
-            if (kept.size >= maxEntries || (kept.isNotEmpty() && bytes + lineBytes > maxBytes)) {
+            if (kept.size >= safeMaxEntries || (kept.isNotEmpty() && bytes + lineBytes > safeMaxBytes)) {
                 break
             }
             kept.addFirst(line)
@@ -214,7 +238,7 @@ class McpAuditStore private constructor(
                 tmp.delete()
             }
         } catch (t: Throwable) {
-            tmp.delete()
+            runCatching { if (tmp.exists()) tmp.delete() }
             throw t
         }
     }
@@ -225,10 +249,13 @@ class McpAuditStore private constructor(
         const val DEFAULT_MAX_ENTRIES = 500
         const val DEFAULT_READ_LIMIT = 50
         const val DEFAULT_MAX_BYTES = 512L * 1024L
+        private const val MIN_TAIL_SCAN_BYTES = 2L * 1024L * 1024L
+        private const val MAX_TAIL_SCAN_BYTES = 8L * 1024L * 1024L
         private const val MAX_DETAIL_CHARS = 240
         private const val MAX_VALUE_CHARS = 64
 
         private val REDACTED_KEYS = setOf("pngbase64", "token", "password", "secret", "authorization", "apikey", "api_key", "bearer", "cookie", "privatekey", "private_key", "passphrase")
+        private val REDACTED_SUBSTRINGS = listOf("token", "password", "secret", "apikey", "api_key", "privatekey", "private_key", "passphrase", "authorization", "cookie", "bearer")
         private val TRUNCATED_KEYS = setOf("code", "content", "source")
 
         /** 需要默认落盘审计的关键写操作/高影响 MCP 工具集合。 */
@@ -287,8 +314,9 @@ class McpAuditStore private constructor(
             return args.entries.joinToString(", ", prefix = "{", postfix = "}") { (k, v) ->
                 val lk = k.lowercase(Locale.US)
                 val raw = (v as? JsonPrimitive)?.contentOrNull ?: v.toString()
+                val isSensitive = lk in REDACTED_KEYS || REDACTED_SUBSTRINGS.any { lk.contains(it) }
                 val safeVal = when {
-                    lk in REDACTED_KEYS -> "<redacted:${raw.length}c>"
+                    isSensitive -> "<redacted:${raw.length}c>"
                     lk in TRUNCATED_KEYS && raw.length > MAX_VALUE_CHARS ->
                         raw.take(MAX_VALUE_CHARS).replace('\n', ' ') + "…(${raw.length}c)"
                     raw.length > MAX_VALUE_CHARS ->

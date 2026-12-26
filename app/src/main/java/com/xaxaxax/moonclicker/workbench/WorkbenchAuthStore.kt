@@ -4,11 +4,11 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.xaxaxax.moonclicker.security.KeystoreSecretCipher
 import com.xaxaxax.moonclicker.security.SecretCipher
-import timber.log.Timber
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import timber.log.Timber
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
@@ -27,12 +27,15 @@ sealed interface PairResult {
 class WorkbenchAuthStore internal constructor(
     private val context: Context,
     private val secretCipher: SecretCipher,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val nowNs: () -> Long = System::nanoTime,
 ) {
     @Inject
     constructor(@ApplicationContext context: Context) : this(
         context = context,
         secretCipher = KeystoreSecretCipher.defaultCipher(),
     )
+
     private val prefs: SharedPreferences =
         context.getSharedPreferences("workbench_auth", Context.MODE_PRIVATE)
 
@@ -72,12 +75,17 @@ class WorkbenchAuthStore internal constructor(
     }
 
     private var failedAttempts = 0
-    private var lockoutUntilMs = 0L
+    private var pairingExpiryNs = 0L
+    private var hasPairingExpiry = false
+    private var lockoutUntilNs = 0L
+    private var hasLockout = false
 
     fun startPairingMode(): String = synchronized(lock) {
         val pin = String.format(Locale.US, "%06d", secureRandom.nextInt(1_000_000))
         val oneTime = generateRandomHex(ONE_TIME_TOKEN_BYTES)
-        val expiry = System.currentTimeMillis() + PAIRING_TIMEOUT_MS
+        val expiry = nowMs() + PAIRING_TIMEOUT_MS
+        pairingExpiryNs = nowNs() + PAIRING_TIMEOUT_MS * NANOS_PER_MS
+        hasPairingExpiry = true
         _pairingPin.value = pin
         _oneTimePairingToken.value = oneTime
         _pairingExpiryMs.value = expiry
@@ -95,14 +103,16 @@ class WorkbenchAuthStore internal constructor(
         _pairingPin.value = null
         _oneTimePairingToken.value = null
         _pairingExpiryMs.value = 0L
+        pairingExpiryNs = 0L
+        hasPairingExpiry = false
     }
 
     fun checkAndExpirePairingMode(): Boolean = synchronized(lock) {
-        checkAndExpirePairingModeLocked(System.currentTimeMillis())
+        checkAndExpirePairingModeLocked(nowNs())
     }
 
-    private fun checkAndExpirePairingModeLocked(nowMs: Long): Boolean {
-        if (_isPairingActive.value && nowMs > _pairingExpiryMs.value) {
+    private fun checkAndExpirePairingModeLocked(currentNs: Long): Boolean {
+        if (_isPairingActive.value && hasPairingExpiry && currentNs - pairingExpiryNs > 0L) {
             stopPairingModeLocked()
         }
         return _isPairingActive.value
@@ -110,12 +120,13 @@ class WorkbenchAuthStore internal constructor(
 
     /**
      * 构造供扫码配对的局域网 Web 调试面板 URL（携带一次性令牌 `ot`）。
-     * 未开启配对模式或地址为空时返回 null。
+     * 未开启配对模式或地址非法/为空时返回 null。
      */
     fun buildPairingUrl(address: String?): String? {
-        if (address.isNullOrBlank() || !checkAndExpirePairingMode()) return null
+        val cleanAddr = sanitizePairingHostPort(address) ?: return null
+        if (!checkAndExpirePairingMode()) return null
         val ot = _oneTimePairingToken.value ?: return null
-        return "http://$address/web?ot=$ot"
+        return "http://$cleanAddr/web?ot=$ot"
     }
 
     fun pairWithPin(pin: String): PairResult = synchronized(lock) {
@@ -136,13 +147,18 @@ class WorkbenchAuthStore internal constructor(
     }
 
     private fun verifyPairingSecretLocked(provided: String, expected: String?): PairResult {
-        val now = System.currentTimeMillis()
-        if (_bruteForceProtectionEnabled.value && now < lockoutUntilMs) {
-            val retryAfterSec = ((lockoutUntilMs - now) / 1000).toInt().coerceAtLeast(1)
-            return PairResult.LockedOut(retryAfterSec)
+        val currentNs = nowNs()
+        if (_bruteForceProtectionEnabled.value && hasLockout) {
+            val remainingNs = lockoutUntilNs - currentNs
+            if (remainingNs > 0L) {
+                val retryAfterSec = (remainingNs / NANOS_PER_SEC).toInt().coerceAtLeast(1)
+                return PairResult.LockedOut(retryAfterSec)
+            }
+            hasLockout = false
+            lockoutUntilNs = 0L
         }
 
-        if (!checkAndExpirePairingModeLocked(now)) {
+        if (!checkAndExpirePairingModeLocked(currentNs)) {
             return PairResult.PairingModeInactive
         }
 
@@ -154,7 +170,8 @@ class WorkbenchAuthStore internal constructor(
             if (_bruteForceProtectionEnabled.value) {
                 failedAttempts++
                 if (failedAttempts >= MAX_FAILED_ATTEMPTS) {
-                    lockoutUntilMs = now + LOCKOUT_DURATION_MS
+                    lockoutUntilNs = currentNs + LOCKOUT_DURATION_MS * NANOS_PER_MS
+                    hasLockout = true
                     stopPairingModeLocked()
                     return PairResult.LockedOut((LOCKOUT_DURATION_MS / 1000).toInt())
                 }
@@ -205,8 +222,12 @@ class WorkbenchAuthStore internal constructor(
     }
 
     private fun addTokenLocked(token: String) {
-        val updated = _authorizedTokens.value.toMutableSet()
+        val updated = LinkedHashSet(_authorizedTokens.value)
         updated.add(token)
+        while (updated.size > MAX_AUTHORIZED_TOKENS) {
+            val first = updated.firstOrNull() ?: break
+            updated.remove(first)
+        }
         saveTokensLocked(updated)
     }
 
@@ -260,5 +281,16 @@ class WorkbenchAuthStore internal constructor(
         private const val LOCKOUT_DURATION_MS = 60 * 1000L // 60 seconds
         private const val ONE_TIME_TOKEN_BYTES = 12
         private const val BEARER_TOKEN_BYTES = 32
+        private const val NANOS_PER_MS = 1_000_000L
+        private const val NANOS_PER_SEC = 1_000_000_000L
+        internal const val MAX_AUTHORIZED_TOKENS = 128
+
+        internal fun sanitizePairingHostPort(address: String?): String? {
+            val clean = address?.trim().orEmpty()
+            if (clean.isEmpty()) return null
+            if (clean.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) return null
+            if (clean.any { it == '/' || it == '\\' || it == '@' || it == '?' || it == '#' }) return null
+            return clean
+        }
     }
 }

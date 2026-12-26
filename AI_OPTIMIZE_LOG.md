@@ -4,6 +4,19 @@
 
 ## 已完成优化记录
 
+### 2026-12-26 13:19 (+09:00) — AUD-B41 (v1.1.127)
+- **【优先级】** P1 Workbench 认证单调时钟、TLS 代理启停并发/无 DNS 阻塞与 MCP 审计有界脱敏加固
+- **【改动摘要】** 加固 `WorkbenchAuthStore`（单调时钟 `System.nanoTime()` 计算配对过期与防爆破锁定免疫壁钟回拨、`buildPairingUrl` 宿主机地址安全校验防路径/CRLF 注入、已授权令牌 `128` 上限）、`WorkbenchTlsProxy`（`lifecycleLock` 同步 `start()`/`stop()` 消除并发竞态 `SSLServerSocket` 泄漏、前置端口范围校验）、`WorkbenchTlsCertificateStore`（严格 IPv4 字面量解析替代 `InetAddress.getByName` 杜绝非法 SAN 触发 DNS 阻塞并补齐异常观测）及 `McpAuditStore`（非正数 `maxEntries`/`maxBytes` 钳制防 `coerceIn` 崩溃、大文件尾部有界读防 OOM、扩展复合敏感键名子串脱敏）。版本递增至 `1.1.127` (`VERSION_CODE=129`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchAuthStore.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchTlsProxy.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/WorkbenchTlsCertificateStore.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/workbench/McpAuditAndErrors.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/workbench/WorkbenchSecurityAndLifecycleHardeningTest.kt`
+  - `version.properties`
+  - `AUDIT_BACKLOG.md`
+  - `AI_OPTIMIZE_LOG.md`
+
 ### 2026-12-26 12:23 (+09:00) — AUD-B40 (v1.1.126)
 - **【优先级】** P1 OCR/皮卡鱼/自定义组件与崩溃日志核心模块并发、有界流与原子替换加固
 - **【改动摘要】** 加固 `OcrManager`（`jobLock` 并发互斥、卸载前取消活跃下载与校准、全量捕获校准异常与取消透传防 `Running` 卡死、`[1,16]` 线程数钳制）、`PikafishNnueManager`（`.bak` 备份回滚替换防覆盖失败破坏既有权重、回退 API `2MB` 有界读与 URL 协议校验、`importFromStream` 透传 `CancellationException`）、`CustomComponentManager`（`downloadToFile` 协议校验与 `256MB` 头/流双重上限、`.tmp` 原子元数据写盘、`manifest` `1MB` 上限防 OOM、`try/finally` 关闭 ZIP 条目与导出过滤 `.tmp`）及 `CrashLogManager`（`readCrashLog` `2MB` 有界读、`maxFiles >= 1` 钳制与写盘失败观测）。版本递增至 `1.1.126` (`VERSION_CODE=128`)。
