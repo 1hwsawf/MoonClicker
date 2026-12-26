@@ -89,3 +89,9 @@
 - [x] **M8-1 全局未捕获异常崩溃日志持久化**：将 Native/JVM 崩溃堆栈自动落盘至 `files/crash_logs/` 并在关于页支持查看与导出。
 - [x] **M8-2 [P0] 前台保活通知与异常自恢复强化**：完善 `ScriptStatusNotifier` 通知栏暂停/继续/急停交互，新增低电量或过热自动保护暂停。
 - [x] **M8-3 [P2] Keystore 敏感凭据加密与备份隔离**：使用 Android Keystore 加密 `WorkbenchAuthStore` 与敏感 `data.*` 变量，完善 `data_extraction_rules.xml`。
+
+## M9 免 Shizuku / 免 Root 内置无线 ADB 自举通道
+- [ ] **M9-1 [P1] 无线 ADB 密钥持久化、mDNS 端口发现与 TLS 配对客户端**：实现 ADB RSA 密钥对生成与持久化存储、Android 11+ `_adb-tls-pairing._tcp` / `_adb-tls-connect._tcp` mDNS 端口自动发现，以及基于 SPAKE2 + TLSv1.3 的 6 位配对码无线调试配对客户端（含纯 JVM 协议契约单测）。
+- [ ] **M9-2 [P1] 内置无线 ADB 协议客户端与 `app_process` 自举常驻服务**：实现 ADB TLS/TCP 协议帧（`CNXN`/`AUTH`/`OPEN`/`WRTE`/`CLSE`）收发，通过本机 `adbd`（UID 2000 `shell`）执行 `app_process` 拉起 `MoonClickerService` 并经 Binder 回传 App（摆脱对 Shizuku App 的依赖，不依赖 ADB 长连接，兼容 Android 10 及以下 `tcpip 5555`），补齐对称停止与超时清理。
+- [ ] **M9-3 [P1] 无线 ADB 通道接入 `WorkMode`、故障切换与三端健康观测**：新增 `WorkMode.WIRELESS_ADB` 通道并接入 `ChannelFailoverController` 心跳探活与故障自动降级/重连，同步在 `KeepAliveHealthChecker`、`SystemHealthService` 与 MCP `get_channel_health` / `recover_channel` 完整透出无线 ADB 配对态与连接态。
+- [ ] **M9-4 [P1] 通知栏 6 位配对码直填与重启免重配一键引导 UI**：在权限体检页与设置页提供「无线 ADB 配对」引导，支持通知栏 `RemoteInput` 直接输入 6 位配对码完成免电脑配对、设备重启后一键免重配重连，并针对小米/HyperOS、OPPO、vivo 展示对应模拟点击安全开关指引。
