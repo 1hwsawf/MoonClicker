@@ -21,6 +21,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import timber.log.Timber
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -94,6 +95,7 @@ class PikafishNnueManager @Inject constructor(
         encodeDefaults = true
     }
     private val downloader = ResumableMirrorDownloader()
+    private val jobLock = Any()
     private var downloadJob: Job? = null
 
     val targetFile: File
@@ -118,92 +120,95 @@ class PikafishNnueManager @Inject constructor(
     fun partialDownloadBytes(): Long = ResumableMirrorDownloader.existingPartialBytes(partFile)
 
     fun refresh() {
-        if (downloadJob?.isActive == true) return
+        val active = synchronized(jobLock) { downloadJob?.isActive == true }
+        if (active) return
         _state.value = detectInstalledState()
     }
 
     fun download(overrideUrl: String? = null, expectedSha256Override: String? = null) {
-        if (downloadJob?.isActive == true) return
-        downloadJob = scope.launch {
-            val target = targetFile
-            val part = partFile
-            val existingPartial = ResumableMirrorDownloader.existingPartialBytes(part)
-            _state.value = PikafishNnueState.Downloading(
-                bytes = existingPartial,
-                total = 0L,
-                resumedFromBytes = existingPartial,
-            )
-            try {
-                target.parentFile?.mkdirs()
-                val candidates = buildCandidateUrls(overrideUrl)
-                val configuredSha = (expectedSha256Override ?: appSettings.pikafishExpectedSha256.value)
-                    .trim()
-                    .takeIf { it.isNotEmpty() }
-                // 若下载物可能是 .zip，则先不在 downloader 阶段用 .nnue 的 SHA 拒绝，待解压后对 .nnue 严格校验；
-                // 对直链 .nnue 则直接在 downloader 阶段完成多镜像 SHA256 故障转移校验。
-                val zipCandidateLikely = candidates.any { it.substringBefore('?').endsWith(".zip", ignoreCase = true) }
-                val downloaderSha = if (zipCandidateLikely) null else configuredSha
+        synchronized(jobLock) {
+            if (downloadJob?.isActive == true) return
+            downloadJob = scope.launch {
+                val target = targetFile
+                val part = partFile
+                val existingPartial = ResumableMirrorDownloader.existingPartialBytes(part)
+                _state.value = PikafishNnueState.Downloading(
+                    bytes = existingPartial,
+                    total = 0L,
+                    resumedFromBytes = existingPartial,
+                )
+                try {
+                    target.parentFile?.mkdirs()
+                    val candidates = buildCandidateUrls(overrideUrl)
+                    val configuredSha = (expectedSha256Override ?: appSettings.pikafishExpectedSha256.value)
+                        .trim()
+                        .takeIf { it.isNotEmpty() }
+                    // 若下载物可能是 .zip，则先不在 downloader 阶段用 .nnue 的 SHA 拒绝，待解压后对 .nnue 严格校验；
+                    // 对直链 .nnue 则直接在 downloader 阶段完成多镜像 SHA256 故障转移校验。
+                    val zipCandidateLikely = candidates.any { it.substringBefore('?').endsWith(".zip", ignoreCase = true) }
+                    val downloaderSha = if (zipCandidateLikely) null else configuredSha
 
-                persistentLogStore.appendSystem(
-                    LOG_CHANNEL_ID,
-                    "NNUE_DOWNLOAD",
-                    "开始下载皮卡鱼权重（候选线路 ${candidates.size} 条，已有断点 ${existingPartial}B）",
-                )
+                    persistentLogStore.appendSystem(
+                        LOG_CHANNEL_ID,
+                        "NNUE_DOWNLOAD",
+                        "开始下载皮卡鱼权重（候选线路 ${candidates.size} 条，已有断点 ${existingPartial}B）",
+                    )
 
-                val dlResult = downloader.download(
-                    candidateUrls = candidates,
-                    partFile = part,
-                    expectedSha256 = downloaderSha,
-                    onProgress = { p ->
-                        _state.value = PikafishNnueState.Downloading(
-                            bytes = p.bytes,
-                            total = p.total,
-                            mirrorIndex = p.mirrorIndex,
-                            mirrorCount = p.mirrorCount,
-                            mirrorHost = p.mirrorHost,
-                            resumedFromBytes = p.resumedFromBytes,
-                        )
-                    },
-                )
+                    val dlResult = downloader.download(
+                        candidateUrls = candidates,
+                        partFile = part,
+                        expectedSha256 = downloaderSha,
+                        onProgress = { p ->
+                            _state.value = PikafishNnueState.Downloading(
+                                bytes = p.bytes,
+                                total = p.total,
+                                mirrorIndex = p.mirrorIndex,
+                                mirrorCount = p.mirrorCount,
+                                mirrorHost = p.mirrorHost,
+                                resumedFromBytes = p.resumedFromBytes,
+                            )
+                        },
+                    )
 
-                val installed = finalizeWeightFile(
-                    partFile = dlResult.partFile,
-                    target = target,
-                    sourceUrl = dlResult.sourceUrl,
-                    expectedSha256 = configuredSha,
-                    precomputedRawSha256 = dlResult.sha256,
-                )
-                _state.value = installed
-                persistentLogStore.appendSystem(
-                    LOG_CHANNEL_ID,
-                    "NNUE_DOWNLOAD",
-                    "下载并安装完成（${installed.sizeBytes}B，SHA256=${installed.sha256.take(12)}…，来源=${ResumableMirrorDownloader.extractHost(dlResult.sourceUrl)}，续传=${dlResult.resumedFromBytes}B）",
-                )
-            } catch (e: CancellationException) {
-                // 保留 .part 与 .meta.json 以支持下次继续断点续传
-                val savedBytes = ResumableMirrorDownloader.existingPartialBytes(part)
-                persistentLogStore.appendSystem(
-                    LOG_CHANNEL_ID,
-                    "NNUE_DOWNLOAD",
-                    "下载已取消，保留断点缓存 ${savedBytes}B",
-                )
-                _state.value = detectInstalledState()
-                throw e
-            } catch (t: Throwable) {
-                if (t is Sha256MismatchException) {
-                    ResumableMirrorDownloader.clearPartial(part)
+                    val installed = finalizeWeightFile(
+                        partFile = dlResult.partFile,
+                        target = target,
+                        sourceUrl = dlResult.sourceUrl,
+                        expectedSha256 = configuredSha,
+                        precomputedRawSha256 = dlResult.sha256,
+                    )
+                    _state.value = installed
+                    persistentLogStore.appendSystem(
+                        LOG_CHANNEL_ID,
+                        "NNUE_DOWNLOAD",
+                        "下载并安装完成（${installed.sizeBytes}B，SHA256=${installed.sha256.take(12)}…，来源=${ResumableMirrorDownloader.extractHost(dlResult.sourceUrl)}，续传=${dlResult.resumedFromBytes}B）",
+                    )
+                } catch (e: CancellationException) {
+                    // 保留 .part 与 .meta.json 以支持下次继续断点续传
+                    val savedBytes = ResumableMirrorDownloader.existingPartialBytes(part)
+                    persistentLogStore.appendSystem(
+                        LOG_CHANNEL_ID,
+                        "NNUE_DOWNLOAD",
+                        "下载已取消，保留断点缓存 ${savedBytes}B",
+                    )
+                    _state.value = detectInstalledState()
+                    throw e
+                } catch (t: Throwable) {
+                    if (t is Sha256MismatchException) {
+                        ResumableMirrorDownloader.clearPartial(part)
+                    }
+                    val savedBytes = ResumableMirrorDownloader.existingPartialBytes(part)
+                    Timber.e(t, "Pikafish NNUE download failed")
+                    persistentLogStore.appendSystem(
+                        LOG_CHANNEL_ID,
+                        "NNUE_FAIL",
+                        "下载失败：${t.message ?: t.javaClass.simpleName}（保留断点 ${savedBytes}B）",
+                    )
+                    _state.value = PikafishNnueState.Failed(
+                        reason = t.message ?: t.javaClass.simpleName,
+                        partialBytes = savedBytes,
+                    )
                 }
-                val savedBytes = ResumableMirrorDownloader.existingPartialBytes(part)
-                Timber.e(t, "Pikafish NNUE download failed")
-                persistentLogStore.appendSystem(
-                    LOG_CHANNEL_ID,
-                    "NNUE_FAIL",
-                    "下载失败：${t.message ?: t.javaClass.simpleName}（保留断点 ${savedBytes}B）",
-                )
-                _state.value = PikafishNnueState.Failed(
-                    reason = t.message ?: t.javaClass.simpleName,
-                    partialBytes = savedBytes,
-                )
             }
         }
     }
@@ -231,6 +236,9 @@ class PikafishNnueManager @Inject constructor(
                     "本地导入成功（${installed.sizeBytes}B，SHA256=${installed.sha256.take(12)}…）",
                 )
                 Result.success(installed)
+            } catch (e: CancellationException) {
+                importPart.delete()
+                throw e
             } catch (t: Throwable) {
                 importPart.delete()
                 Timber.e(t, "Pikafish NNUE import failed")
@@ -307,8 +315,10 @@ class PikafishNnueManager @Inject constructor(
         }
 
     fun cancelDownload() {
-        downloadJob?.cancel()
-        downloadJob = null
+        synchronized(jobLock) {
+            downloadJob?.cancel()
+            downloadJob = null
+        }
     }
 
     /** 清理中断遗留的临时文件（解压/导入暂存与未完成的元数据临时文件）。 */
@@ -333,7 +343,8 @@ class PikafishNnueManager @Inject constructor(
 
     /** 对称清理未完成的断点续传缓存（`.part` 与 `.part.meta.json`）及遗留临时文件。 */
     fun clearPartialDownload() {
-        if (downloadJob?.isActive == true) return
+        val active = synchronized(jobLock) { downloadJob?.isActive == true }
+        if (active) return
         ResumableMirrorDownloader.clearPartial(partFile)
         cleanupOrphanTemps()
         _state.value = detectInstalledState()
@@ -422,7 +433,9 @@ class PikafishNnueManager @Inject constructor(
             extraMirrorUrls = DownloadMirrorResolver.AUTOLUA_PIKAFISH_MIRROR_URLS,
         ).toMutableList()
         if (mode != DownloadMirrorMode.CUSTOM) {
-            val apiFallback = runCatching { resolveFallbackApiUrl() }.getOrNull()
+            val apiFallback = runCatching { resolveFallbackApiUrl() }
+                .onFailure { Timber.w(it, "Failed to query fallback Pikafish releases API") }
+                .getOrNull()
             if (!apiFallback.isNullOrBlank() && apiFallback !in baseList) {
                 baseList.addAll(
                     DownloadMirrorResolver.expandSingleUrl(
@@ -472,11 +485,7 @@ class PikafishNnueManager @Inject constructor(
             throw Sha256MismatchException(normalizedExpected, finalSha256)
         }
 
-        if (target.exists()) target.delete()
-        if (!workingFile.renameTo(target)) {
-            workingFile.copyTo(target, overwrite = true)
-            workingFile.delete()
-        }
+        replaceFileWithBackup(workingFile, target)
         ResumableMirrorDownloader.metaFileFor(partFile).delete()
         writeInstalledMeta(
             InstalledNnueMeta(
@@ -518,7 +527,7 @@ class PikafishNnueManager @Inject constructor(
         }
         return try {
             if (apiConn.responseCode !in 200..299) return null
-            val body = apiConn.inputStream.bufferedReader().use { it.readText() }
+            val body = apiConn.inputStream.use { readBoundedUtf8(it, MAX_API_RESPONSE_BYTES) }
             val releases = json.parseToJsonElement(body).jsonArray
             for (rel in releases) {
                 val assets = rel.jsonObject["assets"]?.jsonArray ?: continue
@@ -526,7 +535,7 @@ class PikafishNnueManager @Inject constructor(
                     val obj = asset.jsonObject
                     val name = obj["name"]?.jsonPrimitive?.content.orEmpty()
                     val url = obj["browser_download_url"]?.jsonPrimitive?.content.orEmpty()
-                    if (name.endsWith(".nnue", ignoreCase = true) && url.isNotBlank()) {
+                    if (name.endsWith(".nnue", ignoreCase = true) && DownloadMirrorResolver.isValidHttpUrl(url)) {
                         return url
                     }
                 }
@@ -547,10 +556,50 @@ class PikafishNnueManager @Inject constructor(
         internal const val LOG_CHANNEL_ID = "_pikafish_nnue"
         internal const val MAX_ZIP_ENTRIES = 1_000
         internal const val MAX_EXTRACT_BYTES = 256L * 1024L * 1024L
+        internal const val MAX_API_RESPONSE_BYTES = 2L * 1024L * 1024L
         internal const val IMPORT_PART_NAME = "pikafish_import.part"
         internal const val EXTRACTED_PART_NAME = "pikafish_extracted.part"
         internal const val META_TMP_NAME = "pikafish.nnue.meta.json.tmp"
-        private val ORPHAN_TEMP_NAMES = listOf(IMPORT_PART_NAME, EXTRACTED_PART_NAME, META_TMP_NAME)
+        internal const val BACKUP_FILE_NAME = "pikafish.nnue.bak"
+        private val ORPHAN_TEMP_NAMES = listOf(IMPORT_PART_NAME, EXTRACTED_PART_NAME, META_TMP_NAME, BACKUP_FILE_NAME)
+
+        internal fun readBoundedUtf8(input: InputStream, maxBytes: Long): String {
+            val out = ByteArrayOutputStream()
+            copyWithLimit(input, out, maxBytes)
+            return out.toString(Charsets.UTF_8.name())
+        }
+
+        internal fun replaceFileWithBackup(source: File, target: File) {
+            val backup = File(target.parentFile ?: File("."), BACKUP_FILE_NAME)
+            val hadExisting = target.exists()
+            if (hadExisting) {
+                if (backup.exists()) backup.delete()
+                if (!target.renameTo(backup)) {
+                    target.copyTo(backup, overwrite = true)
+                    target.delete()
+                }
+            }
+            try {
+                if (!source.renameTo(target)) {
+                    source.copyTo(target, overwrite = true)
+                    source.delete()
+                }
+                if (backup.exists()) backup.delete()
+            } catch (t: Throwable) {
+                runCatching { if (target.exists()) target.delete() }
+                if (hadExisting && backup.exists()) {
+                    runCatching {
+                        if (!backup.renameTo(target)) {
+                            backup.copyTo(target, overwrite = true)
+                            backup.delete()
+                        }
+                    }.onFailure { restoreErr ->
+                        Timber.w(restoreErr, "Failed to restore pikafish backup after replacement error")
+                    }
+                }
+                throw t
+            }
+        }
 
         internal fun copyWithLimit(input: InputStream, output: OutputStream, maxBytes: Long): Long {
             val buffer = ByteArray(16 * 1024)

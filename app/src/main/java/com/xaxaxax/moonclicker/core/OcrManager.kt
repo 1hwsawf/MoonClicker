@@ -6,6 +6,7 @@ import com.xaxaxax.moonclicker.ocr.OcrCalibrator
 import com.xaxaxax.moonclicker.ocr.OcrPackInstaller
 import com.xaxaxax.moonclicker.ocr.OcrPackState
 import com.xaxaxax.moonclicker.ocr.OcrRuntime
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,7 +40,9 @@ class OcrManager @Inject constructor(
     private val appSettings: AppSettings,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val jobLock = Any()
     private var download: Job? = null
+    private var calibrationJob: Job? = null
 
     val packState: StateFlow<OcrPackState> = installer.state
 
@@ -54,32 +57,45 @@ class OcrManager @Inject constructor(
 
     /** 實際使用的執行緒數：手動設定優先，其次是校準結果；兩者都沒有時取 4（研究中多數機型的最佳值）。 */
     val effectiveThreads: Int
-        get() = appSettings.ocrThreads.value.takeIf { it > 0 }
-            ?: appSettings.ocrCalibratedThreads.value.takeIf { it > 0 }
-            ?: DEFAULT_THREADS
+        get() = resolveEffectiveThreads(
+            manualThreads = appSettings.ocrThreads.value,
+            calibratedThreads = appSettings.ocrCalibratedThreads.value,
+        )
 
     /** 給腳本執行用的設定；未安裝回傳 `null`。 */
     fun runtime(): OcrRuntime? = installer.installedDir?.let { OcrRuntime(it, effectiveThreads) }
 
     fun download(overrideUrl: String? = null) {
-        if (download?.isActive == true) return
-        val official = installer.officialUrl ?: return
-        val urls = if (!overrideUrl.isNullOrBlank()) {
-            DownloadMirrorResolver.expandSingleUrl(
-                url = overrideUrl,
-                useMirrorForGitHub = appSettings.componentMirrorMode.value != DownloadMirrorMode.DIRECT,
-            )
-        } else {
-            DownloadMirrorResolver.resolveCandidateUrls(
-                officialUrl = official,
-                mode = appSettings.componentMirrorMode.value,
-                customUrl = appSettings.ocrCustomDownloadUrl.value,
-                extraMirrorUrls = DownloadMirrorResolver.AUTOLUA_OCR_MIRROR_URLS,
-            )
-        }
-        download = scope.launch {
-            installer.download(urls)
-            if (installer.state.value is OcrPackState.Installed) calibrate()
+        synchronized(jobLock) {
+            if (download?.isActive == true) return
+            val official = installer.officialUrl ?: return
+            val urls = if (!overrideUrl.isNullOrBlank()) {
+                DownloadMirrorResolver.expandSingleUrl(
+                    url = overrideUrl,
+                    useMirrorForGitHub = appSettings.componentMirrorMode.value != DownloadMirrorMode.DIRECT,
+                )
+            } else {
+                DownloadMirrorResolver.resolveCandidateUrls(
+                    officialUrl = official,
+                    mode = appSettings.componentMirrorMode.value,
+                    customUrl = appSettings.ocrCustomDownloadUrl.value,
+                    extraMirrorUrls = DownloadMirrorResolver.AUTOLUA_OCR_MIRROR_URLS,
+                )
+            }
+            if (urls.isEmpty()) {
+                Timber.w("OcrManager: no valid candidate URLs for download (override=%s)", overrideUrl)
+                return
+            }
+            download = scope.launch {
+                try {
+                    installer.download(urls)
+                    if (installer.state.value is OcrPackState.Installed) calibrate()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Timber.w(t, "OcrManager: unexpected error during OCR pack download")
+                }
+            }
         }
     }
 
@@ -88,7 +104,7 @@ class OcrManager @Inject constructor(
         installer.installFromZip(zipFile)
         return when (val st = installer.state.value) {
             is OcrPackState.Installed -> {
-                scope.launch { calibrate() }
+                recalibrate()
                 Result.success(Unit)
             }
             is OcrPackState.Failed -> Result.failure(IllegalStateException(st.reason))
@@ -100,19 +116,39 @@ class OcrManager @Inject constructor(
     suspend fun exportToZip(output: OutputStream): Boolean = installer.exportToZip(output)
 
     fun cancelDownload() {
-        download?.cancel()
+        synchronized(jobLock) {
+            download?.cancel()
+            download = null
+        }
     }
 
     fun uninstall() {
+        val activeDownload: Job?
+        val activeCalibration: Job?
+        synchronized(jobLock) {
+            activeDownload = download
+            download = null
+            activeCalibration = calibrationJob
+            calibrationJob = null
+        }
+        activeDownload?.cancel()
+        activeCalibration?.cancel()
         scope.launch {
-            installer.uninstall()
-            appSettings.setOcrCalibratedThreads(0)
-            _calibration.value = OcrCalibrationState.Idle
+            runCatching {
+                installer.uninstall()
+                appSettings.setOcrCalibratedThreads(0)
+                _calibration.value = OcrCalibrationState.Idle
+            }.onFailure { err ->
+                Timber.w(err, "OcrManager: failed to uninstall OCR pack")
+            }
         }
     }
 
     fun recalibrate() {
-        scope.launch { calibrate() }
+        synchronized(jobLock) {
+            if (calibrationJob?.isActive == true) return
+            calibrationJob = scope.launch { calibrate() }
+        }
     }
 
     /** 腳本執行中不校準：同時推論會互相拖慢，量到的數字沒有意義。設定頁也會停用按鈕。 */
@@ -124,13 +160,24 @@ class OcrManager @Inject constructor(
             val results = OcrCalibrator.measure(dir)
             OcrCalibrator.fastest(results)?.let(appSettings::setOcrCalibratedThreads)
             OcrCalibrationState.Done(results)
-        } catch (e: IllegalStateException) {
-            Timber.e(e, "OCR calibration failed")
-            OcrCalibrationState.Failed(e.message ?: e.javaClass.simpleName)
+        } catch (e: CancellationException) {
+            _calibration.value = OcrCalibrationState.Idle
+            throw e
+        } catch (t: Throwable) {
+            Timber.e(t, "OCR calibration failed")
+            OcrCalibrationState.Failed(t.message ?: t.javaClass.simpleName)
         }
     }
 
-    private companion object {
+    internal companion object {
         const val DEFAULT_THREADS = 4
+        const val MAX_THREADS = 16
+
+        internal fun resolveEffectiveThreads(manualThreads: Int, calibratedThreads: Int): Int {
+            val chosen = manualThreads.takeIf { it > 0 }
+                ?: calibratedThreads.takeIf { it > 0 }
+                ?: DEFAULT_THREADS
+            return chosen.coerceIn(1, MAX_THREADS)
+        }
     }
 }

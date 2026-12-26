@@ -4,6 +4,19 @@
 
 ## 已完成优化记录
 
+### 2026-12-26 12:23 (+09:00) — AUD-B40 (v1.1.126)
+- **【优先级】** P1 OCR/皮卡鱼/自定义组件与崩溃日志核心模块并发、有界流与原子替换加固
+- **【改动摘要】** 加固 `OcrManager`（`jobLock` 并发互斥、卸载前取消活跃下载与校准、全量捕获校准异常与取消透传防 `Running` 卡死、`[1,16]` 线程数钳制）、`PikafishNnueManager`（`.bak` 备份回滚替换防覆盖失败破坏既有权重、回退 API `2MB` 有界读与 URL 协议校验、`importFromStream` 透传 `CancellationException`）、`CustomComponentManager`（`downloadToFile` 协议校验与 `256MB` 头/流双重上限、`.tmp` 原子元数据写盘、`manifest` `1MB` 上限防 OOM、`try/finally` 关闭 ZIP 条目与导出过滤 `.tmp`）及 `CrashLogManager`（`readCrashLog` `2MB` 有界读、`maxFiles >= 1` 钳制与写盘失败观测）。版本递增至 `1.1.126` (`VERSION_CODE=128`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/core/OcrManager.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/core/PikafishNnueManager.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/core/CustomComponentManager.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/core/CrashLogManager.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/core/CoreManagersHardeningTest.kt`
+  - `version.properties`
+  - `AUDIT_BACKLOG.md`
+  - `AI_OPTIMIZE_LOG.md`
+
 ### 2026-12-26 11:41 (+09:00) — AUD-B39 (v1.1.125)
 - **【优先级】** P1 熄屏挂机并发背光防竞态、悬浮窗位置/皮肤原子清理与截屏防冲突/OOM 加固
 - **【改动摘要】** 加固 `ScreenOffAfkManager`（单调时钟 `DoubleTapDetector` 防壁钟回拨误退出、修复提示淡出 `Runnable` 未取消缺陷、Root 背光读写单线程串行化 + `sessionToken` 防 `start()->stop()` 竞态锁死黑屏与 `[1,255]` 亮度还原钳制、补齐 `Timber.w` 观测）、`StaticFrameDetector`（已回收 `Bitmap` 保护与双精度百分比钳位）、`FloatingPositionStore`/`FloatingSkinStore`（过滤 `NaN`/`Infinity` 防 `roundToInt()` 崩溃、写盘失败与重置对称清理 `.tmp`）及 `FloatingScreenshotStore`（同毫秒严格单调唯一 ID 防突发截屏覆盖、`reloadFromDisk` 增加 `16MB` 单文件上限防 OOM）。版本递增至 `1.1.125` (`VERSION_CODE=127`)。

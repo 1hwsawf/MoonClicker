@@ -9,6 +9,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import timber.log.Timber
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -69,6 +70,8 @@ class CrashLogManager(
         writeAtomically(outFile, content, nowMs)
         pruneOldFiles()
         outFile
+    }.onFailure { err ->
+        runCatching { Timber.w(err, "Failed to write JVM crash report") }
     }.getOrNull()
 
     /**
@@ -115,6 +118,8 @@ class CrashLogManager(
         writeAtomically(outFile, content, nowMs)
         pruneOldFiles()
         outFile
+    }.onFailure { err ->
+        Timber.w(err, "Failed to write Lua error report for script=%s", scriptId)
     }.getOrNull()
 
     fun listCrashLogs(
@@ -136,11 +141,31 @@ class CrashLogManager(
             .take(safeLimit)
     }
 
-    fun readCrashLog(fileName: String): String? {
+    fun readCrashLog(fileName: String, maxBytes: Int = MAX_READ_BYTES): String? {
         val target = resolveSafeLogFile(fileName) ?: return null
         if (!target.isFile) return null
-        return runCatching { target.readText(Charsets.UTF_8) }
-            .onFailure { Timber.w(it, "Failed to read crash log: %s", target.name) }
+        val limit = maxBytes.coerceAtLeast(1)
+        return runCatching {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8 * 1024)
+            var total = 0
+            var truncated = false
+            target.inputStream().use { input ->
+                while (true) {
+                    val remaining = limit - total
+                    if (remaining <= 0) {
+                        if (input.read() >= 0) truncated = true
+                        break
+                    }
+                    val n = input.read(buf, 0, minOf(buf.size, remaining))
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    total += n
+                }
+            }
+            val text = out.toString(Charsets.UTF_8.name())
+            if (truncated) "$text\n... [truncated after $limit bytes]" else text
+        }.onFailure { Timber.w(it, "Failed to read crash log: %s", target.name) }
             .getOrNull()
     }
 
@@ -233,17 +258,19 @@ class CrashLogManager(
 
     private fun pruneOldFiles() {
         cleanupOrphanTemps()
+        val keep = maxFiles.coerceAtLeast(1)
         val files = crashDir.listFiles { f -> f.isFile && f.name.endsWith(".log") }
             ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
             ?: return
-        if (files.size > maxFiles) {
-            files.drop(maxFiles).forEach { it.delete() }
+        if (files.size > keep) {
+            files.drop(keep).forEach { it.delete() }
         }
     }
 
     companion object {
         const val CRASH_DIR_NAME = "crash_logs"
         const val DEFAULT_MAX_FILES = 20
+        internal const val MAX_READ_BYTES = 2 * 1024 * 1024
 
         @Volatile
         private var installed = false

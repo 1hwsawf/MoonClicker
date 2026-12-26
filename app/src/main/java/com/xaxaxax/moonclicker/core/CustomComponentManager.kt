@@ -5,9 +5,7 @@ import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.SafePath
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +25,7 @@ import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -83,6 +82,8 @@ class CustomComponentManager private constructor(
         prettyPrint = true
         encodeDefaults = true
     }
+
+    private val downloadSeq = AtomicLong(0L)
 
     private val _components = MutableStateFlow<List<CustomComponent>>(emptyList())
     val components: StateFlow<List<CustomComponent>> = _components.asStateFlow()
@@ -146,32 +147,35 @@ class CustomComponentManager private constructor(
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val entry = zis.nextEntry ?: break
-                    if (++entryCount > MAX_ZIP_ENTRIES) {
-                        throw SecurityException("压缩包条目数超出上限 ($MAX_ZIP_ENTRIES)")
-                    }
-                    val outFile = SafePath.resolve(staging, entry.name) ?: run {
-                        logEvent("COMPONENT_ZIP_SKIP_UNSAFE", "skipped insecure zip entry: ${entry.name}")
-                        continue
-                    }
-                    if (entry.isDirectory) {
-                        outFile.mkdirs()
-                    } else {
-                        outFile.parentFile?.mkdirs()
-                        FileOutputStream(outFile).use { fos ->
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val n = zis.read(buf)
-                                if (n <= 0) break
-                                extractedBytes += n
-                                if (extractedBytes > MAX_EXTRACT_BYTES) {
-                                    throw SecurityException("压缩包解压大小超出上限 (${MAX_EXTRACT_BYTES / (1024 * 1024)} MB)")
-                                }
-                                fos.write(buf, 0, n)
-                            }
+                    try {
+                        if (++entryCount > MAX_ZIP_ENTRIES) {
+                            throw SecurityException("压缩包条目数超出上限 ($MAX_ZIP_ENTRIES)")
                         }
-                        extractedCount++
+                        val outFile = SafePath.resolve(staging, entry.name) ?: run {
+                            logEvent("COMPONENT_ZIP_SKIP_UNSAFE", "skipped insecure zip entry: ${entry.name}")
+                            continue
+                        }
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { fos ->
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val n = zis.read(buf)
+                                    if (n <= 0) break
+                                    extractedBytes += n
+                                    if (extractedBytes > MAX_EXTRACT_BYTES) {
+                                        throw SecurityException("压缩包解压大小超出上限 (${MAX_EXTRACT_BYTES / (1024 * 1024)} MB)")
+                                    }
+                                    fos.write(buf, 0, n)
+                                }
+                            }
+                            extractedCount++
+                        }
+                    } finally {
+                        zis.closeEntry()
                     }
-                    zis.closeEntry()
                 }
             }
             if (extractedCount == 0) {
@@ -307,7 +311,8 @@ class CustomComponentManager private constructor(
             return@withContext Result.failure(err)
         }
         rootDir.mkdirs()
-        val tempFile = File(rootDir, "url_download_${System.currentTimeMillis()}.part")
+        val seq = downloadSeq.incrementAndGet()
+        val tempFile = File(rootDir, "url_download_${System.currentTimeMillis()}_${seq}.part")
         var lastError: Throwable? = null
         var downloadedOk = false
         try {
@@ -377,11 +382,19 @@ class CustomComponentManager private constructor(
         runCatching {
             var count = 0
             ZipOutputStream(output.buffered()).use { zos ->
-                dir.walkTopDown().filter { it.isFile }.forEach { file ->
+                dir.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") }.forEach { file ->
                     val rel = file.toRelativeString(dir).replace('\\', '/')
+                    val safe = SafePath.resolve(dir, rel)
+                    if (safe == null) {
+                        Timber.w("Skipping unsafe file during component export: %s", rel)
+                        return@forEach
+                    }
                     zos.putNextEntry(ZipEntry(rel))
-                    file.inputStream().use { it.copyTo(zos) }
-                    zos.closeEntry()
+                    try {
+                        safe.inputStream().use { it.copyTo(zos) }
+                    } finally {
+                        zos.closeEntry()
+                    }
                     count++
                 }
             }
@@ -424,6 +437,9 @@ class CustomComponentManager private constructor(
         dest: File,
         onProgress: (Long, Long) -> Unit,
     ) {
+        if (!DownloadMirrorResolver.isValidHttpUrl(urlStr)) {
+            throw IllegalArgumentException("仅允许 http:// 或 https:// 组件下载地址")
+        }
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 15_000
@@ -435,6 +451,9 @@ class CustomComponentManager private constructor(
             val code = conn.responseCode
             if (code !in 200..299) throw IllegalStateException("HTTP $code")
             val total = conn.contentLengthLong
+            if (total > MAX_EXTRACT_BYTES) {
+                throw SecurityException("远端组件体积超出上限 (${MAX_EXTRACT_BYTES / (1024 * 1024)} MB)")
+            }
             var downloaded = 0L
             var lastEmit = 0L
             val buf = ByteArray(64 * 1024)
@@ -444,8 +463,11 @@ class CustomComponentManager private constructor(
                         currentCoroutineContext().ensureActive()
                         val read = input.read(buf)
                         if (read <= 0) break
-                        out.write(buf, 0, read)
                         downloaded += read
+                        if (downloaded > MAX_EXTRACT_BYTES) {
+                            throw SecurityException("组件下载体积超出上限 (${MAX_EXTRACT_BYTES / (1024 * 1024)} MB)")
+                        }
+                        out.write(buf, 0, read)
                         val now = System.currentTimeMillis()
                         if (now - lastEmit >= 150L) {
                             lastEmit = now
@@ -467,6 +489,8 @@ class CustomComponentManager private constructor(
         if (metaFile.isFile) {
             val parsed = runCatching {
                 json.decodeFromString<CustomComponent>(metaFile.readText(Charsets.UTF_8))
+            }.onFailure { err ->
+                Timber.w(err, "Failed to parse component metadata: %s", metaFile.absolutePath)
             }.getOrNull()
             if (parsed != null) {
                 return parsed.copy(
@@ -488,8 +512,18 @@ class CustomComponentManager private constructor(
     }
 
     private fun writeMetadata(dir: File, component: CustomComponent) {
+        val metaFile = File(dir, METADATA_FILE)
+        val tmpFile = File(dir, "$METADATA_FILE.tmp")
         runCatching {
-            File(dir, METADATA_FILE).writeText(json.encodeToString(component), Charsets.UTF_8)
+            val payload = json.encodeToString(component)
+            tmpFile.writeText(payload, Charsets.UTF_8)
+            if (!tmpFile.renameTo(metaFile)) {
+                metaFile.writeText(payload, Charsets.UTF_8)
+                tmpFile.delete()
+            }
+        }.onFailure { err ->
+            runCatching { if (tmpFile.exists()) tmpFile.delete() }
+            Timber.w(err, "Failed to persist component metadata: %s", metaFile.absolutePath)
         }
     }
 
@@ -502,6 +536,10 @@ class CustomComponentManager private constructor(
                 candidates.map { File(sub, it) }.firstOrNull { it.isFile }
             }
             ?: return ManifestMeta()
+        if (found.length() <= 0L || found.length() > MAX_MANIFEST_BYTES) {
+            Timber.w("Skipping component manifest with invalid size (%d bytes): %s", found.length(), found.name)
+            return ManifestMeta()
+        }
         return runCatching {
             val obj = json.parseToJsonElement(found.readText(Charsets.UTF_8)).jsonObject
             ManifestMeta(
@@ -509,13 +547,15 @@ class CustomComponentManager private constructor(
                 version = obj["version"]?.jsonPrimitive?.content,
                 description = obj["description"]?.jsonPrimitive?.content,
             )
+        }.onFailure { err ->
+            Timber.w(err, "Failed to parse component manifest: %s", found.name)
         }.getOrDefault(ManifestMeta())
     }
 
     private fun measureDirectory(dir: File): Pair<Int, Long> {
         var count = 0
         var bytes = 0L
-        dir.walkTopDown().filter { it.isFile && it.name != METADATA_FILE }.forEach {
+        dir.walkTopDown().filter { it.isFile && it.name != METADATA_FILE && !it.name.endsWith(".tmp") }.forEach {
             count++
             bytes += it.length()
         }
@@ -562,6 +602,7 @@ class CustomComponentManager private constructor(
 
     companion object {
         private const val METADATA_FILE = ".component_meta.json"
+        internal const val MAX_MANIFEST_BYTES = 1L * 1024L * 1024L
 
         const val COMPONENT_LOG_ID = "_system_components"
         const val MAX_ZIP_ENTRIES = 1_000
