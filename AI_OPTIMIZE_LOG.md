@@ -4,6 +4,20 @@
 
 ## 已完成优化记录
 
+### 2026-12-26 11:41 (+09:00) — AUD-B39 (v1.1.125)
+- **【优先级】** P1 熄屏挂机并发背光防竞态、悬浮窗位置/皮肤原子清理与截屏防冲突/OOM 加固
+- **【改动摘要】** 加固 `ScreenOffAfkManager`（单调时钟 `DoubleTapDetector` 防壁钟回拨误退出、修复提示淡出 `Runnable` 未取消缺陷、Root 背光读写单线程串行化 + `sessionToken` 防 `start()->stop()` 竞态锁死黑屏与 `[1,255]` 亮度还原钳制、补齐 `Timber.w` 观测）、`StaticFrameDetector`（已回收 `Bitmap` 保护与双精度百分比钳位）、`FloatingPositionStore`/`FloatingSkinStore`（过滤 `NaN`/`Infinity` 防 `roundToInt()` 崩溃、写盘失败与重置对称清理 `.tmp`）及 `FloatingScreenshotStore`（同毫秒严格单调唯一 ID 防突发截屏覆盖、`reloadFromDisk` 增加 `16MB` 单文件上限防 OOM）。版本递增至 `1.1.125` (`VERSION_CODE=127`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/ScreenOffAfkManager.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/StaticFrameDetector.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/FloatingPositionStore.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/FloatingSkinStore.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/overlay/FloatingScreenshotStore.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/overlay/OverlayHardeningTest.kt`
+  - `version.properties`
+  - `AUDIT_BACKLOG.md`
+  - `AI_OPTIMIZE_LOG.md`
+
 ### 2026-12-26 10:29 (+09:00) — AUD-B38 (v1.1.124)
 - **【优先级】** P1 视觉校准持久化与图色/多尺度安全边界加固
 - **【改动摘要】** 加固 `DisplayCalibrationCoordinator`（`.tmp` 原子落盘、失败清理与 `Timber.w` 观测、新增对称 `cleanupOrphanTemps()` 并在 `clearHistory` 同步清理）、`ColorSyntaxHelper`（修复 `+12345`/`-12345` 误解析为十六进制颜色并钳制生成片段容差）、`MultiScalePlanHelper`（修复 `NaN`/`Infinity` 缩放区间导致 `coerceIn` 崩溃并防范尺寸溢出）及 `MultiColorVerifier`（增加 `32MB` 输入与 `16M` 像素上限防像素炸弹 OOM、单调时钟耗时统计）。版本递增至 `1.1.124` (`VERSION_CODE=126`)。

@@ -130,12 +130,14 @@ class FloatingSkinStore private constructor(
 
     fun setHudEnabled(enabled: Boolean) = mutate { it.copy(hudEnabled = enabled) }
 
-    /** 对称恢复默认皮肤配置并清理落盘文件。 */
+    /** 对称恢复默认皮肤配置并清理落盘文件及残余 `.tmp` 文件。 */
     fun resetToDefault() {
         synchronized(lock) {
             _config.value = FloatingSkinConfig()
             runCatching {
                 if (storageFile.exists()) storageFile.delete()
+                val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
+                if (tmp.exists()) tmp.delete()
             }.onFailure { err ->
                 Timber.w(err, "Failed to delete floating_skin.json")
             }
@@ -163,16 +165,17 @@ class FloatingSkinStore private constructor(
     }
 
     private fun persistLocked(cfg: FloatingSkinConfig) {
+        val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
         runCatching {
             storageFile.parentFile?.mkdirs()
             val payload = json.encodeToString(cfg)
-            val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
             tmp.writeText(payload, Charsets.UTF_8)
             if (!tmp.renameTo(storageFile)) {
                 storageFile.writeText(payload, Charsets.UTF_8)
                 tmp.delete()
             }
         }.onFailure { err ->
+            runCatching { if (tmp.exists()) tmp.delete() }
             Timber.e(err, "Failed to persist floating_skin.json")
         }
     }

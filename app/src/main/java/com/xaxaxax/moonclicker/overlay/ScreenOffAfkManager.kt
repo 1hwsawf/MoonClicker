@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import timber.log.Timber
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -47,13 +48,20 @@ class ScreenOffAfkManager @Inject constructor(
     private val _isActive = MutableStateFlow(false)
     val isActive: StateFlow<Boolean> = _isActive.asStateFlow()
 
-    /** 單調遞增會話令牌，防止快速 start() -> stop() 期間延遲排隊的 addView 寫入殘留遮罩。 */
+    /** 單調遞增會話令牌，防止快速 start() -> stop() 期間延遲排隊的 addView / 背光寫入造成殘留。 */
     private val sessionToken = AtomicLong(0L)
+    private val backlightLock = Any()
+    private val backlightExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "MoonClicker-Backlight").apply { isDaemon = true }
+    }
+
+    private val doubleTapDetector = DoubleTapDetector()
 
     private var overlayView: View? = null
+    private var hideHintRunnable: Runnable? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var savedBrightness: Int? = null
-    private var lastTapMs: Long = 0L
+    private var backlightTurnedOff: Boolean = false
 
     init {
         coordinator.registerScreenOffDismisser { reason ->
@@ -81,11 +89,16 @@ class ScreenOffAfkManager @Inject constructor(
             return false
         }
         val token = sessionToken.incrementAndGet()
+        doubleTapDetector.reset()
         _isActive.value = true
         acquireWakeLock()
         mainHandler.post { showBlackOverlay(token) }
         if (appSettings.workMode.value == WorkMode.ROOT && appSettings.screenOffHardwareBacklight.value) {
-            Thread { applyRootBacklight(off = true) }.start()
+            runCatching {
+                backlightExecutor.execute { applyRootBacklightOff(token) }
+            }.onFailure { err ->
+                Timber.w(err, "Failed to schedule root backlight turn-off")
+            }
         }
         return true
     }
@@ -94,11 +107,18 @@ class ScreenOffAfkManager @Inject constructor(
         val wasActive = _isActive.value || overlayView != null
         sessionToken.incrementAndGet()
         _isActive.value = false
+        doubleTapDetector.reset()
         mainHandler.removeCallbacksAndMessages(null)
+        hideHintRunnable = null
         mainHandler.post { removeBlackOverlay() }
         releaseWakeLock()
-        if (savedBrightness != null) {
-            Thread { applyRootBacklight(off = false) }.start()
+        val needsRestore = synchronized(backlightLock) { backlightTurnedOff || savedBrightness != null }
+        if (needsRestore) {
+            runCatching {
+                backlightExecutor.execute { applyRootBacklightRestore() }
+            }.onFailure { err ->
+                Timber.w(err, "Failed to schedule root backlight restore")
+            }
         }
         if (wasActive || coordinator.state.value.screenOffAfkActive) {
             coordinator.onScreenOffAfkStopped(reason)
@@ -123,6 +143,8 @@ class ScreenOffAfkManager @Inject constructor(
         runCatching {
             if (wakeLock?.isHeld == true) wakeLock?.release()
             wakeLock = null
+        }.onFailure { err ->
+            Timber.w(err, "Failed to release PARTIAL_WAKE_LOCK")
         }
     }
 
@@ -148,19 +170,15 @@ class ScreenOffAfkManager @Inject constructor(
             ),
         )
         // 3 秒後淡出文字，達到純黑省電效果
-        mainHandler.postDelayed({ hint.visibility = View.GONE }, 3000L)
+        scheduleHideHint(hint, INITIAL_HINT_HIDE_DELAY_MS)
 
         container.setOnTouchListener { _, event ->
             if (event.action == MotionEvent.ACTION_DOWN) {
-                val now = System.currentTimeMillis()
-                if (now - lastTapMs <= 450L) {
-                    lastTapMs = 0L
+                if (doubleTapDetector.onTap()) {
                     stop(reason = "double_tap")
                 } else {
-                    lastTapMs = now
                     hint.visibility = View.VISIBLE
-                    mainHandler.removeCallbacksAndMessages(hint)
-                    mainHandler.postDelayed({ hint.visibility = View.GONE }, 1800L)
+                    scheduleHideHint(hint, TAP_HINT_HIDE_DELAY_MS)
                 }
             }
             true
@@ -192,29 +210,106 @@ class ScreenOffAfkManager @Inject constructor(
             overlayView = container
         }.onFailure {
             Timber.e(it, "Failed to attach ScreenOffAfk overlay")
+            hideHintRunnable?.let { r -> mainHandler.removeCallbacks(r) }
+            hideHintRunnable = null
             _isActive.value = false
             releaseWakeLock()
             coordinator.onScreenOffAfkStopped("attach_failed")
         }
     }
 
-    private fun removeBlackOverlay() {
-        val v = overlayView ?: return
-        overlayView = null
-        runCatching { windowManager.removeView(v) }
+    private fun scheduleHideHint(hint: View, delayMs: Long) {
+        hideHintRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable { hint.visibility = View.GONE }
+        hideHintRunnable = r
+        mainHandler.postDelayed(r, delayMs)
     }
 
-    private fun applyRootBacklight(off: Boolean) {
-        if (off) {
+    private fun removeBlackOverlay() {
+        hideHintRunnable?.let { mainHandler.removeCallbacks(it) }
+        hideHintRunnable = null
+        val v = overlayView ?: return
+        overlayView = null
+        runCatching {
+            windowManager.removeView(v)
+        }.onFailure { err ->
+            Timber.w(err, "Failed to remove ScreenOffAfk overlay")
+        }
+    }
+
+    private fun applyRootBacklightOff(token: Long) {
+        synchronized(backlightLock) {
+            if (token != sessionToken.get() || !_isActive.value) return
             val (code, out) = RootMoonClickerService.runSu("settings get system screen_brightness")
             if (code == 0) {
                 savedBrightness = out.trim().toIntOrNull()
             }
-            RootMoonClickerService.runSu("settings put system screen_brightness 0")
-        } else {
-            val prev = savedBrightness ?: 128
-            savedBrightness = null
-            RootMoonClickerService.runSu("settings put system screen_brightness $prev")
+            if (token != sessionToken.get() || !_isActive.value) {
+                savedBrightness = null
+                return
+            }
+            val (putCode, _) = RootMoonClickerService.runSu("settings put system screen_brightness 0")
+            if (putCode == 0) {
+                backlightTurnedOff = true
+            } else {
+                Timber.w("ScreenOffAfkManager: failed to set screen_brightness=0 (exit=%d)", putCode)
+            }
         }
+    }
+
+    private fun applyRootBacklightRestore() {
+        synchronized(backlightLock) {
+            if (!backlightTurnedOff && savedBrightness == null) return
+            val prev = resolveRestoreBrightness(savedBrightness)
+            savedBrightness = null
+            backlightTurnedOff = false
+            val (putCode, _) = RootMoonClickerService.runSu("settings put system screen_brightness $prev")
+            if (putCode != 0) {
+                Timber.w("ScreenOffAfkManager: failed to restore screen_brightness=%d (exit=%d)", prev, putCode)
+            }
+        }
+    }
+
+    /**
+     * 基于单调时钟的双击检测器，防止 NTP/手动壁钟回拨导致单次点击误退出熄屏挂机。
+     */
+    internal class DoubleTapDetector(
+        private val windowMs: Long = DOUBLE_TAP_WINDOW_MS,
+        private val nowNs: () -> Long = System::nanoTime,
+    ) {
+        private val lock = Any()
+        private var lastTapNs: Long = 0L
+        private var hasLastTap: Boolean = false
+
+        fun onTap(): Boolean = synchronized(lock) {
+            val now = nowNs()
+            val safeWindowMs = windowMs.coerceAtLeast(1L)
+            if (hasLastTap) {
+                val elapsedMs = (now - lastTapNs) / 1_000_000L
+                if (elapsedMs in 0L..safeWindowMs) {
+                    hasLastTap = false
+                    lastTapNs = 0L
+                    return true
+                }
+            }
+            lastTapNs = now
+            hasLastTap = true
+            false
+        }
+
+        fun reset() = synchronized(lock) {
+            hasLastTap = false
+            lastTapNs = 0L
+        }
+    }
+
+    companion object {
+        private const val DOUBLE_TAP_WINDOW_MS = 450L
+        private const val INITIAL_HINT_HIDE_DELAY_MS = 3000L
+        private const val TAP_HINT_HIDE_DELAY_MS = 1800L
+        private const val DEFAULT_RESTORE_BRIGHTNESS = 128
+
+        internal fun resolveRestoreBrightness(saved: Int?): Int =
+            (saved ?: DEFAULT_RESTORE_BRIGHTNESS).coerceIn(1, 255)
     }
 }

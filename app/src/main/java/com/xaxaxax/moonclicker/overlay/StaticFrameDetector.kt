@@ -11,9 +11,10 @@ object StaticFrameDetector {
 
     /**
      * 计算两张 Bitmap 的平均灰度差异百分比（0.0f ~ 100.0f）。
-     * 若尺寸不一致则直接返回 100f（视为画面已变化）。
+     * 若任一 Bitmap 已回收或尺寸不一致，直接返回 100f（视为画面已变化）。
      */
     fun diffPercent(prev: Bitmap, curr: Bitmap, gridSize: Int = 24): Float {
+        if (prev.isRecycled || curr.isRecycled) return 100f
         if (prev.width != curr.width || prev.height != curr.height) return 100f
         if (prev.width <= 0 || prev.height <= 0) return 100f
         val cols = gridSize.coerceAtLeast(4).coerceAtMost(prev.width)
@@ -34,7 +35,9 @@ object StaticFrameDetector {
             }
         }
         if (samples == 0) return 100f
-        return (totalDiff.toFloat() / (samples * 255f)) * 100f
+        return ((totalDiff.toDouble() / (samples.toDouble() * 255.0)) * 100.0)
+            .toFloat()
+            .coerceIn(0f, 100f)
     }
 
     /** 纯像素数组版本，便于 JVM 单元测试直接验证阈值算法。 */
@@ -44,7 +47,9 @@ object StaticFrameDetector {
         for (i in prevPixels.indices) {
             totalDiff += abs(luma(prevPixels[i]) - luma(currPixels[i]))
         }
-        return (totalDiff.toFloat() / (prevPixels.size * 255f)) * 100f
+        return ((totalDiff.toDouble() / (prevPixels.size.toDouble() * 255.0)) * 100.0)
+            .toFloat()
+            .coerceIn(0f, 100f)
     }
 
     private fun luma(argb: Int): Int {

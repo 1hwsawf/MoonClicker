@@ -40,6 +40,12 @@ data class FloatingDockPosition(
     val expandedXFraction: Float? = null,
     val expandedYFraction: Float? = null,
 ) {
+    fun normalized(): FloatingDockPosition = copy(
+        yFraction = if (yFraction.isFinite()) yFraction.coerceIn(0f, 1f) else DEFAULT_Y_FRACTION,
+        expandedXFraction = expandedXFraction?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
+        expandedYFraction = expandedYFraction?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
+    )
+
     companion object {
         const val DEFAULT_Y_FRACTION = 0.24f
     }
@@ -50,6 +56,11 @@ data class FloatingPositionSnapshot(
     val portrait: FloatingDockPosition? = null,
     val landscape: FloatingDockPosition? = null,
 ) {
+    fun normalized(): FloatingPositionSnapshot = copy(
+        portrait = portrait?.normalized(),
+        landscape = landscape?.normalized(),
+    )
+
     fun forOrientation(orientation: ScreenOrientationBucket): FloatingDockPosition? = when (orientation) {
         ScreenOrientationBucket.PORTRAIT -> portrait
         ScreenOrientationBucket.LANDSCAPE -> landscape
@@ -112,13 +123,15 @@ class FloatingPositionStore private constructor(
         topInsetPx: Int,
         bottomInsetPx: Int,
     ): FloatingDockPosition {
+        val safeScreenW = screenWidthPx.coerceAtLeast(1)
+        val safeScreenH = screenHeightPx.coerceAtLeast(1)
         val safeViewW = viewWidthPx.coerceAtLeast(1)
         val safeViewH = viewHeightPx.coerceAtLeast(1)
         val centerX = xPx + safeViewW / 2
-        val edge = if (centerX < screenWidthPx / 2) DockEdge.LEFT else DockEdge.RIGHT
+        val edge = if (centerX < safeScreenW / 2) DockEdge.LEFT else DockEdge.RIGHT
 
         val minY = topInsetPx.coerceAtLeast(0)
-        val maxY = (screenHeightPx - safeViewH - bottomInsetPx).coerceAtLeast(minY)
+        val maxY = (safeScreenH - safeViewH - bottomInsetPx).coerceAtLeast(minY)
         val yFraction = if (maxY > minY) {
             ((yPx.coerceIn(minY, maxY) - minY).toFloat() / (maxY - minY).toFloat()).coerceIn(0f, 1f)
         } else {
@@ -127,7 +140,7 @@ class FloatingPositionStore private constructor(
 
         return synchronized(lock) {
             val current = _snapshot.value.forOrientation(orientation) ?: FloatingDockPosition()
-            val updated = current.copy(edge = edge, yFraction = yFraction)
+            val updated = current.copy(edge = edge, yFraction = yFraction).normalized()
             updateLocked(orientation, updated)
             updated
         }
@@ -148,12 +161,14 @@ class FloatingPositionStore private constructor(
         topInsetPx: Int,
         bottomInsetPx: Int,
     ): FloatingDockPosition {
+        val safeScreenW = screenWidthPx.coerceAtLeast(1)
+        val safeScreenH = screenHeightPx.coerceAtLeast(1)
         val safeViewW = viewWidthPx.coerceAtLeast(1)
         val safeViewH = viewHeightPx.coerceAtLeast(1)
         val minX = edgeMarginPx.coerceAtLeast(0)
-        val maxX = (screenWidthPx - safeViewW - edgeMarginPx).coerceAtLeast(minX)
+        val maxX = (safeScreenW - safeViewW - edgeMarginPx).coerceAtLeast(minX)
         val minY = topInsetPx.coerceAtLeast(0)
-        val maxY = (screenHeightPx - safeViewH - bottomInsetPx).coerceAtLeast(minY)
+        val maxY = (safeScreenH - safeViewH - bottomInsetPx).coerceAtLeast(minY)
 
         val xFrac = if (maxX > minX) {
             ((xPx.coerceIn(minX, maxX) - minX).toFloat() / (maxX - minX).toFloat()).coerceIn(0f, 1f)
@@ -168,7 +183,7 @@ class FloatingPositionStore private constructor(
 
         return synchronized(lock) {
             val current = _snapshot.value.forOrientation(orientation) ?: FloatingDockPosition()
-            val updated = current.copy(expandedXFraction = xFrac, expandedYFraction = yFrac)
+            val updated = current.copy(expandedXFraction = xFrac, expandedYFraction = yFrac).normalized()
             updateLocked(orientation, updated)
             updated
         }
@@ -202,12 +217,14 @@ class FloatingPositionStore private constructor(
         )
     }
 
-    /** 对称清空横竖屏位置记忆并删除持久化文件。 */
+    /** 对称清空横竖屏位置记忆并删除持久化文件及残余 `.tmp` 文件。 */
     fun resetAll() {
         synchronized(lock) {
             _snapshot.value = FloatingPositionSnapshot()
             runCatching {
                 if (storageFile.exists()) storageFile.delete()
+                val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
+                if (tmp.exists()) tmp.delete()
             }.onFailure { err ->
                 Timber.w(err, "Failed to delete floating_positions.json")
             }
@@ -228,7 +245,7 @@ class FloatingPositionStore private constructor(
         return runCatching {
             val raw = storageFile.readText(Charsets.UTF_8)
             if (raw.isBlank()) return FloatingPositionSnapshot()
-            json.decodeFromString<FloatingPositionSnapshot>(raw)
+            json.decodeFromString<FloatingPositionSnapshot>(raw).normalized()
         }.getOrElse { err ->
             Timber.w(err, "Failed to load floating_positions.json; falling back to default")
             FloatingPositionSnapshot()
@@ -236,16 +253,17 @@ class FloatingPositionStore private constructor(
     }
 
     private fun persistLocked(snapshot: FloatingPositionSnapshot) {
+        val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
         runCatching {
             storageFile.parentFile?.mkdirs()
             val payload = json.encodeToString(snapshot)
-            val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
             tmp.writeText(payload, Charsets.UTF_8)
             if (!tmp.renameTo(storageFile)) {
                 storageFile.writeText(payload, Charsets.UTF_8)
                 tmp.delete()
             }
         }.onFailure { err ->
+            runCatching { if (tmp.exists()) tmp.delete() }
             Timber.e(err, "Failed to persist floating_positions.json")
         }
     }
@@ -273,31 +291,34 @@ class FloatingPositionStore private constructor(
             topInsetPx: Int,
             bottomInsetPx: Int,
         ): FloatingResolvedBounds {
+            val safePos = position.normalized()
+            val safeScreenW = screenWidthPx.coerceAtLeast(1)
+            val safeScreenH = screenHeightPx.coerceAtLeast(1)
             val safeViewW = viewWidthPx.coerceAtLeast(1)
             val safeViewH = viewHeightPx.coerceAtLeast(1)
             val minX = edgeMarginPx.coerceAtLeast(0)
-            val maxX = (screenWidthPx - safeViewW - edgeMarginPx).coerceAtLeast(minX)
+            val maxX = (safeScreenW - safeViewW - edgeMarginPx).coerceAtLeast(minX)
             val minY = topInsetPx.coerceAtLeast(0)
-            val maxY = (screenHeightPx - safeViewH - bottomInsetPx).coerceAtLeast(minY)
+            val maxY = (safeScreenH - safeViewH - bottomInsetPx).coerceAtLeast(minY)
 
-            val x = if (expanded && position.expandedXFraction != null) {
-                val frac = position.expandedXFraction.coerceIn(0f, 1f)
+            val x = if (expanded && safePos.expandedXFraction != null) {
+                val frac = safePos.expandedXFraction
                 (minX + frac * (maxX - minX)).roundToInt().coerceIn(minX, maxX)
             } else {
-                when (position.edge) {
+                when (safePos.edge) {
                     DockEdge.LEFT -> minX
                     DockEdge.RIGHT -> maxX
                 }
             }
 
-            val yFrac = if (expanded && position.expandedYFraction != null) {
-                position.expandedYFraction.coerceIn(0f, 1f)
+            val yFrac = if (expanded && safePos.expandedYFraction != null) {
+                safePos.expandedYFraction
             } else {
-                position.yFraction.coerceIn(0f, 1f)
+                safePos.yFraction
             }
             val y = (minY + yFrac * (maxY - minY)).roundToInt().coerceIn(minY, maxY)
 
-            return FloatingResolvedBounds(x = x, y = y, edge = position.edge)
+            return FloatingResolvedBounds(x = x, y = y, edge = safePos.edge)
         }
     }
 }

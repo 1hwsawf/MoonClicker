@@ -39,8 +39,10 @@ class FloatingScreenshotStore private constructor(
     private val lock = Any()
     private val history = ArrayDeque<CapturedFloatingScreenshot>()
     private var currentMemoryBytes: Long = 0L
+    private var lastAllocatedTimestampMs: Long = 0L
 
     internal var maxMemoryBytes: Long = MAX_IN_MEMORY_BYTES
+    internal var maxSingleFileBytes: Long = MAX_SINGLE_FILE_BYTES
 
     val screenshotsDir: File
         get() = dirProvider().also { it.mkdirs() }
@@ -50,7 +52,16 @@ class FloatingScreenshotStore private constructor(
     }
 
     fun record(displayId: Int, shot: DisplayScreenshot): CapturedFloatingScreenshot {
-        val now = System.currentTimeMillis()
+        val now = synchronized(lock) {
+            val candidate = System.currentTimeMillis()
+            val unique = if (candidate <= lastAllocatedTimestampMs) {
+                lastAllocatedTimestampMs + 1L
+            } else {
+                candidate
+            }
+            lastAllocatedTimestampMs = unique
+            unique
+        }
         val id = SimpleDateFormat(ID_DATE_PATTERN, Locale.US).format(Date(now))
         val dir = screenshotsDir
         val file = File(dir, "shot_${id}_d${displayId}.png")
@@ -62,7 +73,7 @@ class FloatingScreenshotStore private constructor(
                 tmp.delete()
             }
         }.onFailure { err ->
-            tmp.delete()
+            runCatching { if (tmp.exists()) tmp.delete() }
             Timber.w(err, "Failed to persist floating screenshot: %s", file.absolutePath)
         }
 
@@ -95,12 +106,23 @@ class FloatingScreenshotStore private constructor(
             ?.reversed()
             ?: return 0
 
+        val maxBytes = maxSingleFileBytes.coerceAtLeast(1L)
         var loaded = 0
         synchronized(lock) {
             history.clear()
             currentMemoryBytes = 0L
             for (file in files) {
                 val parsed = parseShotFilename(file.name) ?: continue
+                val fileSize = file.length()
+                if (fileSize <= 0L || fileSize > maxBytes) {
+                    Timber.w(
+                        "Skipping floating screenshot with invalid size (%d bytes, limit=%d): %s",
+                        fileSize,
+                        maxBytes,
+                        file.name,
+                    )
+                    continue
+                }
                 val bytes = runCatching { file.readBytes() }
                     .onFailure { Timber.w(it, "Failed to reload screenshot: %s", file.name) }
                     .getOrNull() ?: continue
@@ -204,10 +226,11 @@ class FloatingScreenshotStore private constructor(
     }
 
     private fun appendToMemoryLocked(entry: CapturedFloatingScreenshot) {
+        val budget = maxMemoryBytes.coerceAtLeast(0L)
         history.addLast(entry)
         currentMemoryBytes += entry.png.size.toLong()
         // 按条数与总内存字节预算双重淘汰，始终保留最新 1 张避免空读
-        while (history.size > MAX_IN_MEMORY || (history.size > 1 && currentMemoryBytes > maxMemoryBytes)) {
+        while (history.size > MAX_IN_MEMORY || (history.size > 1 && currentMemoryBytes > budget)) {
             val evicted = history.removeFirst()
             currentMemoryBytes = (currentMemoryBytes - evicted.png.size.toLong()).coerceAtLeast(0L)
         }
@@ -231,6 +254,7 @@ class FloatingScreenshotStore private constructor(
         private const val ID_DATE_PATTERN = "yyyyMMdd_HHmmss_SSS"
         private const val MAX_IN_MEMORY = 10
         private const val MAX_IN_MEMORY_BYTES = 8L * 1024L * 1024L
+        internal const val MAX_SINGLE_FILE_BYTES = 16L * 1024L * 1024L
         private const val MAX_ON_DISK = 30
         private val SHOT_FILE_REGEX = Regex("""^shot_(.+)_d(\d+)\.png$""")
 
