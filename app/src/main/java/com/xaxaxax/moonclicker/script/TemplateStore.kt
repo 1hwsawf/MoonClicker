@@ -40,6 +40,8 @@ data class OrphanCleanupReport(
  */
 object TemplateStore {
     const val META_FILE = "templates.json"
+    const val MAX_META_FILE_BYTES: Long = 4L * 1024 * 1024
+    const val MAX_LUA_SCAN_FILE_BYTES: Long = 4L * 1024 * 1024
     private const val TMP_SUFFIX = ".tmp"
 
     private val ioLock = Any()
@@ -65,8 +67,8 @@ object TemplateStore {
         pngBytes: ByteArray,
         overwrite: Boolean = false,
     ): WriteResult = synchronized(ioLock) {
-        if (name.isBlank()) {
-            return WriteResult.Failed("Template name is blank")
+        if (name.isBlank() || name.any { it.code < 0x20 }) {
+            return WriteResult.Failed("Template name is blank or contains control characters")
         }
         val imageFile = SafePath.resolve(scriptDir, name)
             ?: return WriteResult.Failed("Invalid template path: $name")
@@ -121,8 +123,8 @@ object TemplateStore {
      * 視為「這個模板不存在」，孤兒檔案請走 [cleanupOrphans] 顯式掃描與清理）。
      */
     fun delete(scriptDir: File, name: String): DeleteResult = synchronized(ioLock) {
-        if (name.isBlank()) {
-            return DeleteResult.Failed("Template name is blank")
+        if (name.isBlank() || name.any { it.code < 0x20 }) {
+            return DeleteResult.Failed("Template name is blank or contains control characters")
         }
         val imageFile = SafePath.resolve(scriptDir, name)
             ?: return DeleteResult.Failed("Invalid template path: $name")
@@ -172,7 +174,15 @@ object TemplateStore {
                     runCatching {
                         val canonical = luaFile.canonicalFile.toPath()
                         if (canonical.startsWith(rootPath)) {
-                            append(luaFile.readText(Charsets.UTF_8)).append('\n')
+                            if (luaFile.length() > MAX_LUA_SCAN_FILE_BYTES) {
+                                Timber.w(
+                                    "Skipping oversized lua file while scanning orphans (%d bytes): %s",
+                                    luaFile.length(),
+                                    luaFile.name,
+                                )
+                            } else {
+                                append(luaFile.readText(Charsets.UTF_8)).append('\n')
+                            }
                         }
                     }.onFailure { err ->
                         Timber.w(err, "Failed to read lua source while scanning orphan templates: %s", luaFile.name)
@@ -330,9 +340,13 @@ object TemplateStore {
         }
     }
 
-    /** 沒有 `templates.json` 視為空 map（第一個模板），讀不動、解不動視為壞掉（回 null）。 */
+    /** 沒有 `templates.json` 視為空 map（第一個模板），讀不動、超上限、解不動視為壞掉（回 null）。 */
     private fun readExisting(metaFile: File): Map<String, TemplateEntry>? {
         if (!metaFile.isFile) return emptyMap()
+        if (metaFile.length() > MAX_META_FILE_BYTES) {
+            Timber.w("Refusing to parse oversized %s (%d bytes)", metaFile.path, metaFile.length())
+            return null
+        }
         return try {
             json.decodeFromString<Map<String, TemplateEntry>>(metaFile.readText(Charsets.UTF_8))
         } catch (e: SerializationException) {

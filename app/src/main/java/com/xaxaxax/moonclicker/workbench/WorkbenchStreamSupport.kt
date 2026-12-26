@@ -16,12 +16,26 @@ import moonclicker.workbench.ReplStateEvent
 import moonclicker.workbench.RunStateEvent
 import moonclicker.workbench.StreamEvent
 
+internal const val MAX_STREAM_TEXT_CHARS: Int = 256 * 1024
+private const val STREAM_TRUNCATED_SUFFIX = "\n...[truncated]"
+
+internal fun truncateStreamText(raw: String, maxChars: Int = MAX_STREAM_TEXT_CHARS): String {
+    val limit = maxChars.coerceAtLeast(1)
+    if (raw.length <= limit) return raw
+    return raw.substring(0, limit) + STREAM_TRUNCATED_SUFFIX
+}
+
 /**
  * `StreamEvent` 編碼成二進位 proto frame——形狀來自 `proto/workbench_stream_event.proto`，
  * 跟 extension 端的 `@bufbuild/protobuf` 生成型別是同一份 schema，不用兩邊手動同步解析。
  */
 internal fun logFrame(scriptId: String, line: String): Frame =
-    Frame.Binary(true, StreamEvent.ADAPTER.encode(StreamEvent(log = LogEvent(script_id = scriptId, line = line))))
+    Frame.Binary(
+        true,
+        StreamEvent.ADAPTER.encode(
+            StreamEvent(log = LogEvent(script_id = scriptId, line = truncateStreamText(line))),
+        ),
+    )
 
 /**
  * [previous] 是這條連線上次送出的 data，null 表示還沒送過，這時送 reset 的完整快照；
@@ -43,14 +57,22 @@ private fun dataEvent(scriptId: String, previous: Map<String, Any>?, current: Ma
     if (previous == null) {
         DataEvent(script_id = scriptId, reset = true, values = current.mapValues { (_, value) -> value.toStructValue() })
     } else {
-        val changed = current.filter { (key, value) -> previous[key] != value }
+        // 先對前值與當前值做歸一化再比較，修復 Double.NaN != Double.NaN 導致每輪無窮重發 diff 的問題。
+        val changed = LinkedHashMap<String, Any>()
+        for ((key, value) in current) {
+            val normalizedNew = value.toStructValue()
+            val normalizedPrev = previous[key]?.toStructValue()
+            if (!previous.containsKey(key) || normalizedPrev != normalizedNew) {
+                changed[key] = normalizedNew
+            }
+        }
         val removed = previous.keys - current.keys
         if (changed.isEmpty() && removed.isEmpty()) {
             null
         } else {
             DataEvent(
                 script_id = scriptId,
-                values = changed.mapValues { (_, value) -> value.toStructValue() },
+                values = changed,
                 removed = removed.toList(),
             )
         }
@@ -58,8 +80,9 @@ private fun dataEvent(scriptId: String, previous: Map<String, Any>?, current: Ma
 
 private fun Any.toStructValue(): Any = when (this) {
     is Double -> if (this.isFinite()) this else toString()
-    is Boolean, is String -> this
-    else -> toString()
+    is Boolean -> this
+    is String -> truncateStreamText(this)
+    else -> truncateStreamText(toString())
 }
 
 internal fun fileChangeFrame(change: ScriptFileChange): Frame =
@@ -99,7 +122,8 @@ internal fun replListFrame(states: List<ReplState>): Frame =
         )
     )
 
-internal fun replLogFrame(line: ReplLogLine): Frame = replFrame(ReplEvent(repl_id = line.replId, log = line.line))
+internal fun replLogFrame(line: ReplLogLine): Frame =
+    replFrame(ReplEvent(repl_id = line.replId, log = truncateStreamText(line.line)))
 
 internal fun replChunkFrame(chunk: ReplChunk): Frame =
     replFrame(
@@ -107,7 +131,7 @@ internal fun replChunkFrame(chunk: ReplChunk): Frame =
             repl_id = chunk.replId,
             chunk = ReplChunkEvent(
                 client = chunk.client,
-                code = chunk.code,
+                code = truncateStreamText(chunk.code),
                 status = when (chunk.result.status) {
                     ReplStatus.OK -> ReplChunkEvent.Status.OK
                     ReplStatus.ERROR -> ReplChunkEvent.Status.ERROR
@@ -115,7 +139,7 @@ internal fun replChunkFrame(chunk: ReplChunk): Frame =
                     ReplStatus.INTERRUPTED -> ReplChunkEvent.Status.INTERRUPTED
                     ReplStatus.CLOSED -> ReplChunkEvent.Status.CLOSED
                 },
-                output = chunk.result.output,
+                output = truncateStreamText(chunk.result.output),
             )
         )
     )

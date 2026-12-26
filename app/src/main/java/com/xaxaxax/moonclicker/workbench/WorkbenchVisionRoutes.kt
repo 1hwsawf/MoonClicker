@@ -24,6 +24,16 @@ import kotlinx.serialization.json.Json
 /** Vision-test 觸發與模板 CRUD，委派給既有的 [ScriptRunner]/[TemplateStore]。 */
 internal const val MAX_TEMPLATE_UPLOAD_BYTES: Long = 16L * 1024 * 1024
 
+private fun isValidTemplateName(name: String?): Boolean =
+    !name.isNullOrBlank() &&
+        !name.contains('/') &&
+        !name.contains('\\') &&
+        !name.contains("..") &&
+        name.none { it.code < 0x20 }
+
+private fun isValidRoi(roi: TemplateRoi): Boolean =
+    roi.x >= 0 && roi.y >= 0 && roi.w > 0 && roi.h > 0
+
 fun Route.visionRoutes(
     scriptsRoot: File,
     scriptRunner: ScriptRunner,
@@ -39,6 +49,14 @@ fun Route.visionRoutes(
                 "Invalid request body (read needs roi, find needs text)",
                 status = HttpStatusCode.BadRequest,
             )
+            return@post
+        }
+        if (request.roi != null && !isValidRoi(request.roi)) {
+            call.respondText("Invalid roi dimensions", status = HttpStatusCode.BadRequest)
+            return@post
+        }
+        if (!request.threshold.isFinite() || request.threshold !in 0.0..1.0 || request.intervalMs <= 0L) {
+            call.respondText("Invalid threshold or intervalMs", status = HttpStatusCode.BadRequest)
             return@post
         }
         if (!ocrAvailable()) {
@@ -70,11 +88,20 @@ fun Route.visionRoutes(
             call.respondText("Invalid request body", status = HttpStatusCode.BadRequest)
             return@post
         }
-        if (request.roi.w <= 0 || request.roi.h <= 0) {
+        if (!isValidRoi(request.roi)) {
             call.respondText("Invalid roi dimensions", status = HttpStatusCode.BadRequest)
             return@post
         }
-        val imageFile = if (request.image.startsWith("/") || request.image.startsWith("\\") || request.image.contains('\\')) {
+        if (!request.threshold.isFinite() || request.threshold !in 0.0..1.0 || request.intervalMs <= 0L) {
+            call.respondText("Invalid threshold or intervalMs", status = HttpStatusCode.BadRequest)
+            return@post
+        }
+        val imageFile = if (
+            request.image.startsWith("/") ||
+            request.image.startsWith("\\") ||
+            request.image.contains('\\') ||
+            request.image.any { it.code < 0x20 }
+        ) {
             null
         } else {
             SafePath.resolve(script.dir, request.image)
@@ -105,25 +132,26 @@ fun Route.visionRoutes(
     put("/scripts/{id}/templates/{name}") {
         val id = call.parameters["id"]
         val name = call.parameters["name"]
-        if (id.isNullOrBlank() || name.isNullOrBlank() || name.contains('/') || name.contains('\\') || name.contains("..")) {
+        if (id.isNullOrBlank() || !isValidTemplateName(name)) {
             call.respondText("Invalid script id or template name", status = HttpStatusCode.BadRequest)
             return@put
         }
+        val safeName = name!!
         val script = ScriptStore.scan(scriptsRoot).find { it.id == id }
         if (script == null) {
             call.respondText("Script not found", status = HttpStatusCode.NotFound)
             return@put
         }
-        if (SafePath.resolve(script.dir, name) == null) {
+        if (SafePath.resolve(script.dir, safeName) == null) {
             call.respondText("Invalid template name", status = HttpStatusCode.BadRequest)
             return@put
         }
         val query = call.request.queryParameters
         val roi = listOf("x", "y", "w", "h").map { query[it]?.toIntOrNull() }
             .let { (x, y, w, h) -> if (x != null && y != null && w != null && h != null) TemplateRoi(x, y, w, h) else null }
-        if (roi == null || roi.w <= 0 || roi.h <= 0) {
+        if (roi == null || !isValidRoi(roi)) {
             call.respondText(
-                "Missing or invalid roi (expects integer x, y, w, h query params)",
+                "Missing or invalid roi (expects non-negative integer x, y and positive w, h query params)",
                 status = HttpStatusCode.BadRequest,
             )
             return@put
@@ -136,7 +164,7 @@ fun Route.visionRoutes(
             )
             return@put
         }
-        when (val result = TemplateStore.write(script.dir, name, roi, pngBytes)) {
+        when (val result = TemplateStore.write(script.dir, safeName, roi, pngBytes)) {
             is TemplateStore.WriteResult.Written -> {
                 // 這條路徑不是走新的單檔案 API（見上面的 /files/*path），裁切工具直接
                 // 呼叫這裡寫檔，寫完得自己補一次廣播，VS Code 的本機鏡像才會知道要重抓
@@ -174,29 +202,30 @@ fun Route.visionRoutes(
     delete("/scripts/{id}/templates/{name}") {
         val id = call.parameters["id"]
         val name = call.parameters["name"]
-        if (id.isNullOrBlank() || name.isNullOrBlank() || name.contains('/') || name.contains('\\') || name.contains("..")) {
+        if (id.isNullOrBlank() || !isValidTemplateName(name)) {
             call.respondText("Invalid script id or template name", status = HttpStatusCode.BadRequest)
             return@delete
         }
+        val safeName = name!!
         val script = ScriptStore.scan(scriptsRoot).find { it.id == id }
         if (script == null) {
             call.respondText("Script not found", status = HttpStatusCode.NotFound)
             return@delete
         }
-        if (SafePath.resolve(script.dir, name) == null) {
+        if (SafePath.resolve(script.dir, safeName) == null) {
             call.respondText("Invalid template name", status = HttpStatusCode.BadRequest)
             return@delete
         }
-        when (val result = TemplateStore.delete(script.dir, name)) {
+        when (val result = TemplateStore.delete(script.dir, safeName)) {
             is TemplateStore.DeleteResult.Deleted -> {
-                fileChanges.tryEmit(ScriptFileChange(id, name, ScriptFileChangeKind.DELETED))
+                fileChanges.tryEmit(ScriptFileChange(id, safeName, ScriptFileChangeKind.DELETED))
                 fileChanges.tryEmit(
                     ScriptFileChange(id, TemplateStore.META_FILE, ScriptFileChangeKind.CHANGED)
                 )
                 call.respondText("OK")
             }
             is TemplateStore.DeleteResult.NotFound ->
-                call.respondText("Template not found: $name", status = HttpStatusCode.NotFound)
+                call.respondText("Template not found: $safeName", status = HttpStatusCode.NotFound)
             is TemplateStore.DeleteResult.Failed ->
                 call.respondText(result.reason, status = HttpStatusCode.BadRequest)
         }
