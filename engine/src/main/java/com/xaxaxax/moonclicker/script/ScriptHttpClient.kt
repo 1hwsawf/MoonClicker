@@ -26,9 +26,12 @@ import java.util.UUID
 class ScriptHttpClient(
     private val scriptDir: File? = null,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
-    private val maxMemoryBodyBytes: Long = DEFAULT_MAX_MEMORY_BODY_BYTES,
-    private val maxDownloadBytes: Long = DEFAULT_MAX_DOWNLOAD_BYTES,
+    maxMemoryBodyBytes: Long = DEFAULT_MAX_MEMORY_BODY_BYTES,
+    maxDownloadBytes: Long = DEFAULT_MAX_DOWNLOAD_BYTES,
 ) {
+    private val effectiveMaxMemoryBodyBytes: Long = maxMemoryBodyBytes.coerceAtLeast(1L)
+    private val effectiveMaxDownloadBytes: Long = maxDownloadBytes.coerceAtLeast(1L)
+
     data class CookieEntry(
         val name: String,
         val value: String,
@@ -218,8 +221,8 @@ class ScriptHttpClient(
                                 val n = input.read(buf)
                                 if (n <= 0) break
                                 totalBytes += n
-                                if (totalBytes > maxDownloadBytes) {
-                                    throw IllegalStateException("下载文件超过安全上限 ($maxDownloadBytes 字节)")
+                                if (totalBytes > effectiveMaxDownloadBytes) {
+                                    throw IllegalStateException("下载文件超过安全上限 ($effectiveMaxDownloadBytes 字节)")
                                 }
                                 fos.write(buf, 0, n)
                             }
@@ -244,7 +247,7 @@ class ScriptHttpClient(
                     bytesWritten = totalBytes,
                 )
             } else {
-                val respBody = stream?.use { readStreamBounded(it, maxMemoryBodyBytes, cancellationToken) } ?: ""
+                val respBody = stream?.use { readStreamBounded(it, effectiveMaxMemoryBodyBytes, cancellationToken) } ?: ""
                 buildJsonResponse(
                     ok = code in 200..399,
                     status = code,
@@ -290,7 +293,7 @@ class ScriptHttpClient(
             removed++
         }
         val rootCanonical = runCatching { root.canonicalPath }.getOrNull() ?: return removed
-        val prefix = rootCanonical + File.separator
+        val prefix = if (rootCanonical.endsWith(File.separator)) rootCanonical else rootCanonical + File.separator
         runCatching {
             root.walkTopDown().forEach { f ->
                 if (f.isFile && f.name.endsWith(".part")) {
@@ -377,14 +380,15 @@ class ScriptHttpClient(
         val root = scriptDir ?: return null
         val trimmed = relativePath.trim()
         if (trimmed.isEmpty() || trimmed.startsWith("/") || trimmed.startsWith("\\")) return null
-        val target = File(root, trimmed)
-        val rootCanonical = root.canonicalPath
-        val targetCanonical = target.canonicalPath
-        val prefix = rootCanonical + File.separator
-        if (!targetCanonical.startsWith(prefix)) {
-            return null
-        }
-        return target
+        return runCatching {
+            val target = File(root, trimmed)
+            val rootCanonical = root.canonicalPath
+            val targetCanonical = target.canonicalPath
+            val prefix = if (rootCanonical.endsWith(File.separator)) rootCanonical else rootCanonical + File.separator
+            if (!targetCanonical.startsWith(prefix)) null else target
+        }.onFailure { t ->
+            Timber.w(t, "ScriptHttpClient resolveSandboxFile failed: %s", relativePath)
+        }.getOrNull()
     }
 
     private fun cookieFile(): File? = scriptDir?.let { File(it, COOKIE_FILE_NAME) }
@@ -394,6 +398,11 @@ class ScriptHttpClient(
         cookiesLoaded = true
         val file = cookieFile() ?: return
         if (!file.isFile) return
+        val length = runCatching { file.length() }.getOrDefault(0L)
+        if (length > MAX_COOKIE_FILE_BYTES) {
+            Timber.w("ScriptHttpClient skipped oversized cookie jar (%d bytes): %s", length, file.absolutePath)
+            return
+        }
         runCatching {
             val content = file.readText(Charsets.UTF_8)
             val objRegex = Regex("""\{[^{}]*\}""")
@@ -459,7 +468,7 @@ class ScriptHttpClient(
         }
     }
 
-    private fun storeSetCookie(url: URL, rawHeader: String) {
+    internal fun storeSetCookie(url: URL, rawHeader: String) {
         val parts = rawHeader.split(';').map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.isEmpty()) return
         val nv = parts[0]
@@ -491,7 +500,8 @@ class ScriptHttpClient(
                 }
                 "path" -> if (v.isNotEmpty()) path = v
                 "max-age" -> v.toLongOrNull()?.let { sec ->
-                    expiresAtMs = if (sec <= 0L) nowMs() - 1L else nowMs() + sec * 1000L
+                    val clampedSec = sec.coerceAtMost(MAX_COOKIE_AGE_SECONDS)
+                    expiresAtMs = if (clampedSec <= 0L) nowMs() - 1L else nowMs() + clampedSec * 1000L
                 }
                 "secure" -> secure = true
             }
@@ -533,9 +543,12 @@ class ScriptHttpClient(
         }
     }
 
-    private fun isDomainAllowedForHost(requestHost: String, candidateDomain: String): Boolean {
+    internal fun isDomainAllowedForHost(requestHost: String, candidateDomain: String): Boolean {
         if (candidateDomain.isEmpty() || containsCrlf(candidateDomain)) return false
-        return requestHost == candidateDomain || requestHost.endsWith(".$candidateDomain")
+        if (requestHost == candidateDomain) return true
+        // 拒绝跨站单标签顶级域（如 Domain=com）作为通配 Cookie 域
+        if (!candidateDomain.contains('.')) return false
+        return requestHost.endsWith(".$candidateDomain")
     }
 
     private fun isCookiePathMatch(requestPath: String, cookiePath: String): Boolean {
@@ -673,6 +686,8 @@ class ScriptHttpClient(
         const val HDR_COOKIE_CLEAR = "X-MC-Cookie-Clear"
         const val DEFAULT_MAX_MEMORY_BODY_BYTES = 8L * 1024L * 1024L
         const val DEFAULT_MAX_DOWNLOAD_BYTES = 256L * 1024L * 1024L
+        const val MAX_COOKIE_FILE_BYTES = 2L * 1024L * 1024L
+        const val MAX_COOKIE_AGE_SECONDS = 315_360_000L // 10 年，防 Max-Age 乘 1000 溢出回绕
         const val MAX_COOKIES = 500
         private val LAN_172_REGEX = Regex("""^172\.(1[6-9]|2[0-9]|3[0-1])\.""")
     }

@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLSocketFactory
 
 /**
@@ -31,11 +32,16 @@ import javax.net.ssl.SSLSocketFactory
  */
 class ScriptWebSocketClient(
     private val secureRandom: SecureRandom = SecureRandom(),
-    private val maxConnections: Int = DEFAULT_MAX_CONNECTIONS,
-    private val maxQueueSize: Int = DEFAULT_MAX_QUEUE_SIZE,
-    private val maxFrameBytes: Int = DEFAULT_MAX_FRAME_BYTES,
-    private val maxRetainedClosedConnections: Int = DEFAULT_MAX_RETAINED_CLOSED_CONNECTIONS,
+    maxConnections: Int = DEFAULT_MAX_CONNECTIONS,
+    maxQueueSize: Int = DEFAULT_MAX_QUEUE_SIZE,
+    maxFrameBytes: Int = DEFAULT_MAX_FRAME_BYTES,
+    maxRetainedClosedConnections: Int = DEFAULT_MAX_RETAINED_CLOSED_CONNECTIONS,
 ) : AutoCloseable {
+
+    private val effectiveMaxConnections: Int = maxConnections.coerceAtLeast(1)
+    private val effectiveMaxQueueSize: Int = maxQueueSize.coerceAtLeast(1)
+    private val effectiveMaxFrameBytes: Int = maxFrameBytes.coerceAtLeast(128)
+    private val effectiveMaxRetainedClosedConnections: Int = maxRetainedClosedConnections.coerceAtLeast(0)
 
     private val idGenerator = AtomicLong(0L)
     private val connections = ConcurrentHashMap<String, WsConnection>()
@@ -137,7 +143,7 @@ class ScriptWebSocketClient(
     }
 
     /** 回收已关闭的过期连接句柄，保留最近 [retainLimit] 条用于状态查询，防止长挂机重连导致内存持续增长。 */
-    fun pruneClosedConnections(retainLimit: Int = maxRetainedClosedConnections): Int {
+    fun pruneClosedConnections(retainLimit: Int = effectiveMaxRetainedClosedConnections): Int {
         val closedList = connections.values
             .filter { !it.isOpen() }
             .sortedBy { it.seq }
@@ -180,8 +186,8 @@ class ScriptWebSocketClient(
         }
         pruneClosedConnections()
         val activeOpen = connections.values.count { it.isOpen() }
-        if (activeOpen >= maxConnections) {
-            return errorJson("WebSocket 并发连接数已达上限（$maxConnections），请先关闭闲置连接")
+        if (activeOpen >= effectiveMaxConnections) {
+            return errorJson("WebSocket 并发连接数已达上限（$effectiveMaxConnections），请先关闭闲置连接")
         }
 
         val trimmedUrl = url.trim()
@@ -210,15 +216,17 @@ class ScriptWebSocketClient(
 
         val clampedTimeout = timeoutMs.coerceIn(500, 60_000)
         val rawSocket = Socket()
-        var socket: Socket = rawSocket
+        val activeSocket = AtomicReference<Socket>(rawSocket)
         val cancelReg = cancellationToken?.register {
-            runCatching { socket.close() }.onFailure { Timber.w(it, "ws cancel close failed") }
+            runCatching { activeSocket.get().close() }.onFailure { Timber.w(it, "ws cancel close failed") }
         }
         try {
             rawSocket.connect(InetSocketAddress(host, port), clampedTimeout)
-            if (isTls) {
+            val socket = if (isTls) {
                 val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
-                socket = sslFactory.createSocket(rawSocket, host, port, true)
+                sslFactory.createSocket(rawSocket, host, port, true).also { activeSocket.set(it) }
+            } else {
+                rawSocket
             }
             socket.soTimeout = clampedTimeout
             socket.tcpNoDelay = true
@@ -253,7 +261,7 @@ class ScriptWebSocketClient(
             val bufferedIn = BufferedInputStream(socket.getInputStream())
             val statusLine = readHttpLine(bufferedIn, MAX_HANDSHAKE_LINE_BYTES)
                 ?: throw IOException("WebSocket 握手失败：服务端提前关闭连接")
-            if (!statusLine.contains(" 101 ")) {
+            if (!isSwitchingProtocolsStatus(statusLine)) {
                 throw IOException("WebSocket 握手被拒绝：$statusLine")
             }
 
@@ -292,14 +300,14 @@ class ScriptWebSocketClient(
                 input = DataInputStream(bufferedIn),
                 output = out,
                 secureRandom = secureRandom,
-                maxQueueSize = maxQueueSize,
-                maxFrameBytes = maxFrameBytes,
+                maxQueueSize = effectiveMaxQueueSize,
+                maxFrameBytes = effectiveMaxFrameBytes,
             )
             connections[id] = conn
             conn.startReader()
             return okJson(conn.toStatusJson())
         } catch (e: Exception) {
-            runCatching { socket.close() }.onFailure { Timber.w(it, "ws cleanup close failed") }
+            runCatching { activeSocket.get().close() }.onFailure { Timber.w(it, "ws cleanup close failed") }
             throw e
         } finally {
             cancelReg?.close()
@@ -534,6 +542,9 @@ class ScriptWebSocketClient(
                             break
                         }
                         OPCODE_TEXT, OPCODE_BINARY -> {
+                            if (fragmentOpcode >= 0) {
+                                throw IOException("协议错误：上一个分片消息尚未完成即收到新的数据帧")
+                            }
                             if (fin) {
                                 enqueueMessage(opcode, payload)
                             } else {
@@ -543,18 +554,19 @@ class ScriptWebSocketClient(
                             }
                         }
                         OPCODE_CONTINUATION -> {
-                            if (fragmentOpcode >= 0) {
-                                if (fragmentBuffer.size() + payload.size > maxFrameBytes) {
-                                    throw IOException("分片重组消息超过上限（$maxFrameBytes 字节）")
-                                }
-                                fragmentBuffer.write(payload)
-                                if (fin) {
-                                    val full = fragmentBuffer.toByteArray()
-                                    val op = fragmentOpcode
-                                    fragmentOpcode = -1
-                                    fragmentBuffer.reset()
-                                    enqueueMessage(op, full)
-                                }
+                            if (fragmentOpcode < 0) {
+                                throw IOException("协议错误：收到孤立的分片续帧")
+                            }
+                            if (fragmentBuffer.size().toLong() + payload.size.toLong() > maxFrameBytes.toLong()) {
+                                throw IOException("分片重组消息超过上限（$maxFrameBytes 字节）")
+                            }
+                            fragmentBuffer.write(payload)
+                            if (fin) {
+                                val full = fragmentBuffer.toByteArray()
+                                val op = fragmentOpcode
+                                fragmentOpcode = -1
+                                fragmentBuffer.reset()
+                                enqueueMessage(op, full)
                             }
                         }
                     }
@@ -622,6 +634,8 @@ class ScriptWebSocketClient(
         const val MAX_HANDSHAKE_LINE_BYTES = 16 * 1024
         const val MAX_HANDSHAKE_HEADERS = 128
 
+        private val HANDSHAKE_101_REGEX = Regex("""^HTTP/\d+\.\d+\s+101(?:\s|$)""")
+
         private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
         private const val OPCODE_CONTINUATION = 0x0
         private const val OPCODE_TEXT = 0x1
@@ -637,6 +651,9 @@ class ScriptWebSocketClient(
             "sec-websocket-key",
             "sec-websocket-version",
         )
+
+        internal fun isSwitchingProtocolsStatus(statusLine: String): Boolean =
+            HANDSHAKE_101_REGEX.containsMatchIn(statusLine.trim())
 
         fun computeAcceptKey(secKey: String): String {
             val sha1 = MessageDigest.getInstance("SHA-1")

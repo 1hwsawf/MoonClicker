@@ -1404,3 +1404,8 @@
 - **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B47）
 - **【改动摘要】** 加固 `LuaErrorFormatter`（`resolveSafeScriptFile` 规范路径 containment 防越界读取、`4MB` 源码上下文上限与 `radius` `[0,50]` 钳制、`Timber.w` 观测）、`MultiTouchGestureBridge`（`pinch`/`rotate`/`multi_touch` 全面 `isFinite()` 校验、单轨迹 `256` 点上限，以及错峰手势取消时立即释放已注入在途指针防幽灵触点）、`ScriptCryptoBridge`（`maxInputBytes >= 1` 钳制、`constant_time_equals` 与 `verify_hmac` 长度上限校验、Base64 填充 4 字节对齐校验）及 `UnicodeTextInputHelper`（隔离无障碍/ASCII 通道 OEM 异常确保平滑降级，捕获 `getClipboard` 与 `finally` 剪贴板恢复异常），新增 `EngineScriptBridgesHardeningTest` 契约单测。版本递增至 `1.1.133` (`VERSION_CODE=135`)。
 - **【修改文件】** `LuaErrorDiagnostic.kt`、`MultiTouchGestureBridge.kt`、`ScriptCryptoBridge.kt`、`UnicodeTextInputHelper.kt`、`EngineScriptBridgesHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.134 (2026-12-26) — AUD-B48：引擎网络客户端、KV 存储与取消令牌边界/协议/并发加固
+- **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B48）
+- **【改动摘要】** 加固 `ScriptHttpClient`（构造上限钳制、Cookie 罐 `2MB` 读盘上限、`Max-Age` 10 年钳制防 `Long` 溢出回绕、拒绝单标签顶级域 `Domain=com` 通配 Cookie、`resolveSandboxFile` 异常与根路径防护）、`ScriptWebSocketClient`（非正数构造上限钳制、`AtomicReference<Socket>` 取消可见性、严格 HTTP `101` 状态行正则校验、拦截孤立续帧与未完成分片重入及 `Long` 防溢出）、`ScriptKvStore`（`8MB` 文件/`2MB` 单值上限、损坏 JSON `Timber.w` 告警与 `onDefaultRemoved` 异常隔离）及 `ScriptCancellationToken`（独立节点身份防相同引用误注销与 `Timber.w` 异常观测），新增 `EngineNetworkAndKvHardeningTest` 契约单测。版本递增至 `1.1.134` (`VERSION_CODE=136`)。
+- **【修改文件】** `ScriptHttpClient.kt`、`ScriptWebSocketClient.kt`、`ScriptKvStore.kt`、`ScriptCancellationToken.kt`、`EngineNetworkAndKvHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`

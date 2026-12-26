@@ -46,13 +46,13 @@ class ScriptKvStore(
                         """{"ok":false,"error":"key is empty"}"""
                     } else if (valueJson == null) {
                         val removed = remove(ns, key)
-                        if (ns == null && removed) onDefaultRemoved?.invoke(key)
+                        if (ns == null && removed) notifyDefaultRemoved(onDefaultRemoved, key)
                         """{"ok":true,"removed":$removed}"""
                     } else {
                         val raw = valueJson.decodeToString().trim()
                         if (raw.isEmpty() || raw == "null") {
                             val removed = remove(ns, key)
-                            if (ns == null && removed) onDefaultRemoved?.invoke(key)
+                            if (ns == null && removed) notifyDefaultRemoved(onDefaultRemoved, key)
                             """{"ok":true,"removed":$removed}"""
                         } else {
                             setRaw(ns, key, raw)
@@ -77,7 +77,7 @@ class ScriptKvStore(
                         """{"ok":true,"removed":false}"""
                     } else {
                         val removed = remove(ns, key)
-                        if (ns == null && removed) onDefaultRemoved?.invoke(key)
+                        if (ns == null && removed) notifyDefaultRemoved(onDefaultRemoved, key)
                         """{"ok":true,"removed":$removed}"""
                     }
                 }
@@ -98,7 +98,7 @@ class ScriptKvStore(
                 "clear" -> {
                     val removedKeys = clear(ns)
                     if (ns == null) {
-                        removedKeys.forEach { onDefaultRemoved?.invoke(it) }
+                        removedKeys.forEach { notifyDefaultRemoved(onDefaultRemoved, it) }
                     }
                     """{"ok":true,"removed":${removedKeys.size}}"""
                 }
@@ -111,7 +111,17 @@ class ScriptKvStore(
         return respJson.toByteArray(Charsets.UTF_8)
     }
 
+    private fun notifyDefaultRemoved(callback: ((String) -> Unit)?, key: String) {
+        if (callback == null) return
+        runCatching { callback(key) }
+            .onFailure { Timber.w(it, "ScriptKvStore onDefaultRemoved callback failed for key=%s", key) }
+    }
+
     fun setRaw(namespace: String?, key: String, rawJsonValue: String) {
+        val valueBytes = rawJsonValue.toByteArray(Charsets.UTF_8).size
+        if (valueBytes > MAX_VALUE_BYTES) {
+            throw IllegalArgumentException("KV 值体积超过上限（$valueBytes > $MAX_VALUE_BYTES 字节）")
+        }
         synchronized(lock) {
             val file = resolveFile(namespace) ?: return
             val updated = LinkedHashMap(loadLocked(file))
@@ -240,11 +250,20 @@ class ScriptKvStore(
 
         val loaded = LinkedHashMap<String, String>()
         if (existsNow) {
-            runCatching {
-                val text = file.readText(Charsets.UTF_8)
-                loaded.putAll(parseTopLevelJsonObject(text))
-            }.onFailure { t ->
-                Timber.w(t, "ScriptKvStore failed to load %s", file.absolutePath)
+            if (lenNow > MAX_KV_FILE_BYTES) {
+                Timber.w("ScriptKvStore skipped oversized file (%d bytes): %s", lenNow, file.absolutePath)
+            } else {
+                runCatching {
+                    val text = file.readText(Charsets.UTF_8)
+                    val parsed = parseTopLevelJsonObject(text)
+                    val trimmed = text.trim()
+                    if (trimmed.isNotEmpty() && trimmed != "{}" && parsed.isEmpty()) {
+                        Timber.w("ScriptKvStore ignored malformed JSON file: %s", file.absolutePath)
+                    }
+                    loaded.putAll(parsed)
+                }.onFailure { t ->
+                    Timber.w(t, "ScriptKvStore failed to load %s", file.absolutePath)
+                }
             }
         }
         cache[file] = CacheEntry(
@@ -300,6 +319,8 @@ class ScriptKvStore(
     }
 
     companion object {
+        const val MAX_KV_FILE_BYTES: Long = 8L * 1024L * 1024L
+        const val MAX_VALUE_BYTES: Int = 2 * 1024 * 1024
         private const val DEFAULT_FILE_NAME = ".moonclicker_kv.json"
         private const val GLOBAL_KV_DIR = "kv"
 
