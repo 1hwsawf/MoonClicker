@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.rikka.refine)
@@ -7,9 +9,26 @@ val userHome: String = System.getProperty("user.home") ?: ""
 val openCvSdkDir: String = providers.environmentVariable("OPENCV_ANDROID_SDK_DIR")
     .getOrElse(file("$userHome/OpenCV-android-sdk").absolutePath)
 
+val ndkVersionName = "27.2.12479018"
+val localPropsFile = rootProject.file("local.properties")
+val localSdkDir: String? = if (localPropsFile.exists()) {
+    Properties().apply { localPropsFile.inputStream().use { load(it) } }.getProperty("sdk.dir")
+} else {
+    null
+}
+val androidSdkDir: String = providers.environmentVariable("ANDROID_HOME")
+    .orElse(providers.environmentVariable("ANDROID_SDK_ROOT"))
+    .orNull
+    ?: localSdkDir
+    ?: ""
+val hasNdkToolchain: Boolean = androidSdkDir.isNotBlank() &&
+    file("$androidSdkDir/ndk/$ndkVersionName/build/cmake/android.toolchain.cmake").exists()
+val usePrebuiltNative: Boolean = !hasNdkToolchain &&
+    file("prebuilt-jniLibs/arm64-v8a/libmoonclicker_native.so").exists()
+
 android {
     namespace = "com.xaxaxax.moonclicker.engine"
-    ndkVersion = "27.2.12479018"
+    ndkVersion = ndkVersionName
     compileSdk {
         version = release(libs.versions.targetSdk.get().toInt())
     }
@@ -30,16 +49,18 @@ android {
             abiFilters += targetAbis
         }
 
-        externalNativeBuild {
-            cmake {
-                cppFlags("-std=c++17")
-                arguments(
-                    "-DANDROID_STL=c++_shared",
-                    "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
-                    "-DOpenCV_DIR=$openCvSdkDir/sdk/native/jni",
-                    "-DMOONCLICKER_OPENCV_VERSION=${libs.versions.opencv.get()}",
-                    "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384"
-                )
+        if (!usePrebuiltNative) {
+            externalNativeBuild {
+                cmake {
+                    cppFlags("-std=c++17")
+                    arguments(
+                        "-DANDROID_STL=c++_shared",
+                        "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+                        "-DOpenCV_DIR=$openCvSdkDir/sdk/native/jni",
+                        "-DMOONCLICKER_OPENCV_VERSION=${libs.versions.opencv.get()}",
+                        "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384"
+                    )
+                }
             }
         }
     }
@@ -50,10 +71,12 @@ android {
         }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+    if (!usePrebuiltNative) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
         }
     }
 
@@ -119,6 +142,14 @@ android {
                     targetDevices.addAll(localDevices)
                 }
             }
+        }
+    }
+}
+
+if (usePrebuiltNative) {
+    androidComponents {
+        onVariants { variant ->
+            variant.sources.jniLibs?.addStaticSourceDirectory("prebuilt-jniLibs")
         }
     }
 }

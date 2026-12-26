@@ -5,7 +5,7 @@ set -euo pipefail
 # Gate 1: 检查核心治理文档与 version.properties 版本格式完整性
 # Gate 2: 静态卫生检查（禁止未实现占位 TODO()/NotImplementedError 与空 catch 吞异常）
 # Gate 3: MCP Schema 契约快照校验 + 全量 JVM 单元测试与契约测试 (:app:testDebugUnitTest)
-# Gate 4: Debug APK 全量编译打包验证 (:app:assembleDebug)
+# Gate 4: Debug APK 全量编译打包与核心 Native .so 完整性校验 (:app:assembleDebug)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -42,19 +42,38 @@ if [[ ! -x "$GRADLE_BIN" ]]; then
   GRADLE_BIN="./gradlew"
 fi
 
-EXTRA_GRADLE_ARGS=()
-# 自动探测 NDK 工具链是否存在：若当前构建环境仅含预编译 .so 且本轮未改 C++，自动跳过 CMake 重编
+# 自动探测 NDK 工具链是否存在：无 NDK 时由 engine/build.gradle.kts 自动切换至 prebuilt-jniLibs
 NDK_TOOLCHAIN=$(ls "$ANDROID_HOME"/ndk/*/build/cmake/android.toolchain.cmake 2>/dev/null | head -n 1 || true)
-CHANGED_CPP=$(git status --porcelain engine/src/main/cpp | awk '{print $2}' || true)
-if [[ -z "$NDK_TOOLCHAIN" && -z "$CHANGED_CPP" ]]; then
-  echo "INFO: 未检测到本地 NDK 工具链且本轮未改动 C++，将复用预编译 Native 产物。"
-  EXTRA_GRADLE_ARGS+=(-x ":engine:configureCMakeDebug[arm64-v8a]" -x ":engine:buildCMakeDebug[arm64-v8a]")
+if [[ -z "$NDK_TOOLCHAIN" ]]; then
+  echo "INFO: 未检测到本地 NDK 工具链，将由 engine/prebuilt-jniLibs 打包预编译 Native 产物。"
+  STUB_STRIP_DIR="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+  if [[ ! -x "$STUB_STRIP_DIR/llvm-strip" && -x "/usr/bin/llvm-strip" ]]; then
+    mkdir -p "$STUB_STRIP_DIR"
+    ln -sf /usr/bin/llvm-strip "$STUB_STRIP_DIR/llvm-strip"
+  fi
 fi
 
 echo "[Gate 3/4] 执行 MCP Schema 契约快照校验与全量 JVM 单元测试..."
 "$GRADLE_BIN" --offline --no-daemon :app:testDebugUnitTest --console=plain
 
-echo "[Gate 4/4] 执行 Debug APK 全量编译打包..."
-"$GRADLE_BIN" --offline --no-daemon :app:assembleDebug "${EXTRA_GRADLE_ARGS[@]}" --console=plain
+echo "[Gate 4/4] 执行 Debug APK 全量编译打包与核心 .so 完整性校验..."
+"$GRADLE_BIN" --offline --no-daemon :app:assembleDebug --console=plain
+
+python3 - << 'EOF'
+import sys, zipfile
+apk = "app/build/outputs/apk/debug/app-arm64-v8a-debug.apk"
+required = [
+    "lib/arm64-v8a/libmoonclicker_native.so",
+    "lib/arm64-v8a/libc++_shared.so",
+    "lib/arm64-v8a/libpikafish.so",
+]
+with zipfile.ZipFile(apk) as zf:
+    names = set(zf.namelist())
+missing = [r for r in required if r not in names]
+if missing:
+    print(f"FAIL: APK 缺少核心 Native 库: {missing}", file=sys.stderr)
+    sys.exit(1)
+print("OK: APK 核心 Native 库完整性校验通过:", ", ".join(required))
+EOF
 
 echo "PASS: 全部 4 道质量门禁校验通过。"
