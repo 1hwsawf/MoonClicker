@@ -1424,3 +1424,8 @@
 - **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B51）
 - **【改动摘要】** 加固 `ScriptEngine`（`stop()` 锁外清理并逐项异常隔离 + `finally` 必然注销防 `DisplayBusy` 卡死、`launch()` 失败对称关闭 `scriptHost`、`start()` 异常兜底注销）、`ReplSession`（`close()` 先取消在途调用并用 `try/finally` 必唤醒 `pending` 与复位 `isOpen`、`eval()` 取消对称清理 `pending`、`launch()`/`open()` 失败对称关闭 `replHost`）、`DisplayScreenshot`（全路径异常释放物理屏镜像与 `BitmapFramePool`、`AtomicBoolean` 单次恢复防重入崩溃与 `HandlerThread` 异常隔离、`maxEdge` 下界钳制）及 `McpViewTree`（畸形 JSON/非原始类型字段安全降级、显式迭代栈防深树 `StackOverflowError` 与深度/节点/输出预算限制），新增 `EngineAndWorkbenchHardeningTest` 契约单测。版本递增至 `1.1.137` (`VERSION_CODE=139`)。
 - **【修改文件】** `ScriptEngine.kt`、`ReplSession.kt`、`DisplayScreenshot.kt`、`McpViewTree.kt`、`EngineAndWorkbenchHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.138 (2026-12-27) — M9-1：无线 ADB 密钥持久化、mDNS 端口发现与 TLS+SPAKE2 配对客户端
+- **【优先级】** P1 新特性路线图推进（`AI_ROADMAP.md` M9-1）
+- **【改动摘要】** 新增 `adb/` 模块零第三方依赖落地免 Shizuku 无线 ADB 基础设施：`AdbKeyStore`（RSA-2048 密钥与 X.509 v3 证书 PKCS#12 原子落盘、AOSP 524 字节 `android_pubkey` 编码、AUTH 令牌签名与对称清理/孤儿回收）、`AdbMdnsDiscovery` + `AdbMdnsEndpointRegistry`（Android 11+ `_adb-tls-pairing._tcp` / `_adb-tls-connect._tcp` mDNS 端口自动发现、本机地址过滤与对称启停）及 `AdbPairingProtocol`（6 字节协议帧、8192 字节 `AdbPeerInfo`、HKDF-SHA256 + AES-128-GCM 会话加密、纯 Kotlin Ed25519-SHA512 SPAKE2 握手与 TLSv1.3 `AdbPairingClient`），新增 `WirelessAdbPairingTest` 端到端回环契约单测。版本递增至 `1.1.138` (`VERSION_CODE=140`)。
+- **【修改文件】** `AdbKeyStore.kt`、`AdbMdnsDiscovery.kt`、`AdbPairingProtocol.kt`、`WirelessAdbPairingTest.kt`、`version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
