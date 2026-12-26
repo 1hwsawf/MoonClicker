@@ -37,6 +37,7 @@ object ScriptArchive {
     /** zip bomb 的粗略上限——腳本是幾個 .lua 加幾張截圖，正常不會接近這個量級。 */
     private const val MAX_ENTRIES = 2_000
     private const val MAX_TOTAL_BYTES = 200L * 1024 * 1024
+    private const val MAX_META_BYTES = 1L * 1024 * 1024
     private const val IMPORT_STAGING_PREFIX = ".import-"
     private const val DEFAULT_ORPHAN_STAGING_AGE_MS = 60L * 60L * 1000L
 
@@ -83,8 +84,8 @@ object ScriptArchive {
             Timber.w(e, "Unexpected failure during script archive import: %s", suggestedName)
             return ImportResult.Failed(e.message ?: "Failed to import archive")
         } finally {
-            if (!keepStagingForConflict && stagingDir.exists()) {
-                stagingDir.deleteRecursively()
+            if (!keepStagingForConflict && stagingDir.exists() && !stagingDir.deleteRecursively()) {
+                Timber.w("Failed to clean up import staging dir: %s", stagingDir.name)
             }
         }
     }
@@ -96,7 +97,9 @@ object ScriptArchive {
      */
     fun resolveConflict(conflict: ImportResult.Conflict, overwrite: Boolean): ImportResult {
         if (!overwrite) {
-            conflict.stagingDir.deleteRecursively()
+            if (conflict.stagingDir.exists() && !conflict.stagingDir.deleteRecursively()) {
+                Timber.w("Failed to clean up cancelled conflict staging dir: %s", conflict.stagingDir.name)
+            }
             return ImportResult.Failed("Import cancelled")
         }
         return moveToDestination(conflict.contentRoot, conflict.existingDir, conflict.stagingDir)
@@ -197,7 +200,9 @@ object ScriptArchive {
             Timber.w(e, "Failed to commit imported script archive to %s", destination.name)
             ImportResult.Failed(e.message ?: "Failed to install archive")
         } finally {
-            stagingDir.deleteRecursively()
+            if (stagingDir.exists() && !stagingDir.deleteRecursively()) {
+                Timber.w("Failed to clean up staging dir after move: %s", stagingDir.name)
+            }
         }
     }
 
@@ -231,10 +236,15 @@ object ScriptArchive {
         return subdirs.singleOrNull { File(it, Script.MAIN_FILE).isFile }
     }
 
-    /** 資料夾名同時是顯示用路徑，所以限制在安全的字元集合裡。 */
+    /** 資料夾名同時是顯示用路徑，所以限制在安全的字元集合裡（同時剝離 Unix 與 Windows 路徑前綴及 `.zip` 副檔名）。 */
     internal fun sanitizeId(raw: String): String {
-        val trimmed = raw.substringAfterLast('/').removeSuffix(".zip").trim()
-        val cleaned = trimmed.map { if (it.isLetterOrDigit() || it in "-_" ) it else '-' }
+        val baseName = raw.substringAfterLast('/').substringAfterLast('\\').trim()
+        val withoutZip = if (baseName.endsWith(".zip", ignoreCase = true)) {
+            baseName.dropLast(4).trim()
+        } else {
+            baseName
+        }
+        val cleaned = withoutZip.map { if (it.isLetterOrDigit() || it in "-_" ) it else '-' }
             .joinToString("")
             .trim('-')
         return cleaned.ifEmpty { "script" }.take(64)
@@ -269,6 +279,10 @@ object ScriptArchive {
 
     private fun readMeta(metaFile: File): ScriptMeta? {
         if (!metaFile.isFile) return null
+        if (metaFile.length() > MAX_META_BYTES) {
+            Timber.w("Script metadata exceeds size cap (%d bytes): %s", metaFile.length(), metaFile.path)
+            return null
+        }
         val text = runCatching { metaFile.readText(Charsets.UTF_8) }
             .onFailure { Timber.w(it, "Failed to read script metadata: %s", metaFile.path) }
             .getOrNull()

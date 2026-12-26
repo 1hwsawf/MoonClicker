@@ -5,6 +5,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import timber.log.Timber
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipEntry
@@ -73,8 +74,8 @@ data class ScriptRollbackResult(
 /**
  * 订阅脚本版本差异比对与一键回滚快照仓库（M5-6）。
  *
- * - 通过确定性 SHA-256 目录指纹（忽略运行期 `.moonclicker_kv.json` 与 `.tmp`）实现增量更新检测：
- *   内容无变化时跳过无效磁盘覆写。
+ * - 通过确定性 SHA-256 目录指纹（流式分块计算，忽略运行期 `.moonclicker_kv.json`、`.tmp` 与越界符号链接）
+ *   实现增量更新检测：内容无变化时跳过无效磁盘覆写。
  * - 覆盖升级前自动为上一可用版本打包 ZIP 快照并保留最近 [MAX_SNAPSHOTS_PER_SCRIPT] 份，
  *   支持一键原子回滚且保留脚本既有运行期 KV 状态。
  */
@@ -118,18 +119,27 @@ class ScriptVersionSnapshotStore(
                 ZipOutputStream(tmpZip.outputStream()).use { zip ->
                     for ((rel, file) in files) {
                         zip.putNextEntry(ZipEntry(rel))
-                        file.inputStream().use { it.copyTo(zip) }
-                        zip.closeEntry()
+                        try {
+                            file.inputStream().use { it.copyTo(zip) }
+                        } finally {
+                            zip.closeEntry()
+                        }
                     }
                 }
                 if (!tmpZip.renameTo(zipFile)) {
                     tmpZip.copyTo(zipFile, overwrite = true)
-                    tmpZip.delete()
+                    if (!tmpZip.delete()) {
+                        Timber.w("Failed to delete tmp snapshot zip after fallback copy: %s", tmpZip.name)
+                    }
                 }
             }
             if (archived.isFailure) {
-                tmpZip.delete()
-                zipFile.delete()
+                if (tmpZip.exists() && !tmpZip.delete()) {
+                    Timber.w("Failed to clean up failed tmp snapshot zip: %s", tmpZip.name)
+                }
+                if (zipFile.exists() && !zipFile.delete()) {
+                    Timber.w("Failed to clean up partial snapshot zip: %s", zipFile.name)
+                }
                 Timber.w(archived.exceptionOrNull(), "Failed to capture snapshot for %s", safeId)
                 return@synchronized null
             }
@@ -147,11 +157,22 @@ class ScriptVersionSnapshotStore(
 
             val history = loadHistoryLocked(scriptSnapDir).toMutableList()
             history.add(0, record)
+            val droppedSnapshots = mutableListOf<ScriptRollbackSnapshot>()
             while (history.size > MAX_SNAPSHOTS_PER_SCRIPT) {
-                val dropped = history.removeAt(history.lastIndex)
-                resolveSnapshotZip(scriptSnapDir, dropped.snapshotId)?.delete()
+                droppedSnapshots.add(history.removeAt(history.lastIndex))
             }
-            saveHistoryLocked(scriptSnapDir, history)
+            if (!saveHistoryLocked(scriptSnapDir, history)) {
+                if (zipFile.exists() && !zipFile.delete()) {
+                    Timber.w("Failed to clean up unindexed snapshot zip: %s", zipFile.name)
+                }
+                return@synchronized null
+            }
+            for (dropped in droppedSnapshots) {
+                val droppedZip = resolveSnapshotZip(scriptSnapDir, dropped.snapshotId)
+                if (droppedZip != null && droppedZip.exists() && !droppedZip.delete()) {
+                    Timber.w("Failed to delete pruned snapshot zip: %s", droppedZip.name)
+                }
+            }
             record
         }
     }
@@ -195,6 +216,8 @@ class ScriptVersionSnapshotStore(
         maxEntries: Int = MAX_SNAPSHOT_ENTRIES,
         maxExtractBytes: Long = MAX_SNAPSHOT_BYTES,
     ): Result<ScriptRollbackResult> {
+        val safeMaxEntries = maxEntries.coerceAtLeast(1)
+        val safeMaxExtractBytes = maxExtractBytes.coerceAtLeast(1L)
         val safeId = ScriptArchive.sanitizeId(scriptId)
         val scriptSnapDir = SafePath.resolve(snapshotsRoot, safeId)
             ?: return Result.failure(IllegalArgumentException("非法脚本 ID: $scriptId"))
@@ -227,8 +250,8 @@ class ScriptVersionSnapshotStore(
                     val entry = zip.nextEntry ?: break
                     try {
                         entryCount++
-                        if (entryCount > maxEntries) {
-                            throw SecurityException("快照条目数超过安全上限（>$maxEntries）")
+                        if (entryCount > safeMaxEntries) {
+                            throw SecurityException("快照条目数超过安全上限（>$safeMaxEntries）")
                         }
                         val dest = SafePath.resolve(stagingDir, entry.name)
                             ?: throw SecurityException("快照包含不安全路径: ${entry.name}")
@@ -241,8 +264,8 @@ class ScriptVersionSnapshotStore(
                                     val read = zip.read(buffer)
                                     if (read <= 0) break
                                     totalBytes += read
-                                    if (totalBytes > maxExtractBytes) {
-                                        throw SecurityException("快照解压体积超过安全上限（>$maxExtractBytes 字节）")
+                                    if (totalBytes > safeMaxExtractBytes) {
+                                        throw SecurityException("快照解压体积超过安全上限（>$safeMaxExtractBytes 字节）")
                                     }
                                     out.write(buffer, 0, read)
                                 }
@@ -250,7 +273,7 @@ class ScriptVersionSnapshotStore(
                             restoredFiles++
                         }
                     } finally {
-                        zip.closeEntry()
+                        runCatching { zip.closeEntry() }
                     }
                 }
             }
@@ -292,6 +315,7 @@ class ScriptVersionSnapshotStore(
             return Result.success(result)
         } catch (t: Throwable) {
             stagingDir.deleteRecursively()
+            Timber.w(t, "Failed to rollback script %s to snapshot %s", safeId, targetSnap.snapshotId)
             logStore?.appendSystem(
                 "_system_subscription",
                 "SUBSCRIPTION_ROLLBACK_ERROR",
@@ -324,7 +348,9 @@ class ScriptVersionSnapshotStore(
         val safeId = ScriptArchive.sanitizeId(scriptId)
         val scriptSnapDir = SafePath.resolve(snapshotsRoot, safeId) ?: return
         synchronized(lock) {
-            scriptSnapDir.deleteRecursively()
+            if (scriptSnapDir.exists() && !scriptSnapDir.deleteRecursively()) {
+                Timber.w("Failed to delete snapshot directory for %s", safeId)
+            }
         }
     }
 
@@ -335,7 +361,11 @@ class ScriptVersionSnapshotStore(
         snapshotsRoot.walkTopDown()
             .filter { it.isFile && it.name.endsWith(".tmp") }
             .forEach { tmp ->
-                if (tmp.delete()) removed++
+                if (tmp.delete()) {
+                    removed++
+                } else {
+                    Timber.w("Failed to delete orphan snapshot tmp file: %s", tmp.name)
+                }
             }
         removed
     }
@@ -351,7 +381,11 @@ class ScriptVersionSnapshotStore(
         snapshotsRoot.listFiles()
             ?.filter { it.isDirectory && it.name !in allowed }
             ?.forEach { dir ->
-                if (dir.deleteRecursively()) removed++
+                if (dir.deleteRecursively()) {
+                    removed++
+                } else {
+                    Timber.w("Failed to prune orphan snapshot dir: %s", dir.name)
+                }
             }
         removed
     }
@@ -364,6 +398,10 @@ class ScriptVersionSnapshotStore(
     private fun loadHistoryLocked(scriptSnapDir: File): List<ScriptRollbackSnapshot> {
         val file = File(scriptSnapDir, HISTORY_FILE)
         if (!file.isFile) return emptyList()
+        if (file.length() > MAX_HISTORY_BYTES) {
+            Timber.w("Snapshot history exceeds size cap (%d bytes) in %s", file.length(), scriptSnapDir.name)
+            return emptyList()
+        }
         return runCatching {
             val raw = file.readText(Charsets.UTF_8)
             if (raw.isBlank()) emptyList() else json.decodeFromString<List<ScriptRollbackSnapshot>>(raw)
@@ -373,20 +411,26 @@ class ScriptVersionSnapshotStore(
         }
     }
 
-    private fun saveHistoryLocked(scriptSnapDir: File, list: List<ScriptRollbackSnapshot>) {
+    private fun saveHistoryLocked(scriptSnapDir: File, list: List<ScriptRollbackSnapshot>): Boolean {
         val tmp = File(scriptSnapDir, "$HISTORY_FILE.tmp")
-        runCatching {
+        return runCatching {
             scriptSnapDir.mkdirs()
             val target = File(scriptSnapDir, HISTORY_FILE)
             val payload = json.encodeToString(list)
             tmp.writeText(payload, Charsets.UTF_8)
             if (!tmp.renameTo(target)) {
                 target.writeText(payload, Charsets.UTF_8)
-                tmp.delete()
+                if (!tmp.delete()) {
+                    Timber.w("Failed to delete tmp history file after fallback write: %s", tmp.name)
+                }
             }
-        }.onFailure { err ->
-            tmp.delete()
+            true
+        }.getOrElse { err ->
+            if (tmp.exists() && !tmp.delete()) {
+                Timber.w("Failed to clean up tmp history file: %s", tmp.name)
+            }
             Timber.w(err, "Failed to save snapshot history in %s", scriptSnapDir.name)
+            false
         }
     }
 
@@ -394,17 +438,33 @@ class ScriptVersionSnapshotStore(
         const val MAX_SNAPSHOTS_PER_SCRIPT = 5
         const val MAX_SNAPSHOT_ENTRIES = 1_000
         const val MAX_SNAPSHOT_BYTES = 128L * 1024L * 1024L
+        const val MAX_HISTORY_BYTES = 2L * 1024L * 1024L
+        const val MAX_MAIN_LUA_DIFF_BYTES = 8L * 1024L * 1024L
         private const val HISTORY_FILE = "history.json"
 
         fun collectTrackedFiles(dir: File): List<Pair<String, File>> {
             if (!dir.isDirectory) return emptyList()
+            val rootCanonicalPath = runCatching { dir.canonicalFile.toPath() }
+                .onFailure { Timber.w(it, "Failed to resolve canonical root for %s", dir.path) }
+                .getOrNull()
+                ?: return emptyList()
             return dir.walkTopDown()
                 .filter { file ->
-                    file.isFile &&
-                        !file.name.endsWith(".tmp") &&
-                        file.name != FullBackupArchive.SCRIPT_KV_FILE_NAME
+                    if (!file.isFile ||
+                        file.name.endsWith(".tmp", ignoreCase = true) ||
+                        file.name == FullBackupArchive.SCRIPT_KV_FILE_NAME
+                    ) {
+                        return@filter false
+                    }
+                    val canonical = runCatching { file.canonicalFile.toPath() }.getOrNull() ?: return@filter false
+                    canonical.startsWith(rootCanonicalPath)
                 }
-                .map { file -> file.relativeTo(dir).invariantSeparatorsPath to file }
+                .map { file ->
+                    val rel = rootCanonicalPath.relativize(file.canonicalFile.toPath())
+                        .toString()
+                        .replace('\\', '/')
+                    rel to file
+                }
                 .sortedBy { it.first }
                 .toList()
         }
@@ -414,13 +474,48 @@ class ScriptVersionSnapshotStore(
 
         private fun computeFingerprint(dir: File, files: List<Pair<String, File>>): String {
             val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
             for ((rel, file) in files) {
                 digest.update(rel.toByteArray(Charsets.UTF_8))
                 digest.update(0)
-                digest.update(file.readBytes())
+                file.inputStream().use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        digest.update(buffer, 0, read)
+                    }
+                }
                 digest.update(0)
             }
             return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        /** 流式逐块比较两文件内容是否完全一致，避免大文件双份 readBytes() 引发 OOM。 */
+        internal fun filesContentEquals(first: File, second: File): Boolean {
+            if (first.length() != second.length()) return false
+            val bufA = ByteArray(DEFAULT_BUFFER_SIZE)
+            val bufB = ByteArray(DEFAULT_BUFFER_SIZE)
+            return first.inputStream().use { inA ->
+                second.inputStream().use { inB ->
+                    while (true) {
+                        val readA = inA.read(bufA)
+                        if (readA <= 0) {
+                            return@use inB.read() == -1
+                        }
+                        var offsetB = 0
+                        while (offsetB < readA) {
+                            val readB = inB.read(bufB, offsetB, readA - offsetB)
+                            if (readB <= 0) return@use false
+                            offsetB += readB
+                        }
+                        for (i in 0 until readA) {
+                            if (bufA[i] != bufB[i]) return@use false
+                        }
+                    }
+                    @Suppress("UNREACHABLE_CODE")
+                    true
+                }
+            }
         }
 
         /**
@@ -471,7 +566,7 @@ class ScriptVersionSnapshotStore(
                 val locFile = localFiles[rel]
                 if (locFile == null) {
                     added.add(rel)
-                } else if (!locFile.readBytes().contentEquals(incFile.readBytes())) {
+                } else if (!filesContentEquals(locFile, incFile)) {
                     modified.add(rel)
                 }
             }
@@ -485,7 +580,10 @@ class ScriptVersionSnapshotStore(
             var mainRemoved = 0
             val locMain = localFiles[Script.MAIN_FILE]
             val incMain = incomingFiles[Script.MAIN_FILE]
-            if (locMain != null && incMain != null && Script.MAIN_FILE in modified) {
+            if (locMain != null && incMain != null && Script.MAIN_FILE in modified &&
+                locMain.length() <= MAX_MAIN_LUA_DIFF_BYTES &&
+                incMain.length() <= MAX_MAIN_LUA_DIFF_BYTES
+            ) {
                 val (a, r) = estimateLineDelta(
                     locMain.readText(Charsets.UTF_8).lines(),
                     incMain.readText(Charsets.UTF_8).lines(),

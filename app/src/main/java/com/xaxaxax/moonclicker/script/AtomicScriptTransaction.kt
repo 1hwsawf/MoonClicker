@@ -16,6 +16,10 @@ object DownloadPayloadVerifier {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    const val DEFAULT_MAX_PAYLOAD_BYTES: Long = 64L * 1024L * 1024L
+    const val MAX_MAIN_LUA_BYTES: Long = 16L * 1024L * 1024L
+    const val MAX_META_JSON_BYTES: Long = 1L * 1024L * 1024L
+
     fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         return digest.joinToString("") { "%02x".format(it) }
@@ -24,8 +28,6 @@ object DownloadPayloadVerifier {
     /**
      * 校验下载负载的非空性、预期字节长度与可选 SHA-256 摘要，防止半包/截断/损坏包落盘。
      */
-    const val DEFAULT_MAX_PAYLOAD_BYTES: Long = 64L * 1024L * 1024L
-
     fun verifyPayload(
         bytes: ByteArray,
         expectedSizeBytes: Long? = null,
@@ -66,6 +68,9 @@ object DownloadPayloadVerifier {
         if (bytes.isEmpty()) {
             throw IOException("$label 校验失败: 脚本内容为空")
         }
+        if (bytes.size.toLong() > MAX_MAIN_LUA_BYTES) {
+            throw IOException("$label 校验失败: 脚本体积超过安全上限 ($MAX_MAIN_LUA_BYTES 字节)")
+        }
         if (bytes.any { it == 0.toByte() }) {
             throw IOException("$label 校验失败: 检测到二进制损坏字节 (NUL)")
         }
@@ -92,10 +97,16 @@ object DownloadPayloadVerifier {
         if (!mainFile.isFile) {
             throw IOException("暂存包缺少 ${Script.MAIN_FILE}")
         }
+        if (mainFile.length() > MAX_MAIN_LUA_BYTES) {
+            throw IOException("${Script.MAIN_FILE} 体积 ${mainFile.length()} 字节超过安全上限 ($MAX_MAIN_LUA_BYTES 字节)")
+        }
         verifyLuaPayload(mainFile.readBytes(), Script.MAIN_FILE)
 
         val metaFile = File(stagingDir, Script.META_FILE)
         if (metaFile.isFile) {
+            if (metaFile.length() > MAX_META_JSON_BYTES) {
+                throw IOException("${Script.META_FILE} 体积 ${metaFile.length()} 字节超过安全上限 ($MAX_META_JSON_BYTES 字节)")
+            }
             val metaText = metaFile.readText(Charsets.UTF_8)
             if (metaText.isNotBlank()) {
                 runCatching { json.parseToJsonElement(metaText) }.onFailure {
@@ -146,6 +157,7 @@ object AtomicScriptTransaction {
     const val JOURNAL_PREFIX = ".sub-tx-"
     const val JOURNAL_SUFFIX = ".json"
     const val MCBACKUP_IMPORT_PREFIX = ".mcbackup-import-"
+    private const val MAX_JOURNAL_BYTES = 256L * 1024L
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -261,11 +273,16 @@ object AtomicScriptTransaction {
         }.orEmpty()
 
         for (journalFile in journalFiles) {
-            val journal = runCatching {
-                json.decodeFromString<ScriptSwapJournal>(journalFile.readText(Charsets.UTF_8))
-            }.onFailure { err ->
-                Timber.w(err, "Failed to parse swap journal %s", journalFile.name)
-            }.getOrNull()
+            val journal = if (journalFile.length() > MAX_JOURNAL_BYTES) {
+                Timber.w("Swap journal %s exceeds size cap (%d bytes)", journalFile.name, journalFile.length())
+                null
+            } else {
+                runCatching {
+                    json.decodeFromString<ScriptSwapJournal>(journalFile.readText(Charsets.UTF_8))
+                }.onFailure { err ->
+                    Timber.w(err, "Failed to parse swap journal %s", journalFile.name)
+                }.getOrNull()
+            }
             if (journal == null) {
                 journalFile.delete()
                 records += TransactionRecoveryRecord(
@@ -351,7 +368,12 @@ object AtomicScriptTransaction {
             destination.deleteRecursively()
         }
         if (source.renameTo(destination)) return
-        if (!source.copyRecursively(destination, overwrite = true)) {
+        val copied = runCatching { source.copyRecursively(destination, overwrite = true) }.getOrElse { err ->
+            destination.deleteRecursively()
+            throw IOException("无法复制目录 ${source.name} -> ${destination.name}: ${err.message}", err)
+        }
+        if (!copied) {
+            destination.deleteRecursively()
             throw IOException("无法复制目录 ${source.name} -> ${destination.name}")
         }
         source.deleteRecursively()

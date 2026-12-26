@@ -5,9 +5,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
@@ -98,7 +98,7 @@ sealed interface BackupImportResult {
  * 安全底线：
  * - 不打包敏感凭据（如 `WorkbenchAuthStore` 令牌）与运行日志。
  * - 导出过滤 `.tmp` 临时文件并阻止符号链接越界打包。
- * - 解压严格经由 [SafePath.resolve] 阻断 ZipSlip，并执行条目数与总大小上限校验。
+ * - 解压严格经由 [SafePath.resolve] 阻断 ZipSlip，并执行条目数、总大小与单配置文件体积上限校验。
  * - 导入前强制通过 [LuaSyntaxChecker.checkDirectory] 全量静态语法预检，并在覆盖配置前校验 JSON 合法性。
  * - 所有导出/导入与失败事件均落盘至 [PersistentLogStore] (`_system_backup`)。
  */
@@ -119,6 +119,8 @@ object FullBackupArchive {
     private const val MAX_ENTRIES = 10_000
     private const val MAX_TOTAL_BYTES = 500L * 1024 * 1024
     private const val MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+    private const val MAX_CONFIG_FILE_BYTES = 4L * 1024 * 1024
+    private const val MAX_META_BYTES = 1L * 1024 * 1024
     private const val DEFAULT_ORPHAN_STAGING_AGE_MS = 60L * 60L * 1000L
     private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "bmp")
 
@@ -201,8 +203,8 @@ object FullBackupArchive {
             ?.sortedBy { it.name }
             .orEmpty()
 
-        val orgPayload = organizationFile?.takeIf { it.isFile }?.readText(Charsets.UTF_8)?.takeIf { it.isNotBlank() }
-        val subsPayload = subscriptionsFile?.takeIf { it.isFile }?.readText(Charsets.UTF_8)?.takeIf { it.isNotBlank() }
+        val orgPayload = organizationFile?.let { readBoundedUtf8(it, MAX_CONFIG_FILE_BYTES) }?.takeIf { it.isNotBlank() }
+        val subsPayload = subscriptionsFile?.let { readBoundedUtf8(it, MAX_CONFIG_FILE_BYTES) }?.takeIf { it.isNotBlank() }
         val schedulesPayload = schedulesJson?.trim()?.takeIf { it.isNotEmpty() && it != "[]" }
 
         val manifest = BackupManifest(
@@ -384,7 +386,13 @@ object FullBackupArchive {
                 logStore?.appendSystem(LOG_CHANNEL_ID, "BACKUP_IMPORT_ERROR", msg)
                 return BackupImportResult.Failed(msg)
             }
-            val manifest = parseAndValidateManifest(manifestFile.readText(Charsets.UTF_8))
+            val manifestText = readBoundedUtf8(manifestFile, MAX_MANIFEST_BYTES.toLong())
+                ?: run {
+                    val msg = "manifest.json 体积超过上限或无法读取"
+                    logStore?.appendSystem(LOG_CHANNEL_ID, "BACKUP_IMPORT_ERROR", msg)
+                    return BackupImportResult.Failed(msg)
+                }
+            val manifest = parseAndValidateManifest(manifestText)
                 ?: run {
                     val msg = "不支持或损坏的 .mcbackup 清单格式"
                     logStore?.appendSystem(LOG_CHANNEL_ID, "BACKUP_IMPORT_ERROR", msg)
@@ -457,7 +465,7 @@ object FullBackupArchive {
                 }
             }
 
-            // 恢复全局 KV 命名空间（先校验合法 JSON，避免损坏文件污染既有存储）
+            // 恢复全局 KV 命名空间（先校验体积与合法 JSON，避免超大或损坏文件污染既有存储）
             var restoredGlobalKvCount = 0
             val stagedKvDir = File(stagingDir, "kv")
             if (globalKvDir != null && stagedKvDir.isDirectory) {
@@ -469,7 +477,11 @@ object FullBackupArchive {
                 for (kvFile in kvFiles) {
                     val target = SafePath.resolve(globalKvDir, kvFile.name) ?: continue
                     if (target.exists() && !overwrite) continue
-                    val payload = kvFile.readText(Charsets.UTF_8)
+                    val payload = readBoundedUtf8(kvFile, MAX_CONFIG_FILE_BYTES)
+                    if (payload == null) {
+                        warnings.add("跳过体积超限的全局 KV 文件: ${kvFile.name}")
+                        continue
+                    }
                     if (!isValidJsonObject(payload)) {
                         warnings.add("跳过损坏的全局 KV 文件: ${kvFile.name}")
                         continue
@@ -479,19 +491,22 @@ object FullBackupArchive {
                 }
             }
 
-            // 恢复分组标签与置顶收藏（先校验合法 JSON Object）
+            // 恢复分组标签与置顶收藏（先校验体积与合法 JSON Object）
             var restoredOrganization = false
             val stagedOrgFile = File(stagingDir, ORG_ENTRY)
             if (organizationFile != null && stagedOrgFile.isFile) {
-                val incoming = stagedOrgFile.readText(Charsets.UTF_8)
-                if (incoming.isNotBlank()) {
+                val incoming = readBoundedUtf8(stagedOrgFile, MAX_CONFIG_FILE_BYTES)
+                if (incoming == null) {
+                    warnings.add("跳过体积超限的分组配置: $ORG_ENTRY")
+                } else if (incoming.isNotBlank()) {
                     if (!isValidJsonObject(incoming)) {
                         warnings.add("跳过损坏的分组配置: $ORG_ENTRY")
                     } else if (overwrite || !organizationFile.isFile) {
                         ScriptStore.writeTextAtomically(organizationFile, incoming)
                         restoredOrganization = true
                     } else {
-                        val merged = mergeOrganizationJson(organizationFile.readText(Charsets.UTF_8), incoming)
+                        val existingOrg = readBoundedUtf8(organizationFile, MAX_CONFIG_FILE_BYTES)
+                        val merged = existingOrg?.let { mergeOrganizationJson(it, incoming) }
                         if (merged != null) {
                             ScriptStore.writeTextAtomically(organizationFile, merged)
                             restoredOrganization = true
@@ -500,19 +515,22 @@ object FullBackupArchive {
                 }
             }
 
-            // 恢复订阅源（先校验合法 JSON Array）
+            // 恢复订阅源（先校验体积与合法 JSON Array）
             var restoredSubscriptions = false
             val stagedSubsFile = File(stagingDir, SUBS_ENTRY)
             if (subscriptionsFile != null && stagedSubsFile.isFile) {
-                val incoming = stagedSubsFile.readText(Charsets.UTF_8)
-                if (incoming.isNotBlank()) {
+                val incoming = readBoundedUtf8(stagedSubsFile, MAX_CONFIG_FILE_BYTES)
+                if (incoming == null) {
+                    warnings.add("跳过体积超限的订阅源配置: $SUBS_ENTRY")
+                } else if (incoming.isNotBlank()) {
                     if (!isValidJsonArray(incoming)) {
                         warnings.add("跳过损坏的订阅源配置: $SUBS_ENTRY")
                     } else if (overwrite || !subscriptionsFile.isFile) {
                         ScriptStore.writeTextAtomically(subscriptionsFile, incoming)
                         restoredSubscriptions = true
                     } else {
-                        val merged = mergeSubscriptionsJson(subscriptionsFile.readText(Charsets.UTF_8), incoming)
+                        val existingSubs = readBoundedUtf8(subscriptionsFile, MAX_CONFIG_FILE_BYTES)
+                        val merged = existingSubs?.let { mergeSubscriptionsJson(it, incoming) }
                         if (merged != null) {
                             ScriptStore.writeTextAtomically(subscriptionsFile, merged)
                             restoredSubscriptions = true
@@ -521,13 +539,24 @@ object FullBackupArchive {
                 }
             }
 
-            // 恢复定时任务
+            // 恢复定时任务（先校验体积与 JSON 数组合法性，并隔离回调异常防止已提交脚本与配置被误报整包失败）
             var restoredScheduleCount = 0
             val stagedSchedulesFile = File(stagingDir, SCHEDULES_ENTRY)
             if (onImportSchedules != null && stagedSchedulesFile.isFile) {
-                val rawSchedules = stagedSchedulesFile.readText(Charsets.UTF_8).trim()
-                if (rawSchedules.isNotEmpty()) {
-                    restoredScheduleCount = onImportSchedules(rawSchedules, overwrite)
+                val rawSchedules = readBoundedUtf8(stagedSchedulesFile, MAX_CONFIG_FILE_BYTES)?.trim()
+                if (rawSchedules == null) {
+                    warnings.add("跳过体积超限的定时任务配置: $SCHEDULES_ENTRY")
+                } else if (rawSchedules.isNotEmpty()) {
+                    if (!isValidJsonArray(rawSchedules)) {
+                        warnings.add("跳过损坏的定时任务配置: $SCHEDULES_ENTRY")
+                    } else {
+                        restoredScheduleCount = runCatching {
+                            onImportSchedules(rawSchedules, overwrite).coerceAtLeast(0)
+                        }.onFailure { err ->
+                            Timber.w(err, "Failed to restore schedules during backup import")
+                            warnings.add("恢复定时任务失败: ${err.message ?: err.javaClass.simpleName}")
+                        }.getOrDefault(0)
+                    }
                 }
             }
 
@@ -556,7 +585,9 @@ object FullBackupArchive {
             logStore?.appendSystem(LOG_CHANNEL_ID, "BACKUP_IMPORT_ERROR", msg)
             return BackupImportResult.Failed(msg)
         } finally {
-            stagingDir.deleteRecursively()
+            if (stagingDir.exists() && !stagingDir.deleteRecursively()) {
+                Timber.w("Failed to delete backup import staging dir: %s", stagingDir.name)
+            }
         }
     }
 
@@ -593,6 +624,9 @@ object FullBackupArchive {
                     try {
                         if (++entries > MAX_ENTRIES) {
                             return "备份包条目过多（超过 $MAX_ENTRIES）"
+                        }
+                        if (!isSafeRelativeEntryName(entry.name)) {
+                            return "备份包包含不安全路径: ${entry.name}"
                         }
                         val target = SafePath.resolve(stagingDir, entry.name)
                             ?: return "备份包包含不安全路径: ${entry.name}"
@@ -646,12 +680,24 @@ object FullBackupArchive {
         true
     }.onFailure { Timber.w(it, "Invalid JSON array payload in backup archive") }.getOrDefault(false)
 
-    private fun isSafeRelativeEntryName(rawName: String): Boolean {
+    internal fun isSafeRelativeEntryName(rawName: String): Boolean {
         if (rawName.isBlank()) return false
+        if (rawName.any { it.code < 0x20 || it.code == 0x7F }) return false
         val normalized = rawName.replace('\\', '/')
         if (normalized.startsWith("/")) return false
         val segments = normalized.split('/')
         return segments.none { it == ".." }
+    }
+
+    private fun readBoundedUtf8(file: File, maxBytes: Long): String? {
+        if (!file.isFile) return null
+        if (file.length() > maxBytes) {
+            Timber.w("File exceeds bounded read cap (%d > %d): %s", file.length(), maxBytes, file.name)
+            return null
+        }
+        return runCatching { file.readText(Charsets.UTF_8) }
+            .onFailure { Timber.w(it, "Failed to read bounded UTF-8 file: %s", file.name) }
+            .getOrNull()
     }
 
     private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
@@ -686,9 +732,7 @@ object FullBackupArchive {
 
     private fun readScriptMeta(metaFile: File): ScriptMeta? {
         if (!metaFile.isFile) return null
-        val text = runCatching { metaFile.readText(Charsets.UTF_8) }
-            .onFailure { Timber.w(it, "Failed to read script metadata during backup: %s", metaFile.path) }
-            .getOrNull()
+        val text = readBoundedUtf8(metaFile, MAX_META_BYTES)
             ?.takeIf { it.isNotBlank() }
             ?: return null
         return runCatching { compactJson.decodeFromString<ScriptMeta>(text) }
@@ -714,11 +758,11 @@ object FullBackupArchive {
         val merged = ArrayList<kotlinx.serialization.json.JsonElement>()
         for (item in existingArr) {
             merged.add(item)
-            val url = item.jsonObject["url"]?.jsonPrimitive?.content?.trim()?.lowercase()
+            val url = ((item as? JsonObject)?.get("url") as? JsonPrimitive)?.content?.trim()?.lowercase()
             if (!url.isNullOrEmpty()) seenUrls.add(url)
         }
         for (item in incomingArr) {
-            val url = item.jsonObject["url"]?.jsonPrimitive?.content?.trim()?.lowercase()
+            val url = ((item as? JsonObject)?.get("url") as? JsonPrimitive)?.content?.trim()?.lowercase()
             if (url.isNullOrEmpty() || seenUrls.add(url)) {
                 merged.add(item)
             }

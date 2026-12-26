@@ -1370,3 +1370,12 @@
 - **发布元数据解析与防 OOM**：`GitHubReleases` 修复超大版本号整数溢出崩溃、过滤空 `sha256:` 避免误报损坏，并为 `httpGet` 增加 `2MB` 有界响应读取与 http/https 协议校验。
 - **更新下载器安全与状态容错**：`UpdateDownloader` 新增 `sanitizeApkFileName` 拦截远端资产路径穿越、校验下载地址协议、隔离 `backend.enqueue`/`remove`/`query` 与 `onVerified` 回调异常（确保 `cancel()` 必清本地状态、通知权限异常不破坏 `Ready` 态），并在 `SystemDownloadBackend.open` 补齐 `SecurityException` 容错与 `Timber.w` 观测。
 - **验证**：新增 `UpdateHardeningTest` 端到端契约单测，全量 `scripts/verify_gates.sh` 四道门禁通过。
+
+## v1.1.128 (2026-12-26) — AUD-B42：脚本快照/整机备份/归档与原子事务防符号链接越界、防 OOM 与异常隔离
+- **根因与风险**：`ScriptVersionSnapshotStore.collectTrackedFiles` 未校验规范路径存在符号链接越界打包隐患，且指纹计算与目录 diff 使用整文件 `readBytes()` 存在大资产 OOM 风险；`FullBackupArchive.import` 读取解压后的清单与配置文件未限制体积，且 `onImportSchedules` 未校验 JSON 与隔离异常导致已提交脚本被误报整包失败；`ScriptArchive.sanitizeId` 未剥离 Windows 反斜杠路径；`AtomicScriptTransaction` 校验暂存文件与恢复事务日志缺少体积上限，且目录复制失败可能残留半截目标。
+- **核心改动**：
+  1. `ScriptVersionSnapshotStore.kt`：增加规范路径越界过滤、流式 SHA-256 与分块 `filesContentEquals`、`try/finally` `closeEntry()`、索引写盘失败清理未登记 ZIP、`2MB` 历史读上限与 `rollbackToSnapshot` 参数钳制。
+  2. `FullBackupArchive.kt`：统一 `readBoundedUtf8` 有界读取、`schedules.json` 数组预检与 `onImportSchedules` 异常隔离（写入 `warnings`）、条目控制字符拦截及 `mergeSubscriptionsJson` 非对象元素容错。
+  3. `ScriptArchive.kt` & `AtomicScriptTransaction.kt`：`sanitizeId` 剥离 Unix/Windows 路径与大小写 `.zip`、`readMeta`/`verifyStagingScriptDir`/`recoverInterruptedTransactions` 体积上限保护及 `moveOrCopyDir` 失败清理。
+  4. 新增 `ScriptArchiveAndSnapshotHardeningTest.kt` 覆盖符号链接隔离、分块对比、调度回调异常隔离、控制字符拦截与超大元数据/日志防护。
+- **验证**：`scripts/verify_gates.sh` 四道质量门禁（含 Gate 4 `.so` 完整性校验）全通过。
