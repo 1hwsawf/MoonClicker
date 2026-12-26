@@ -236,10 +236,12 @@ class MoonClickerService @JvmOverloads constructor(
             .onFailure { Timber.w(it, "destroy: inputInjector.close failed") }
         runCatching { displaySinks.detachAll() }
             .onFailure { Timber.w(it, "destroy: displaySinks.detachAll failed") }
+        runCatching { displayMirroring.releaseAll() }
+            .onFailure { Timber.w(it, "destroy: displayMirroring.releaseAll failed") }
         runCatching { appMuting.restoreAll() }
             .onFailure { Timber.w(it, "destroy: appMuting.restoreAll failed") }
-        runCatching { viewTreeQuery.close() }
-            .onFailure { Timber.w(it, "destroy: viewTreeQuery.close failed") }
+        runCatching { viewTreeQuery.shutdown() }
+            .onFailure { Timber.w(it, "destroy: viewTreeQuery.shutdown failed") }
         runCatching { virtualDisplayLifecycle.releaseAll() }
             .onFailure { Timber.w(it, "destroy: virtualDisplayLifecycle.releaseAll failed") }
         exitProcess(0)

@@ -29,6 +29,23 @@ internal object UciJson {
         }.getOrDefault(emptyMap())
     }
 
+    fun parseArray(raw: String?): List<Any?> {
+        if (raw.isNullOrBlank()) return emptyList()
+        if (raw.length > MAX_JSON_LENGTH) {
+            Timber.w("UciJson skipped oversized JSON array (%d chars)", raw.length)
+            return emptyList()
+        }
+        return runCatching {
+            val parser = Parser(raw)
+            parser.skipWs()
+            val v = parser.parseValue()
+            parser.skipWs()
+            if (!parser.eof()) emptyList<Any?>() else (v as? List<*>)?.map { it } ?: emptyList<Any?>()
+        }.onFailure {
+            Timber.w(it, "UciJson parseArray failed")
+        }.getOrDefault(emptyList())
+    }
+
     fun encode(value: Any?): String = buildString { appendValue(this, value) }
 
     fun obj(vararg pairs: Pair<String, Any?>): LinkedHashMap<String, Any?> =

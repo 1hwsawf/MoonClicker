@@ -5,10 +5,103 @@ import android.app.AppOpsManagerHidden
 import android.app.AppOpsManagerHidden.opToDefaultMode
 import android.app.AppOpsManagerHidden.strOpToOp
 import android.content.pm.PackageManager
-import org.json.JSONArray
-import org.json.JSONObject
+import com.xaxaxax.moonclicker.uci.UciJson
+import com.xaxaxax.moonclicker.uci.UciJson.optInt
+import com.xaxaxax.moonclicker.uci.UciJson.optString
 import timber.log.Timber
 import java.io.File
+
+/**
+ * 靜音狀態持久化倉庫（純 Kotlin JSON 編解碼，JVM 可測）。
+ *
+ * 保持與既有 `[{"package":"...","op":"...","mode":0}]` 紀錄格式 100% 相容，並提供：
+ * - 有界讀取（[MAX_RECORD_FILE_BYTES] 防損壞大檔 OOM）與單條畸形紀錄容錯；
+ * - 原子 `.tmp -> recordFile` 落盤與失敗 `.tmp` 清理；
+ * - 對稱 [cleanupOrphanTemps] 清理遺留暫存檔。
+ */
+class AppMutingRecordStore(
+    private val recordFile: File,
+    private val maxRecordFileBytes: Long = MAX_RECORD_FILE_BYTES,
+) {
+    private val tempFile: File
+        get() = File(recordFile.path + ".tmp")
+
+    fun read(): MutableMap<String, Map<String, Int>> {
+        val result = mutableMapOf<String, MutableMap<String, Int>>()
+        if (!recordFile.exists()) return mutableMapOf()
+        val limit = maxRecordFileBytes.coerceAtLeast(1L)
+        if (recordFile.length() > limit) {
+            Timber.w("AppMutingRecordStore: skipping oversized record at %s (%d bytes > %d)", recordFile, recordFile.length(), limit)
+            return mutableMapOf()
+        }
+        return try {
+            val raw = recordFile.readText(Charsets.UTF_8)
+            val entries = UciJson.parseArray(raw)
+            for (item in entries) {
+                @Suppress("UNCHECKED_CAST")
+                val obj = item as? Map<String, Any?> ?: continue
+                val pkg = obj.optString("package").trim()
+                val op = obj.optString("op").trim()
+                val rawMode = obj["mode"]
+                val mode = when (rawMode) {
+                    is Number -> rawMode.toInt()
+                    is String -> rawMode.toIntOrNull()
+                    else -> null
+                }
+                if (pkg.isEmpty() || op.isEmpty() || mode == null) {
+                    Timber.w("AppMutingRecordStore: skipping malformed entry in %s", recordFile)
+                    continue
+                }
+                result.getOrPut(pkg) { linkedMapOf() }[op] = mode
+            }
+            result.mapValuesTo(mutableMapOf()) { it.value.toMap() }
+        } catch (t: Throwable) {
+            Timber.w(t, "Unreadable muted-app record at %s; discarding it", recordFile)
+            mutableMapOf()
+        }
+    }
+
+    fun write(originals: Map<String, Map<String, Int>>) {
+        val temp = tempFile
+        if (originals.isEmpty()) {
+            if (recordFile.exists() && !recordFile.delete()) {
+                Timber.w("AppMutingRecordStore: failed to delete empty record %s", recordFile)
+            }
+            cleanupOrphanTemps()
+            return
+        }
+        val entries = buildList {
+            originals.forEach { (packageName, modes) ->
+                modes.forEach { (op, mode) ->
+                    add(UciJson.obj("package" to packageName, "op" to op, "mode" to mode))
+                }
+            }
+        }
+        recordFile.parentFile?.mkdirs()
+        try {
+            temp.writeText(UciJson.encode(entries), Charsets.UTF_8)
+            if (!temp.renameTo(recordFile)) {
+                throw IllegalStateException("Cannot write $recordFile")
+            }
+        } catch (t: Throwable) {
+            runCatching { if (temp.exists()) temp.delete() }
+                .onFailure { Timber.w(it, "AppMutingRecordStore: failed to remove temp %s", temp) }
+            throw t
+        }
+    }
+
+    fun cleanupOrphanTemps(): Int {
+        val temp = tempFile
+        if (temp.exists() && temp.isFile) {
+            return if (runCatching { temp.delete() }.getOrDefault(false)) 1 else 0
+        }
+        return 0
+    }
+
+    companion object {
+        const val MAX_RECORD_FILE_BYTES: Long = 1024L * 1024L
+    }
+}
 
 /**
  * 以 appops 靜音單一 app：`PLAY_AUDIO` 不讓它出聲，`TAKE_AUDIO_FOCUS` 不讓它打斷別的 app 的媒體。
@@ -23,14 +116,20 @@ import java.io.File
 internal class AppMuting(
     private val packageManager: PackageManager,
     private val appOps: AppOpsManagerHidden,
-    private val recordFile: File,
+    recordFile: File,
 ) {
-    /** package → 靜音前各 op 的 package 層 mode。與 [recordFile] 內容一致。 */
+    private val recordStore = AppMutingRecordStore(recordFile)
+
+    /** package → 靜音前各 op 的 package 層 mode。與 [recordStore] 內容一致。 */
     private val originals = mutableMapOf<String, Map<String, Int>>()
 
     init {
+        recordStore.cleanupOrphanTemps()
         restoreRecorded()
     }
+
+    @Synchronized
+    fun mutedPackages(): Set<String> = originals.keys.toSet()
 
     /**
      * package 未安裝時回 false；appops 呼叫或紀錄檔寫入失敗時拋例外（見 [toBinderException]）。
@@ -66,7 +165,8 @@ internal class AppMuting(
                 Timber.w(t, "Unable to restore audio app ops for package '$packageName'")
             }
         }
-        runCatching { writeRecord() }.onFailure { Timber.w(it, "Unable to update the muted-app record") }
+        runCatching { recordStore.write(originals) }
+            .onFailure { Timber.w(it, "Unable to update the muted-app record") }
     }
 
     private fun mute(packageName: String, uid: Int) {
@@ -74,7 +174,7 @@ internal class AppMuting(
         originals[packageName] = readModes(uid, packageName)
         // 先寫紀錄再改 mode：崩潰在兩者之間時，寧可下次多還原一次，也不留下沒有紀錄的靜音。
         try {
-            writeRecord()
+            recordStore.write(originals)
         } catch (t: Throwable) {
             originals.remove(packageName)
             throw t
@@ -86,7 +186,8 @@ internal class AppMuting(
                 .onFailure { Timber.w(it, "Unable to roll back audio app ops for package '$packageName'") }
                 .onSuccess {
                     originals.remove(packageName)
-                    writeRecord()
+                    runCatching { recordStore.write(originals) }
+                        .onFailure { Timber.w(it, "Unable to update record after mute rollback for '$packageName'") }
                 }
             throw t
         }
@@ -96,7 +197,7 @@ internal class AppMuting(
         val modes = originals[packageName] ?: return
         applyModes(uid, packageName, modes)
         originals.remove(packageName)
-        writeRecord()
+        recordStore.write(originals)
     }
 
     private fun readModes(uid: Int, packageName: String): Map<String, Int> {
@@ -114,37 +215,16 @@ internal class AppMuting(
     }
 
     private fun restoreRecorded() {
-        if (!recordFile.exists()) return
-        try {
-            val entries = JSONArray(recordFile.readText())
-            for (i in 0 until entries.length()) {
-                val entry = entries.getJSONObject(i)
-                val packageName = entry.getString("package")
-                originals[packageName] = originals[packageName].orEmpty() + (entry.getString("op") to entry.getInt("mode"))
-            }
-        } catch (t: Throwable) {
-            Timber.w(t, "Unreadable muted-app record at $recordFile; discarding it")
-        }
-        Timber.d("Restoring audio app ops left by a previous process: ${originals.keys}")
-        restoreAll()
-    }
-
-    private fun writeRecord() {
-        if (originals.isEmpty()) {
-            recordFile.delete()
+        val loaded = recordStore.read()
+        if (loaded.isEmpty()) {
+            // 若檔案存在但損壞或無有效條目，對稱清理殘留檔案
+            runCatching { recordStore.write(originals) }
+                .onFailure { Timber.w(it, "Unable to clean up unreadable muted-app record") }
             return
         }
-        val entries = JSONArray()
-        originals.forEach { (packageName, modes) ->
-            modes.forEach { (op, mode) ->
-                entries.put(JSONObject().put("package", packageName).put("op", op).put("mode", mode))
-            }
-        }
-        recordFile.parentFile?.mkdirs()
-        // 先寫暫存檔再 rename，崩潰在寫到一半時不會留下讀不回來的紀錄。
-        val temp = File(recordFile.path + ".tmp")
-        temp.writeText(entries.toString())
-        if (!temp.renameTo(recordFile)) throw IllegalStateException("Cannot write $recordFile")
+        originals.putAll(loaded)
+        Timber.d("Restoring audio app ops left by a previous process: ${originals.keys}")
+        restoreAll()
     }
 
     companion object {

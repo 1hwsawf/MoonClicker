@@ -26,10 +26,18 @@ import timber.log.Timber
  * 把位置讓給 instrumentation 測試或 `uiautomator`。註冊帶 `FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES`，
  * 不停用使用者的無障礙服務。
  */
-internal class ViewTreeQuery {
-    private val handler by lazy { Handler(HandlerThread("ViewTreeQuery").apply { start() }.looper) }
+class ViewTreeQuery {
+    private var handlerThread: HandlerThread? = null
+    private var handlerInstance: Handler? = null
     private var automation: UiAutomation? = null
     private val release = Runnable { close() }
+
+    private fun ensureHandler(): Handler {
+        handlerInstance?.let { return it }
+        val thread = HandlerThread("ViewTreeQuery").apply { start() }
+        handlerThread = thread
+        return Handler(thread.looper).also { handlerInstance = it }
+    }
 
     /**
      * [displayId] 上的視窗，最上層的在前，JSON 陣列。欄位見 `docs/lua-api.md` 的 `ui`。
@@ -42,7 +50,8 @@ internal class ViewTreeQuery {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             throw UnsupportedOperationException("view tree requires Android 11 (API 30)")
         }
-        handler.removeCallbacks(release)
+        val h = ensureHandler()
+        h.removeCallbacks(release)
         try {
             return JSONArray(windows(displayId).map(::window)).toString()
         } catch (t: Throwable) {
@@ -51,16 +60,32 @@ internal class ViewTreeQuery {
             close()
             throw t.toBinderException("getViewTree")
         } finally {
-            handler.postDelayed(release, IDLE_RELEASE_MS)
+            if (automation != null) {
+                h.postDelayed(release, IDLE_RELEASE_MS)
+            }
         }
     }
 
     @Synchronized
     fun close() {
+        handlerInstance?.removeCallbacks(release)
         val current = automation ?: return
         automation = null
         runCatching { asSelf { Refine.unsafeCast<UiAutomationHidden>(current).disconnect() } }
             .onFailure { Timber.w(it, "UiAutomation.disconnect failed") }
+    }
+
+    /** 服務銷毀時對稱斷開 UiAutomation 並退出背景 HandlerThread，杜絕執行緒洩漏。 */
+    @Synchronized
+    fun shutdown() {
+        close()
+        handlerInstance = null
+        val thread = handlerThread
+        handlerThread = null
+        if (thread != null) {
+            runCatching { thread.quitSafely() }
+                .onFailure { Timber.w(it, "ViewTreeQuery: HandlerThread.quitSafely failed") }
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
@@ -79,7 +104,7 @@ internal class ViewTreeQuery {
     }
 
     private fun connect(): UiAutomation = asSelf {
-        val hidden = UiAutomationHidden(handler.looper, UiAutomationConnection())
+        val hidden = UiAutomationHidden(ensureHandler().looper, UiAutomationConnection())
         hidden.connect(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         val connected = Refine.unsafeCast<UiAutomation>(hidden)
         try {
@@ -108,11 +133,13 @@ internal class ViewTreeQuery {
     }
 
     private fun window(window: AccessibilityWindowInfo): JSONObject {
-        val root = window.root
+        val root = runCatching { window.root }
+            .onFailure { Timber.w(it, "ViewTreeQuery: window.root failed") }
+            .getOrNull()
         return JSONObject().apply {
             put("type", windowType(window.type))
-            window.title?.let { put("title", it.toString()) }
-            root?.packageName?.let { put("package", it.toString()) }
+            window.title?.let { put("title", truncateAccessibilityText(it)) }
+            root?.packageName?.let { put("package", truncateAccessibilityText(it)) }
             root?.let { put("root", node(it, depth = 0, budget = intArrayOf(MAX_NODES))) }
         }
     }
@@ -120,12 +147,15 @@ internal class ViewTreeQuery {
     /** [budget] 是整個視窗剩下可走的節點數，超過就不再往下走。 */
     private fun node(node: AccessibilityNodeInfo, depth: Int, budget: IntArray): JSONObject {
         budget[0]--
-        val bounds = Rect().also(node::getBoundsInScreen)
+        val bounds = Rect().also { rect ->
+            runCatching { node.getBoundsInScreen(rect) }
+                .onFailure { Timber.w(it, "ViewTreeQuery: getBoundsInScreen failed at depth=%d", depth) }
+        }
         val json = JSONObject().apply {
-            node.className?.let { put("class", it.toString()) }
-            node.text?.let { put("text", it.toString()) }
-            node.viewIdResourceName?.let { put("id", it) }
-            node.contentDescription?.let { put("desc", it.toString()) }
+            node.className?.let { put("class", truncateAccessibilityText(it)) }
+            node.text?.let { put("text", truncateAccessibilityText(it)) }
+            node.viewIdResourceName?.let { put("id", truncateAccessibilityText(it)) }
+            node.contentDescription?.let { put("desc", truncateAccessibilityText(it)) }
             put("x", bounds.left)
             put("y", bounds.top)
             put("w", bounds.width())
@@ -146,12 +176,16 @@ internal class ViewTreeQuery {
         }
         val children = JSONArray()
         if (depth < MAX_DEPTH) {
-            for (i in 0 until node.childCount) {
+            val childCount = runCatching { node.childCount }.getOrDefault(0).coerceAtLeast(0)
+            for (i in 0 until childCount) {
                 if (budget[0] <= 0) {
                     Timber.w("view tree truncated at $MAX_NODES nodes")
                     break
                 }
-                node.getChild(i)?.let { children.put(node(it, depth + 1, budget)) }
+                val child = runCatching { node.getChild(i) }
+                    .onFailure { Timber.w(it, "ViewTreeQuery: getChild(%d) failed at depth=%d", i, depth) }
+                    .getOrNull()
+                child?.let { children.put(node(it, depth + 1, budget)) }
             }
         }
         json.put("children", children)
@@ -167,11 +201,18 @@ internal class ViewTreeQuery {
         else -> "unknown"
     }
 
-    private companion object {
-        const val IDLE_RELEASE_MS = 30_000L
-        const val FIRST_WINDOWS_TIMEOUT_MS = 1_000L
-        const val FIRST_WINDOWS_POLL_MS = 50L
-        const val MAX_NODES = 5_000
-        const val MAX_DEPTH = 64
+    companion object {
+        private const val IDLE_RELEASE_MS = 30_000L
+        private const val FIRST_WINDOWS_TIMEOUT_MS = 1_000L
+        private const val FIRST_WINDOWS_POLL_MS = 50L
+        private const val MAX_NODES = 5_000
+        private const val MAX_DEPTH = 64
+        const val MAX_TEXT_CHARS = 4_096
+
+        fun truncateAccessibilityText(text: CharSequence, maxChars: Int = MAX_TEXT_CHARS): String {
+            val limit = maxChars.coerceAtLeast(1)
+            val s = text.toString()
+            return if (s.length <= limit) s else s.substring(0, limit)
+        }
     }
 }
