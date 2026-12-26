@@ -11,6 +11,7 @@ import android.view.MotionEventHidden
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import dev.rikka.tools.refine.Refine
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
@@ -38,8 +39,9 @@ internal class InputInjector(
     private val inputManager: InputManagerHidden,
     private val virtualDisplayLifecycle: VirtualDisplayLifecycle,
 ) {
+    private val touchScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private val touchPointers = TouchPointers(
-        scope = CoroutineScope(Dispatchers.Default + SupervisorJob()),
+        scope = touchScope,
         uptimeMillis = SystemClock::uptimeMillis,
         send = ::sendMultiTouchMotionEvent,
     )
@@ -52,12 +54,26 @@ internal class InputInjector(
         keep: Boolean,
     ) = touchPointers.swipe(pointerId, displayId, points, duration, keep)
 
+    /** 對稱清理指定顯示器的在途觸控與喚醒節流快取（虛擬屏銷毀時呼叫）。 */
+    fun onDisplayDestroyed(displayId: Int) {
+        touchPointers.cancelDisplay(displayId)
+        lastWakeByDisplayMs.remove(displayId)
+    }
+
+    /** 對稱釋放全部觸控狀態機與背景協程（服務銷毀時呼叫）。 */
+    fun close() {
+        touchPointers.cancelAll()
+        lastWakeByDisplayMs.clear()
+        touchScope.cancel()
+    }
+
     private fun sendMultiTouchMotionEvent(
         action: Int,
         eventTime: Long,
         displayId: Int,
         pointers: List<PointerState>,
     ) {
+        if (pointers.isEmpty()) return
         val pointerCount = pointers.size
         val properties = Array(pointerCount) { i ->
             MotionEvent.PointerProperties().apply {
@@ -77,12 +93,14 @@ internal class InputInjector(
         val event = MotionEvent.obtain(
             pointers[0].downTime, eventTime, action, pointerCount,
             properties, coords, 0, 0, 1.0f, 1.0f, 0, 0,
-            InputDevice.SOURCE_TOUCHSCREEN, 0
+            InputDevice.SOURCE_TOUCHSCREEN, 0,
         )
-        injectMotionEvent(event, displayId)
-        event.recycle()
+        try {
+            injectMotionEvent(event, displayId)
+        } finally {
+            event.recycle()
+        }
     }
-
 
     private val lastWakeByDisplayMs = ConcurrentHashMap<Int, Long>()
 

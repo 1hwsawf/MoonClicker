@@ -161,8 +161,13 @@ class MoonClickerService @JvmOverloads constructor(
     override fun resizeVirtualDisplay(displayId: Int, width: Int, height: Int, densityDpi: Int): Boolean =
         virtualDisplayLifecycle.resizeVirtualDisplay(displayId, width, height, densityDpi)
 
-    override fun destroyVirtualDisplay(displayId: Int): Boolean =
-        virtualDisplayLifecycle.destroyVirtualDisplay(displayId)
+    override fun destroyVirtualDisplay(displayId: Int): Boolean {
+        runCatching { inputInjector.onDisplayDestroyed(displayId) }
+            .onFailure { Timber.w(it, "destroyVirtualDisplay: inputInjector cleanup failed for display#%d", displayId) }
+        runCatching { displayControl.onDisplayDestroyed(displayId) }
+            .onFailure { Timber.w(it, "destroyVirtualDisplay: displayControl cleanup failed for display#%d", displayId) }
+        return virtualDisplayLifecycle.destroyVirtualDisplay(displayId)
+    }
 
     override fun sleepVirtualDisplay(displayId: Int): Boolean =
         virtualDisplayLifecycle.sleepVirtualDisplay(displayId)
@@ -227,9 +232,16 @@ class MoonClickerService @JvmOverloads constructor(
     override fun debug(input: String?): String = "MoonClickerService Active"
 
     override fun destroy() {
-        appMuting.restoreAll()
-        viewTreeQuery.close()
-        virtualDisplayLifecycle.releaseAll()
+        runCatching { inputInjector.close() }
+            .onFailure { Timber.w(it, "destroy: inputInjector.close failed") }
+        runCatching { displaySinks.detachAll() }
+            .onFailure { Timber.w(it, "destroy: displaySinks.detachAll failed") }
+        runCatching { appMuting.restoreAll() }
+            .onFailure { Timber.w(it, "destroy: appMuting.restoreAll failed") }
+        runCatching { viewTreeQuery.close() }
+            .onFailure { Timber.w(it, "destroy: viewTreeQuery.close failed") }
+        runCatching { virtualDisplayLifecycle.releaseAll() }
+            .onFailure { Timber.w(it, "destroy: virtualDisplayLifecycle.releaseAll failed") }
         exitProcess(0)
     }
 

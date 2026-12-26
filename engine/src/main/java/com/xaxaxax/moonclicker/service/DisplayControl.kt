@@ -10,6 +10,7 @@ import com.xaxaxax.moonclicker.MoonClickerDisplayInfo
 import dev.rikka.tools.refine.Refine
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * 任意顯示器（實體螢幕、別的進程建立的虛擬顯示器、本服務建立的 VD）的查詢與 WindowManager 設定：
@@ -119,6 +120,11 @@ internal class DisplayControl(
     /** 被本服務關掉鍵盤的顯示器原本的 IME policy，開回來時還原成它。 */
     private val imePolicyBeforeDisabled = ConcurrentHashMap<Int, Int>()
 
+    /** 對稱清理已銷毀顯示器的 IME 策略記錄，防止長時間運行 map 殘留。 */
+    fun onDisplayDestroyed(displayId: Int) {
+        imePolicyBeforeDisabled.remove(displayId)
+    }
+
     /**
      * 關掉時把 IME policy 設成 HIDE：該顯示器上的視窗不綁定輸入法，按鍵直接送到有焦點的 view，
      * 不會被使用者的輸入法組字（注音會把 `rick` 變成中文）。只影響之後才開始的輸入，所以要在
@@ -146,22 +152,37 @@ internal class DisplayControl(
 
     /**
      * API 27–28 專用的退路——該版本區間沒有 `freezeDisplayRotation`。
-     * 服務以 shell UID 執行，可直接呼叫 `cmd`。
+     * 服務以 shell UID 執行，可直接呼叫 `cmd`，並設 3 秒超時防卡死 Binder 執行緒。
      */
-    private fun setDisplayRotationViaShell(displayId: Int, quarterTurns: Int): Boolean = try {
-        val process = ProcessBuilder(
-            "cmd", "window", "user-rotation", "-d", displayId.toString(), "lock", quarterTurns.toString()
-        ).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
-        val exit = process.waitFor()
-        Timber.d("cmd window user-rotation -d %d lock %d -> exit=%d %s", displayId, quarterTurns, exit, output)
-        exit == 0
-    } catch (t: Throwable) {
-        Timber.e(t, "cmd window user-rotation failed for display %d", displayId)
-        false
+    private fun setDisplayRotationViaShell(displayId: Int, quarterTurns: Int): Boolean {
+        var process: Process? = null
+        return try {
+            process = ProcessBuilder(
+                "cmd", "window", "user-rotation", "-d", displayId.toString(), "lock", quarterTurns.toString()
+            ).redirectErrorStream(true).start()
+            val finished = process.waitFor(SHELL_ROTATION_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                Timber.w("cmd window user-rotation timed out for display %d", displayId)
+                process.destroyForcibly()
+                return false
+            }
+            val output = runCatching {
+                process.inputStream.bufferedReader().use { it.readText().take(512) }.trim()
+            }.getOrDefault("")
+            val exit = process.exitValue()
+            Timber.d("cmd window user-rotation -d %d lock %d -> exit=%d %s", displayId, quarterTurns, exit, output)
+            exit == 0
+        } catch (t: Throwable) {
+            Timber.e(t, "cmd window user-rotation failed for display %d", displayId)
+            false
+        } finally {
+            process?.destroy()
+        }
     }
 
     companion object {
+        private const val SHELL_ROTATION_TIMEOUT_MS = 3_000L
+
         /**
          * `Display.TYPE_*`：`@hide` 常數，Refine 沒辦法 stub static final int（會被編譯器內聯掉），
          * 只能照 AOSP 原始碼把值抄過來（見 docs/research/display-gettype-api-levels.md）。

@@ -1435,3 +1435,8 @@
 - **【优先级】** P1 新特性路线图推进（`AI_ROADMAP.md` M9-2）
 - **【改动摘要】** 落地 `AdbProtocolClient`（24 字节小端 ADB 帧校验、Android 11+ `A_STLS` TLSv1.3 升级与 Android 10 `AUTH` RSA 签名双模式握手、`execShell` 有界输出与对称 `A_CLSE`）、`WirelessAdbBootstrap`（严格防 Shell 注入的 `app_process` 自举/停止/状态命令构造、恒定时间令牌 `WirelessAdbBinderReceiver` 及 `WirelessAdbBootstrapper` 一键拉起与对称停止）与 `WirelessAdbServerMain`（UID 2000 `shell` 进程内实例化 `MoonClickerService`、落盘 PID 并经 `ContentProvider` 回传 Binder），新增 `WirelessAdbProtocolAndBootstrapTest` 端到端回环契约单测。版本递增至 `1.1.139` (`VERSION_CODE=141`)。
 - **【修改文件】** `AdbProtocolClient.kt`、`WirelessAdbBootstrap.kt`、`WirelessAdbServerMain.kt`、`WirelessAdbProtocolAndBootstrapTest.kt`、`version.properties`、`AI_ROADMAP.md`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.140 (2026-12-27) — AUD-B52：引擎服务层触控指针、显示消费者、GLES 休眠与 H264 参数集加固
+- **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B52）
+- **【改动摘要】** 加固 `TouchPointers`（修复奇数坐标错位、浮点漂移漏终点与超长时长溢出、`ACTION_DOWN` 失败回滚与 `ACTION_UP` `finally` 防幽灵触点、新增对称 `cancelDisplay`/`cancelAll`）、`InputInjector`/`DisplayControl`/`MoonClickerService`（`MotionEvent.recycle()` `finally` 保障、shell 旋转 3 秒超时强杀、虚拟屏与服务销毁对称清理）、`DisplaySinks`（`holdAwake`/`linkToDeath` 失败回滚、逐项隔离 `unlinkToDeath`/`detachSurface`/`releaseAwake` 防唤醒锁泄漏、新增 `detachAll`/`activeSinkCount`）、`GlesIdleSleepController`（默认单调时钟、隔离回调/取消器/调度器异常、新增对称 `clearAll`）及 `ParameterSetPrepender`（`@Volatile` 防御拷贝、空/超 `64KB` 配置拦截、关键帧 SPS/PPS 去重与对称 `reset`），新增 `EngineServiceHardeningTest` 契约单测。版本递增至 `1.1.140` (`VERSION_CODE=142`)。
+- **【修改文件】** `TouchPointers.kt`、`InputInjector.kt`、`DisplayControl.kt`、`DisplaySinks.kt`、`GlesIdleSleepController.kt`、`ParameterSetPrepender.kt`、`MoonClickerService.kt`、`EngineServiceHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`
