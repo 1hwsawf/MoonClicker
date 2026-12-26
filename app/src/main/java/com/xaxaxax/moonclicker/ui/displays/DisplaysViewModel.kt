@@ -19,6 +19,9 @@ import com.xaxaxax.moonclicker.ui.displaydetail.DisplayThumbnailCache
 import com.xaxaxax.moonclicker.ui.displaydetail.THUMBNAIL_MAX_LONG_EDGE
 import com.xaxaxax.moonclicker.workbench.captureFrame
 import dagger.hilt.android.lifecycle.HiltViewModel
+import com.xaxaxax.moonclicker.ui.common.resetRefreshingAfterDelay
+import com.xaxaxax.moonclicker.ui.common.runCatchingNonCancellation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -75,6 +78,7 @@ class DisplaysViewModel @Inject constructor(
     private val displays = MutableStateFlow<List<DisplayCardInfo>>(emptyList())
     private val isLoading = MutableStateFlow(false)
     private val isRefreshing = MutableStateFlow(false)
+    private var refreshJob: Job? = null
     private var thumbnailCaptureJob: Job? = null
 
     val defaultConfig by lazy {
@@ -146,8 +150,9 @@ class DisplaysViewModel @Inject constructor(
         if (!shizukuManager.status.isConnected && !fromPullToRefresh) {
             return
         }
+        refreshJob?.cancel()
         isLoading.value = true
-        viewModelScope.launch {
+        refreshJob = viewModelScope.launch {
             try {
                 if (fromPullToRefresh) {
                     isRefreshing.value = true
@@ -176,20 +181,27 @@ class DisplaysViewModel @Inject constructor(
                                 isManaged = info.isManaged,
                                 thumbnail = if (!info.isManaged && !info.isMirrorActive) null else thumbnailCache.get(info.displayId),
                                 targetFps = if (info.isManaged) {
-                                    runCatching { service.getVirtualDisplayFrameRate(info.displayId).toInt() }.getOrDefault(0)
+                                    runCatchingNonCancellation { service.getVirtualDisplayFrameRate(info.displayId).toInt() }
+                                        .onFailure { Timber.w(it, "Failed to query frame rate for display %d", info.displayId) }
+                                        .getOrDefault(0)
                                 } else 0,
                             )
                         }
                     }
+                }.onFailure { err ->
+                    Timber.w(err, "refreshDisplays withService failed")
                 }
                 captureThumbnails(displays.value.filter { it.isManaged || it.isMirrorActive }.map { it.displayId })
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 Timber.e(t, "refreshDisplays failed")
             } finally {
                 isLoading.value = false
                 if (fromPullToRefresh) {
-                    delay(REFRESH_DELAY.milliseconds)
-                    isRefreshing.value = false
+                    resetRefreshingAfterDelay(REFRESH_DELAY.toLong()) {
+                        isRefreshing.value = false
+                    }
                 }
             }
         }
@@ -216,6 +228,7 @@ class DisplaysViewModel @Inject constructor(
     fun toggleMirror(displayId: Int, enable: Boolean) {
         viewModelScope.launch {
             shizukuManager.withService { service -> service.toggleDisplayMirror(displayId, enable) }
+                .onFailure { Timber.w(it, "toggleMirror(%d, %s) failed", displayId, enable) }
             // 鏡像期間留下的縮圖在關閉後就過期了，不清掉的話下次開啟鏡像會先顯示舊畫面。
             // 先取消還在抓的縮圖，免得它在 remove 之後才寫回來。
             if (!enable) {
@@ -232,7 +245,7 @@ class DisplaysViewModel @Inject constructor(
             appSettings.setVirtualDisplayMaxFps(normalizedFps)
             shizukuManager.withService { service ->
                 service.createVirtualDisplay(config, appSettings.virtualDeviceEnabled.value, normalizedFps)
-            }
+            }.onFailure { Timber.w(it, "createDisplay failed") }
             refreshDisplays()
         }
     }

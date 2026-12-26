@@ -35,6 +35,9 @@ import com.xaxaxax.moonclicker.shizuku.ShizukuConnectionStatus
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import com.xaxaxax.moonclicker.ui.common.copyStreamWithLimit
+import com.xaxaxax.moonclicker.ui.common.runCatchingNonCancellation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -287,7 +290,7 @@ class ScriptsViewModel @Inject constructor(
     fun import(uri: Uri) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingNonCancellation {
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         ScriptArchive.import(input, store.root, displayName(uri))
                     } ?: ScriptArchive.ImportResult.Failed(context.getString(R.string.scripts_cannot_read_file))
@@ -314,7 +317,7 @@ class ScriptsViewModel @Inject constructor(
         _examples.value = null
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { bundledExamples.install(example, store.root) }.getOrElse {
+                runCatchingNonCancellation { bundledExamples.install(example, store.root) }.getOrElse {
                     Timber.e(it, "installing example %s failed", example.assetName)
                     ScriptArchive.ImportResult.Failed(it.message ?: example.assetName)
                 }
@@ -367,6 +370,11 @@ class ScriptsViewModel @Inject constructor(
                 } else {
                     _message.value = "导入失败: ${summary.errors.firstOrNull() ?: "未找到脚本"}$rollbackNote"
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Timber.e(t, "importFromUrl failed for %s", url)
+                _message.value = "导入失败: ${t.message ?: "未知错误"}"
             } finally {
                 _isSyncingSubscriptions.value = false
             }
@@ -380,7 +388,7 @@ class ScriptsViewModel @Inject constructor(
             try {
                 val sub = subscriptionManager.subscriptions.value.firstOrNull { it.id == id }
                 if (sub != null) {
-                    val zips = runCatching { subscriptionManager.listGitHubZipFiles(sub.url) }
+                    val zips = runCatchingNonCancellation { subscriptionManager.listGitHubZipFiles(sub.url) }
                         .onFailure { Timber.w(it, "listGitHubZipFiles failed for %s", sub.url) }
                         .getOrNull()
                         .orEmpty()
@@ -401,6 +409,11 @@ class ScriptsViewModel @Inject constructor(
                     summary.skippedCount > 0 && summary.errors.isEmpty() -> "已是最新版本（${summary.skippedCount} 个脚本无变化）"
                     else -> "订阅更新失败: ${summary.errors.firstOrNull() ?: "未知错误"}$rollbackNote"
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Timber.e(t, "syncSubscription failed for %s", id)
+                _message.value = "订阅更新失败: ${t.message ?: "未知错误"}"
             } finally {
                 _isSyncingSubscriptions.value = false
             }
@@ -424,6 +437,11 @@ class ScriptsViewModel @Inject constructor(
                     summary.skippedCount > 0 && summary.errors.isEmpty() -> "全部订阅均为最新版本（${summary.skippedCount} 个无变化）"
                     else -> summary.errors.firstOrNull() ?: "暂无可更新的订阅"
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Timber.e(t, "syncAllSubscriptions failed")
+                _message.value = "全部订阅更新失败: ${t.message ?: "未知错误"}"
             } finally {
                 _isSyncingSubscriptions.value = false
             }
@@ -457,6 +475,9 @@ class ScriptsViewModel @Inject constructor(
                     _message.value = "下载失败: ${summary.errors.firstOrNull() ?: "未知错误"}"
                     _remoteZipPicker.value = _remoteZipPicker.value?.copy(downloadingPath = null)
                 }
+            } catch (ce: CancellationException) {
+                _remoteZipPicker.value = _remoteZipPicker.value?.copy(downloadingPath = null)
+                throw ce
             } catch (t: Throwable) {
                 Timber.e(t, "downloadRemoteZip failed for %s", zip.downloadUrl)
                 _message.value = "下载失败: ${t.message ?: "未知错误"}"
@@ -485,6 +506,11 @@ class ScriptsViewModel @Inject constructor(
                 }.onFailure { err ->
                     _message.value = "回滚失败: ${err.message ?: "未知错误"}"
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Timber.e(t, "rollbackScript failed for %s", scriptId)
+                _message.value = "回滚失败: ${t.message ?: "未知错误"}"
             } finally {
                 _isSyncingSubscriptions.value = false
             }
@@ -526,6 +552,11 @@ class ScriptsViewModel @Inject constructor(
                 }.onFailure { err ->
                     _message.value = "整机备份导出失败：${err.message ?: "未知错误"}"
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Timber.e(t, "exportFullBackup failed")
+                _message.value = "整机备份导出失败：${t.message ?: "未知错误"}"
             } finally {
                 _isBackupBusy.value = false
             }
@@ -539,11 +570,13 @@ class ScriptsViewModel @Inject constructor(
             try {
                 val stagedFile = File(context.cacheDir, "mcbackup-preview-${UUID.randomUUID()}.mcbackup")
                 val inspectResult = withContext(Dispatchers.IO) {
-                    val copied = runCatching {
+                    val copied = runCatchingNonCancellation {
                         val input = context.contentResolver.openInputStream(uri)
                             ?: error("无法读取所选备份文件")
                         input.use { src ->
-                            stagedFile.outputStream().use { dst -> src.copyTo(dst) }
+                            stagedFile.outputStream().use { dst ->
+                                copyStreamWithLimit(src, dst, MAX_BACKUP_STAGE_BYTES)
+                            }
                         }
                     }
                     if (copied.isFailure) {
@@ -568,6 +601,11 @@ class ScriptsViewModel @Inject constructor(
                         _message.value = inspectResult.reason
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Timber.e(t, "prepareRestoreBackup failed")
+                _message.value = "读取备份文件失败：${t.message ?: "未知错误"}"
             } finally {
                 _isBackupBusy.value = false
             }
@@ -614,6 +652,11 @@ class ScriptsViewModel @Inject constructor(
                         _message.value = result.reason
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Timber.e(t, "confirmRestoreBackup failed")
+                _message.value = "恢复备份失败：${t.message ?: "未知错误"}"
             } finally {
                 _isBackupBusy.value = false
             }
@@ -633,4 +676,8 @@ class ScriptsViewModel @Inject constructor(
 
     private fun displayName(uri: Uri): String =
         uri.lastPathSegment?.substringAfterLast('/') ?: "script"
+
+    companion object {
+        private const val MAX_BACKUP_STAGE_BYTES = 256L * 1024L * 1024L
+    }
 }

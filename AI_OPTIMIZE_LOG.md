@@ -1394,3 +1394,8 @@
 - **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B45）
 - **【改动摘要】** 加固 `ScriptVariableRule`（拦截 Lua 保留关键字与 `NaN`/`Infinity`、清洗 `-- @var` 规则注释 `label`/`options` 换行与控制字符防代码注入、补齐 `\r`/`\u0000` 转义并修复 `unquoteLuaValue` 单趟反转义顺序缺陷）、`NodeSelectorHelper`（损坏 JSON 安全降级与 `Timber.w`、`MAX_PARSE_DEPTH=128`/`MAX_TOTAL_NODES=10000` 预算、迭代式 DFS `findAll`/`findOne`、`clickableParent` 防环及 `boundsInside` `Long` 防溢出）及 `LuaSyntaxChecker`（`8MB` 源码/文件上限、`500` 文件上限与 `SafePath.isStrictlyInside` 越界符号链接过滤），新增 `ScriptParsingAndSelectorHardeningTest` 契约单测。版本递增至 `1.1.131` (`VERSION_CODE=133`)。
 - **【修改文件】** `ScriptVariableRule.kt`、`NodeSelectorHelper.kt`、`LuaSyntaxChecker.kt`、`ScriptParsingAndSelectorHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.132 (2026-12-26) — AUD-B46：核心 UI ViewModel 协程取消透传、刷新态防卡死与备份暂存上限加固
+- **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B46）
+- **【改动摘要】** 新增 `ViewModelCoroutines.kt`（`runCatchingNonCancellation` 严格透传 `CancellationException`、`resetRefreshingAfterDelay` 保障延迟取消必复位刷新态、`copyStreamWithLimit` 有界流拷贝），同步加固 `DisplaysViewModel`（`refreshJob` 取消重叠刷新、刷新态防卡死与失败观测）、`SettingsViewModel`（取消透传、悬浮窗权限 OEM 防护及 `WorkbenchService` 前台启动异常隔离）、`ScriptsViewModel`（全链路导入/订阅/回滚/备份异常隔离与 `256MB` 备份暂存上限）及 `ScriptDetailViewModel`（导出与模板删除取消透传与日志观测），新增 `ViewModelCoroutineHardeningTest` 契约单测。版本递增至 `1.1.132` (`VERSION_CODE=134`)。
+- **【修改文件】** `ViewModelCoroutines.kt`、`DisplaysViewModel.kt`、`SettingsViewModel.kt`、`ScriptsViewModel.kt`、`ScriptDetailViewModel.kt`、`ViewModelCoroutineHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`

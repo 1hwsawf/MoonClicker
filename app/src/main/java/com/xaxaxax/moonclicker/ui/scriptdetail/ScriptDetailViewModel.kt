@@ -41,6 +41,7 @@ import com.xaxaxax.moonclicker.script.ScriptVariableRule
 import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import com.xaxaxax.moonclicker.ui.common.runCatchingNonCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -364,11 +365,11 @@ class ScriptDetailViewModel @Inject constructor(
         val script = uiState.value.script ?: return
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingNonCancellation {
                     context.contentResolver.openOutputStream(uri)?.use {
                         ScriptArchive.export(script, it)
                     } ?: error(context.getString(R.string.scripts_cannot_write_target))
-                }
+                }.onFailure { Timber.w(it, "Failed to export script %s", script.id) }
             }
             _message.value = result.fold(
                 { context.getString(R.string.scripts_exported_success, script.name) },
@@ -427,12 +428,13 @@ class ScriptDetailViewModel @Inject constructor(
         val script = uiState.value.script ?: return
         viewModelScope.launch {
             val resultMsg = withContext(Dispatchers.IO) {
-                val rel = runCatching {
+                val rel = runCatchingNonCancellation {
                     script.dir.canonicalFile.toPath()
                         .relativize(file.canonicalFile.toPath())
                         .toString()
                         .replace('\\', '/')
-                }.getOrNull() ?: return@withContext "无效的图片路径"
+                }.onFailure { Timber.w(it, "Failed to resolve template image path %s", file.name) }
+                    .getOrNull() ?: return@withContext "无效的图片路径"
                 when (val res = TemplateStore.delete(script.dir, rel)) {
                     is TemplateStore.DeleteResult.Deleted -> {
                         logStore.appendSystem(scriptId, "TEMPLATE_DELETE", "删除模板图片 $rel")

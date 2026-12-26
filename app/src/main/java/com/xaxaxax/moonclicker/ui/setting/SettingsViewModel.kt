@@ -41,6 +41,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import jakarta.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import com.xaxaxax.moonclicker.ui.common.resetRefreshingAfterDelay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -373,15 +375,20 @@ class SettingsViewModel @Inject constructor(
                     shizukuManager.refreshAccess()
                 }
                 permissionManager.refreshPermissions()
-                hasOverlayPermission.value = Settings.canDrawOverlays(context)
+                hasOverlayPermission.value = runCatching { Settings.canDrawOverlays(context) }
+                    .onFailure { Timber.w(it, "Settings.canDrawOverlays failed") }
+                    .getOrDefault(false)
                 currentScreenSummary.value = RootMoonClickerService.queryCurrentScreenSummary(context)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 Timber.e(t, "refreshPermissions failed")
             } finally {
                 if (fromPullToRefresh) {
-                    delay(REFRESH_DELAY.milliseconds)
-                    Timber.d("fromPullToRefresh Done")
-                    isRefreshing.value = false
+                    resetRefreshingAfterDelay(REFRESH_DELAY.toLong()) {
+                        Timber.d("fromPullToRefresh Done")
+                        isRefreshing.value = false
+                    }
                 }
             }
         }
@@ -422,9 +429,16 @@ class SettingsViewModel @Inject constructor(
             return
         }
         if (enabled) {
-            ContextCompat.startForegroundService(context, intent)
+            val started = runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }.onFailure { err ->
+                Timber.w(err, "Failed to start WorkbenchService foreground service")
+                _message.value = "启动工作台服务失败：${err.message ?: err.javaClass.simpleName}"
+            }.isSuccess
+            if (!started) return
         } else {
-            context.stopService(intent)
+            runCatching { context.stopService(intent) }
+                .onFailure { Timber.w(it, "Failed to stop WorkbenchService") }
         }
         appSettings.setWorkbenchEnabled(enabled)
     }
