@@ -1409,3 +1409,8 @@
 - **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B48）
 - **【改动摘要】** 加固 `ScriptHttpClient`（构造上限钳制、Cookie 罐 `2MB` 读盘上限、`Max-Age` 10 年钳制防 `Long` 溢出回绕、拒绝单标签顶级域 `Domain=com` 通配 Cookie、`resolveSandboxFile` 异常与根路径防护）、`ScriptWebSocketClient`（非正数构造上限钳制、`AtomicReference<Socket>` 取消可见性、严格 HTTP `101` 状态行正则校验、拦截孤立续帧与未完成分片重入及 `Long` 防溢出）、`ScriptKvStore`（`8MB` 文件/`2MB` 单值上限、损坏 JSON `Timber.w` 告警与 `onDefaultRemoved` 异常隔离）及 `ScriptCancellationToken`（独立节点身份防相同引用误注销与 `Timber.w` 异常观测），新增 `EngineNetworkAndKvHardeningTest` 契约单测。版本递增至 `1.1.134` (`VERSION_CODE=136`)。
 - **【修改文件】** `ScriptHttpClient.kt`、`ScriptWebSocketClient.kt`、`ScriptKvStore.kt`、`ScriptCancellationToken.kt`、`EngineNetworkAndKvHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.135 (2026-12-26) — AUD-B49：引擎文件系统、应用控制与设备桥接层上限/防死锁/非有限参数加固
+- **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B49）
+- **【改动摘要】** 加固 `ScriptFileSystem`（追加写累计体积上限阻断无限膨胀、4 项构造上限钳制、重命名 `.bak.tmp` 备份与失败自动回滚、拒绝非末尾 Base64 填充及规范路径异常隔离）、`AppControlBridge`（`execShellBounded` 异步有界排空 `1MB` + 3 秒硬超时防 `su`/`dumpsys` 管道死锁、`dispatch` 与各分支补齐异常隔离及 `Timber.w` 观测）及 `DeviceBridge`（`parseVolumeLevel`/`parseBrightnessLevel` 拦截 `NaN%`/`Infinity%` 防崩溃、`dispatch` 隔离适配器 OEM 异常、`runOnMainSync` 中断恢复与 `AndroidDeviceSystemAdapter.playTone` 并发 `ToneGenerator` 释放防泄漏），新增 `EngineFsAppDeviceHardeningTest` 契约单测。版本递增至 `1.1.135` (`VERSION_CODE=137`)。
+- **【修改文件】** `ScriptFileSystem.kt`、`AppControlBridge.kt`、`DeviceBridge.kt`、`EngineFsAppDeviceHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`

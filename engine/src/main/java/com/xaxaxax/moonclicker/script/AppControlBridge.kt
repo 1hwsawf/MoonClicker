@@ -8,8 +8,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import com.xaxaxax.moonclicker.IMoonClickerService
 import timber.log.Timber
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /** 前台应用信息快照。 */
 data class ForegroundAppInfo(
@@ -72,15 +74,21 @@ class AppControlBridge(
     )
 
     fun dispatch(action: String, arg1: String? = null, arg2: String? = null): ByteArray {
-        val resp = when (action.trim().lowercase(Locale.ROOT)) {
-            "current", "foreground" -> handleCurrent()
-            "force_stop", "kill", "stop" -> handleForceStop(arg1)
-            "installed", "list_installed" -> handleInstalled(arg1, arg2)
-            "is_installed" -> handleIsInstalled(arg1)
-            "info", "app_info" -> handleInfo(arg1)
-            "launch", "start" -> handleLaunch(arg1, arg2)
-            "mute" -> handleMute(arg1, arg2)
-            else -> errorJson("unknown app action: $action")
+        val normalized = action.trim().lowercase(Locale.ROOT)
+        val resp = try {
+            when (normalized) {
+                "current", "foreground" -> handleCurrent()
+                "force_stop", "kill", "stop" -> handleForceStop(arg1)
+                "installed", "list_installed" -> handleInstalled(arg1, arg2)
+                "is_installed" -> handleIsInstalled(arg1)
+                "info", "app_info" -> handleInfo(arg1)
+                "launch", "start" -> handleLaunch(arg1, arg2)
+                "mute" -> handleMute(arg1, arg2)
+                else -> errorJson("unknown app action: $action")
+            }
+        } catch (e: Exception) {
+            Timber.w(e, "app.%s dispatch failed", normalized)
+            errorJson(e.message ?: "app.$normalized failed")
         }
         return resp.toByteArray(Charsets.UTF_8)
     }
@@ -108,11 +116,14 @@ class AppControlBridge(
         if (!isValidPackageName(pkg)) {
             return errorJson("invalid package name: $pkg")
         }
-        val selfPkg = backend.selfPackageName
+        val selfPkg = runCatching { backend.selfPackageName }
+            .onFailure { Timber.w(it, "app.force_stop selfPackageName failed") }
+            .getOrNull()
         if (!selfPkg.isNullOrBlank() && pkg == selfPkg) {
             return errorJson("refusing to force-stop self package: $pkg")
         }
         val result = runCatching { backend.forceStopPackage(pkg) }
+            .onFailure { Timber.w(it, "app.force_stop failed for %s", pkg) }
             .getOrElse { ForceStopResult(ok = false, error = it.message ?: "force_stop failed") }
         if (!result.ok) {
             return errorJson(result.error.ifBlank { "force_stop failed for $pkg" })
@@ -124,6 +135,7 @@ class AppControlBridge(
         val includeSystem = parseBoolean(includeSystemArg, defaultValue = false)
         val query = queryArg?.trim().orEmpty().lowercase(Locale.ROOT)
         val allApps = runCatching { backend.listInstalledApps(includeSystem) }
+            .onFailure { Timber.w(it, "app.installed failed") }
             .getOrElse { return errorJson(it.message ?: "list installed apps failed") }
         val filtered = if (query.isEmpty()) {
             allApps
@@ -151,7 +163,9 @@ class AppControlBridge(
         if (!isValidPackageName(pkg)) {
             return errorJson("invalid package name: $pkg")
         }
-        val info = runCatching { backend.getAppInfo(pkg) }.getOrNull()
+        val info = runCatching { backend.getAppInfo(pkg) }
+            .onFailure { Timber.w(it, "app.is_installed failed for %s", pkg) }
+            .getOrNull()
         return if (info == null) {
             """{"ok":true,"package":${escapeJson(pkg)},"installed":false}"""
         } else {
@@ -176,7 +190,9 @@ class AppControlBridge(
         if (!isValidPackageName(pkg)) {
             return errorJson("invalid package name: $pkg")
         }
-        val info = runCatching { backend.getAppInfo(pkg) }.getOrNull()
+        val info = runCatching { backend.getAppInfo(pkg) }
+            .onFailure { Timber.w(it, "app.info failed for %s", pkg) }
+            .getOrNull()
             ?: return errorJson("package not installed: $pkg")
         return buildString {
             append("""{"ok":true,"app":""")
@@ -192,6 +208,7 @@ class AppControlBridge(
         }
         val excludeFromRecents = parseBoolean(excludeArg, defaultValue = false)
         val launched = runCatching { backend.launchApp(pkg, displayId, excludeFromRecents) }
+            .onFailure { Timber.w(it, "app.launch failed for %s", pkg) }
             .getOrElse { return errorJson(it.message ?: "launch failed") }
         return if (launched) {
             """{"ok":true,"package":${escapeJson(pkg)},"displayId":$displayId}"""
@@ -207,6 +224,7 @@ class AppControlBridge(
         }
         val muted = parseBoolean(mutedArg, defaultValue = true)
         val ok = runCatching { backend.muteApp(pkg, muted) }
+            .onFailure { Timber.w(it, "app.mute failed for %s", pkg) }
             .getOrElse { return errorJson(it.message ?: "mute failed") }
         return if (ok) {
             """{"ok":true,"package":${escapeJson(pkg)},"muted":$muted}"""
@@ -229,6 +247,7 @@ class AppControlBridge(
     }
 
     companion object {
+        const val MAX_SHELL_OUTPUT_BYTES: Int = 1024 * 1024
         private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
         private val FOCUS_COMPONENT_REGEX = Regex("([A-Za-z][A-Za-z0-9_.]*)/([A-Za-z0-9_.$]+)")
 
@@ -434,38 +453,67 @@ internal class AndroidAppControlBackend(
 
     private fun runShellStatus(cmd: String): Boolean {
         for (shell in listOf("su", "sh")) {
-            val ok = runCatching {
-                val proc = ProcessBuilder(shell, "-c", cmd).redirectErrorStream(true).start()
-                val finished = proc.waitFor(3_000L, TimeUnit.MILLISECONDS)
-                if (!finished) {
-                    proc.destroyForcibly()
-                    false
-                } else {
-                    proc.exitValue() == 0
-                }
-            }.getOrDefault(false)
-            if (ok) return true
+            val result = execShellBounded(shell, cmd, captureOutput = false)
+            if (result != null && result.first == 0) return true
         }
         return false
     }
 
     private fun runShellCommand(cmd: String): String? {
         for (shell in listOf("su", "sh")) {
-            val out = runCatching {
-                val proc = ProcessBuilder(shell, "-c", cmd).redirectErrorStream(true).start()
-                val text = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val finished = proc.waitFor(3_000L, TimeUnit.MILLISECONDS)
-                if (!finished) {
-                    proc.destroyForcibly()
-                    null
-                } else if (proc.exitValue() == 0 && text.isNotBlank()) {
-                    text
-                } else {
-                    null
-                }
-            }.getOrNull()
-            if (!out.isNullOrBlank()) return out
+            val result = execShellBounded(shell, cmd, captureOutput = true)
+            if (result != null && result.first == 0 && !result.second.isNullOrBlank()) {
+                return result.second
+            }
         }
         return null
     }
+
+    /**
+     * 带 3 秒硬超时与有界异步排空的 Shell 执行器：
+     * 避免子进程挂起导致阻塞读死锁，以及超长 dumpsys 输出引发 OOM。
+     */
+    private fun execShellBounded(
+        shell: String,
+        cmd: String,
+        captureOutput: Boolean,
+    ): Pair<Int, String?>? = runCatching {
+        val proc = ProcessBuilder(shell, "-c", cmd).redirectErrorStream(true).start()
+        val outputRef = AtomicReference<String?>(null)
+        val drainThread = Thread({
+            runCatching {
+                proc.inputStream.use { input ->
+                    val buf = ByteArray(4096)
+                    val out = if (captureOutput) ByteArrayOutputStream() else null
+                    var captured = 0
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        if (out != null && captured < AppControlBridge.MAX_SHELL_OUTPUT_BYTES) {
+                            val toWrite = minOf(n, AppControlBridge.MAX_SHELL_OUTPUT_BYTES - captured)
+                            out.write(buf, 0, toWrite)
+                            captured += toWrite
+                        }
+                    }
+                    if (out != null) {
+                        outputRef.set(out.toByteArray().toString(Charsets.UTF_8))
+                    }
+                }
+            }.onFailure { Timber.w(it, "AppControlBridge shell drain failed (%s)", shell) }
+        }, "mc-app-shell-drain").apply {
+            isDaemon = true
+            start()
+        }
+        val finished = proc.waitFor(3_000L, TimeUnit.MILLISECONDS)
+        if (!finished) {
+            proc.destroyForcibly()
+            runCatching { proc.waitFor(500L, TimeUnit.MILLISECONDS) }
+            drainThread.join(200L)
+            return@runCatching null
+        }
+        drainThread.join(500L)
+        proc.exitValue() to outputRef.get()
+    }.onFailure {
+        Timber.w(it, "AppControlBridge execShellBounded failed (%s)", shell)
+    }.getOrNull()
 }

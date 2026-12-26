@@ -20,11 +20,16 @@ import java.util.zip.ZipOutputStream
  */
 class ScriptFileSystem(
     private val scriptDir: File?,
-    private val maxReadBytes: Long = DEFAULT_MAX_READ_BYTES,
-    private val maxWriteBytes: Long = DEFAULT_MAX_WRITE_BYTES,
-    private val maxZipEntries: Int = DEFAULT_MAX_ZIP_ENTRIES,
-    private val maxUnzipBytes: Long = DEFAULT_MAX_UNZIP_BYTES,
+    maxReadBytes: Long = DEFAULT_MAX_READ_BYTES,
+    maxWriteBytes: Long = DEFAULT_MAX_WRITE_BYTES,
+    maxZipEntries: Int = DEFAULT_MAX_ZIP_ENTRIES,
+    maxUnzipBytes: Long = DEFAULT_MAX_UNZIP_BYTES,
 ) {
+    private val effectiveMaxReadBytes: Long = maxReadBytes.coerceAtLeast(1L)
+    private val effectiveMaxWriteBytes: Long = maxWriteBytes.coerceAtLeast(1L)
+    private val effectiveMaxZipEntries: Int = maxZipEntries.coerceAtLeast(1)
+    private val effectiveMaxUnzipBytes: Long = maxUnzipBytes.coerceAtLeast(1L)
+
     fun dispatch(
         action: String,
         path: String?,
@@ -58,7 +63,7 @@ class ScriptFileSystem(
         val root = scriptDir ?: return 0
         if (!root.isDirectory) return 0
         val rootCanonical = runCatching { root.canonicalFile }.getOrNull() ?: return 0
-        val rootPrefix = rootCanonical.path + File.separator
+        val rootPrefix = canonicalPrefix(rootCanonical)
         var removed = 0
         runCatching {
             rootCanonical.walkTopDown().forEach { f ->
@@ -74,6 +79,9 @@ class ScriptFileSystem(
         }
         return removed
     }
+
+    private fun canonicalPrefix(dir: File): String =
+        if (dir.path.endsWith(File.separator)) dir.path else dir.path + File.separator
 
     private fun resolveInsideSandbox(relativePath: String?, allowRoot: Boolean = false): Result<File> {
         val root = scriptDir
@@ -93,17 +101,19 @@ class ScriptFileSystem(
             }
         }
         val normalized = raw.replace('\\', '/')
-        val rootCanonical = root.canonicalFile
-        val rootPrefix = rootCanonical.path + File.separator
-        val target = File(rootCanonical, normalized)
-        val targetCanonical = target.canonicalFile
-        if (targetCanonical.path != rootCanonical.path && !targetCanonical.path.startsWith(rootPrefix)) {
-            return Result.failure(SecurityException("path traversal blocked: $raw"))
+        return runCatching {
+            val rootCanonical = root.canonicalFile
+            val rootPrefix = canonicalPrefix(rootCanonical)
+            val target = File(rootCanonical, normalized)
+            val targetCanonical = target.canonicalFile
+            if (targetCanonical.path != rootCanonical.path && !targetCanonical.path.startsWith(rootPrefix)) {
+                throw SecurityException("path traversal blocked: $raw")
+            }
+            if (!allowRoot && targetCanonical.path == rootCanonical.path) {
+                throw SecurityException("operation not allowed on sandbox root")
+            }
+            targetCanonical
         }
-        if (!allowRoot && targetCanonical.path == rootCanonical.path) {
-            return Result.failure(SecurityException("operation not allowed on sandbox root"))
-        }
-        return Result.success(targetCanonical)
     }
 
     private fun isInsideRoot(file: File, rootPrefix: String): Boolean {
@@ -115,7 +125,7 @@ class ScriptFileSystem(
         val file = resolveInsideSandbox(path).getOrElse { return errorJson(it.message ?: "invalid path") }
         if (!file.exists() || !file.isFile) return errorJson("file not found: ${path.orEmpty()}")
         val len = file.length()
-        if (len > maxReadBytes) return errorJson("file exceeds max read size ($maxReadBytes bytes)")
+        if (len > effectiveMaxReadBytes) return errorJson("file exceeds max read size ($effectiveMaxReadBytes bytes)")
         return runCatching {
             val content = file.readText(Charsets.UTF_8)
             """{"ok":true,"content":${escapeJson(content)},"size":$len}"""
@@ -128,8 +138,14 @@ class ScriptFileSystem(
     private fun handleWriteText(path: String?, content: String, append: Boolean): String {
         val file = resolveInsideSandbox(path).getOrElse { return errorJson(it.message ?: "invalid path") }
         val bytes = content.toByteArray(Charsets.UTF_8)
-        if (bytes.size.toLong() > maxWriteBytes) {
-            return errorJson("content exceeds max write size ($maxWriteBytes bytes)")
+        if (bytes.size.toLong() > effectiveMaxWriteBytes) {
+            return errorJson("content exceeds max write size ($effectiveMaxWriteBytes bytes)")
+        }
+        if (append && file.isFile) {
+            val existingLen = file.length()
+            if (existingLen > effectiveMaxWriteBytes - bytes.size.toLong()) {
+                return errorJson("appended file exceeds max write size ($effectiveMaxWriteBytes bytes)")
+            }
         }
         return writeBytesInternal(file, bytes, append)
     }
@@ -138,7 +154,7 @@ class ScriptFileSystem(
         val file = resolveInsideSandbox(path).getOrElse { return errorJson(it.message ?: "invalid path") }
         if (!file.exists() || !file.isFile) return errorJson("file not found: ${path.orEmpty()}")
         val len = file.length()
-        if (len > maxReadBytes) return errorJson("file exceeds max read size ($maxReadBytes bytes)")
+        if (len > effectiveMaxReadBytes) return errorJson("file exceeds max read size ($effectiveMaxReadBytes bytes)")
         return runCatching {
             val bytes = file.readBytes()
             val encoded = encodeBase64(bytes)
@@ -153,8 +169,8 @@ class ScriptFileSystem(
         val file = resolveInsideSandbox(path).getOrElse { return errorJson(it.message ?: "invalid path") }
         val bytes = decodeBase64(base64Content)
             ?: return errorJson("invalid base64 payload")
-        if (bytes.size.toLong() > maxWriteBytes) {
-            return errorJson("content exceeds max write size ($maxWriteBytes bytes)")
+        if (bytes.size.toLong() > effectiveMaxWriteBytes) {
+            return errorJson("content exceeds max write size ($effectiveMaxWriteBytes bytes)")
         }
         return writeBytesInternal(file, bytes, append = false)
     }
@@ -198,8 +214,9 @@ class ScriptFileSystem(
     private fun handleList(path: String?): String {
         val dir = resolveInsideSandbox(path, allowRoot = true).getOrElse { return errorJson(it.message ?: "invalid path") }
         if (!dir.exists() || !dir.isDirectory) return errorJson("directory not found: ${path.orEmpty()}")
-        val rootPath = scriptDir!!.canonicalFile.path
-        val rootPrefix = rootPath + File.separator
+        val rootCanonical = scriptDir!!.canonicalFile
+        val rootPath = rootCanonical.path
+        val rootPrefix = canonicalPrefix(rootCanonical)
         val entries = dir.listFiles().orEmpty()
             .filter { f ->
                 !(f.isFile && f.name.startsWith(".") && f.name.endsWith(".tmp")) &&
@@ -244,20 +261,39 @@ class ScriptFileSystem(
         if (src.canonicalPath == dst.canonicalPath) {
             return """{"ok":true}"""
         }
-        if (src.isDirectory && dst.canonicalPath.startsWith(src.canonicalPath + File.separator)) {
+        if (src.isDirectory && dst.canonicalPath.startsWith(canonicalPrefix(src.canonicalFile))) {
             return errorJson("cannot move directory into itself")
         }
         dst.parentFile?.mkdirs()
-        if (dst.exists() && dst.isFile) dst.delete()
+        var backup: File? = null
+        if (dst.exists() && dst.isFile) {
+            val bak = File(dst.parentFile, ".${dst.name}.${System.nanoTime()}.bak.tmp")
+            if (dst.renameTo(bak)) {
+                backup = bak
+            } else {
+                return errorJson("rename failed: cannot backup existing destination")
+            }
+        }
         val ok = src.renameTo(dst)
-        return if (ok) """{"ok":true}""" else errorJson("rename failed")
+        return if (ok) {
+            if (backup != null && backup.exists()) {
+                runCatching { backup.delete() }
+            }
+            """{"ok":true}"""
+        } else {
+            if (backup != null && backup.exists() && !dst.exists()) {
+                runCatching { backup.renameTo(dst) }
+                    .onFailure { Timber.w(it, "ScriptFileSystem failed to restore backup after rename failure") }
+            }
+            errorJson("rename failed")
+        }
     }
 
     private fun handleCopy(srcPath: String?, dstPath: String?): String {
         val src = resolveInsideSandbox(srcPath).getOrElse { return errorJson(it.message ?: "invalid src path") }
         val dst = resolveInsideSandbox(dstPath).getOrElse { return errorJson(it.message ?: "invalid dst path") }
         if (!src.exists() || !src.isFile) return errorJson("source file not found: ${srcPath.orEmpty()}")
-        if (src.length() > maxWriteBytes) return errorJson("source exceeds max copy size ($maxWriteBytes bytes)")
+        if (src.length() > effectiveMaxWriteBytes) return errorJson("source exceeds max copy size ($effectiveMaxWriteBytes bytes)")
         if (src.canonicalPath == dst.canonicalPath) {
             return """{"ok":true,"size":${src.length()}}"""
         }
@@ -319,7 +355,7 @@ class ScriptFileSystem(
             .getOrElse { return errorJson(it.message ?: "invalid dest directory") }
         destDir.mkdirs()
         val destCanonical = destDir.canonicalFile
-        val destPrefix = destCanonical.path + File.separator
+        val destPrefix = canonicalPrefix(destCanonical)
 
         var entryCount = 0
         var totalBytes = 0L
@@ -336,8 +372,8 @@ class ScriptFileSystem(
                     val entry = zis.nextEntry ?: break
                     try {
                         entryCount++
-                        if (entryCount > maxZipEntries) {
-                            return errorJson("zip exceeds max entry limit ($maxZipEntries)")
+                        if (entryCount > effectiveMaxZipEntries) {
+                            return errorJson("zip exceeds max entry limit ($effectiveMaxZipEntries)")
                         }
                         val entryName = entry.name.replace('\\', '/')
                         if (entryName.indexOf('\u0000') >= 0 || entryName.startsWith("/")) {
@@ -361,8 +397,8 @@ class ScriptFileSystem(
                                         val n = zis.read(buf)
                                         if (n <= 0) break
                                         totalBytes += n
-                                        if (totalBytes > maxUnzipBytes) {
-                                            return errorJson("unzip exceeds max total size ($maxUnzipBytes bytes)")
+                                        if (totalBytes > effectiveMaxUnzipBytes) {
+                                            return errorJson("unzip exceeds max total size ($effectiveMaxUnzipBytes bytes)")
                                         }
                                         fos.write(buf, 0, n)
                                     }
@@ -399,7 +435,7 @@ class ScriptFileSystem(
         if (!src.exists()) return errorJson("source not found: ${srcPath.orEmpty()}")
         dst.parentFile?.mkdirs()
 
-        val rootPrefix = scriptDir!!.canonicalFile.path + File.separator
+        val rootPrefix = canonicalPrefix(scriptDir!!.canonicalFile)
         var fileCount = 0
         var totalBytes = 0L
         return runCatching {
@@ -423,8 +459,8 @@ class ScriptFileSystem(
                             }
                         } else {
                             fileCount++
-                            if (fileCount > maxZipEntries) {
-                                throw IllegalStateException("zip exceeds max entry limit ($maxZipEntries)")
+                            if (fileCount > effectiveMaxZipEntries) {
+                                throw IllegalStateException("zip exceeds max entry limit ($effectiveMaxZipEntries)")
                             }
                             zos.putNextEntry(ZipEntry(baseName))
                             try {
@@ -435,8 +471,8 @@ class ScriptFileSystem(
                                         val n = fis.read(buf)
                                         if (n <= 0) break
                                         totalBytes += n
-                                        if (totalBytes > maxUnzipBytes) {
-                                            throw IllegalStateException("zip exceeds max total size ($maxUnzipBytes bytes)")
+                                        if (totalBytes > effectiveMaxUnzipBytes) {
+                                            throw IllegalStateException("zip exceeds max total size ($effectiveMaxUnzipBytes bytes)")
                                         }
                                         zos.write(buf, 0, n)
                                     }
@@ -514,6 +550,8 @@ class ScriptFileSystem(
                 val c3 = if (ch3 == '=') -2 else b64Val(ch3)
                 if (c2 == -1 || c3 == -1) return null
                 if (c2 == -2 && c3 != -2) return null
+                val hasPadding = (c2 == -2 || c3 == -2)
+                if (hasPadding && i + 4 < cleaned.length) return null
 
                 out.write(((c0 shl 2) or (c1 ushr 4)) and 0xFF)
                 if (c2 >= 0) {

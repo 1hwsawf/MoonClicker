@@ -92,22 +92,27 @@ class DeviceBridge(
     private val systemAdapter: DeviceSystemAdapter? = context?.let { AndroidDeviceSystemAdapter(it) },
 ) : Closeable {
     fun dispatch(action: String, arg1: String?, arg2: String?): ByteArray {
-        val resp = when (action) {
-            "get_clipboard" -> handleGetClipboard()
-            "set_clipboard" -> handleSetClipboard(arg1.orEmpty())
-            "battery" -> handleBattery()
-            "screen_size" -> handleScreenSize()
-            "vibrate" -> handleVibrate(arg1, arg2)
-            "info" -> handleInfo()
-            "screen_state" -> handleScreenState()
-            "get_volume" -> handleGetVolume(arg1)
-            "set_volume" -> handleSetVolume(arg1, arg2)
-            "get_brightness" -> handleGetBrightness()
-            "set_brightness" -> handleSetBrightness(arg1, arg2)
-            "network" -> handleNetwork()
-            "beep", "play_tone" -> handlePlayTone(arg1, arg2)
-            "stop_tone" -> handleStopTone()
-            else -> """{"ok":false,"error":${escapeJson("unknown device action: $action")}}"""
+        val resp = try {
+            when (action) {
+                "get_clipboard" -> handleGetClipboard()
+                "set_clipboard" -> handleSetClipboard(arg1.orEmpty())
+                "battery" -> handleBattery()
+                "screen_size" -> handleScreenSize()
+                "vibrate" -> handleVibrate(arg1, arg2)
+                "info" -> handleInfo()
+                "screen_state" -> handleScreenState()
+                "get_volume" -> handleGetVolume(arg1)
+                "set_volume" -> handleSetVolume(arg1, arg2)
+                "get_brightness" -> handleGetBrightness()
+                "set_brightness" -> handleSetBrightness(arg1, arg2)
+                "network" -> handleNetwork()
+                "beep", "play_tone" -> handlePlayTone(arg1, arg2)
+                "stop_tone" -> handleStopTone()
+                else -> """{"ok":false,"error":${escapeJson("unknown device action: $action")}}"""
+            }
+        } catch (e: Exception) {
+            Timber.w(e, "DeviceBridge dispatch failed: action=%s", action)
+            """{"ok":false,"error":${escapeJson(e.message ?: "device.$action failed")}}"""
         }
         return resp.toByteArray(Charsets.UTF_8)
     }
@@ -351,7 +356,9 @@ class DeviceBridge(
 
     private fun <T> runOnMainSync(block: () -> T): T? {
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            return runCatching(block).getOrNull()
+            return runCatching(block)
+                .onFailure { Timber.w(it, "DeviceBridge main-thread task failed") }
+                .getOrNull()
         }
         val ref = AtomicReference<T?>(null)
         val latch = CountDownLatch(1)
@@ -364,7 +371,13 @@ class DeviceBridge(
                 latch.countDown()
             }
         }
-        latch.await(1500, TimeUnit.MILLISECONDS)
+        try {
+            if (!latch.await(1500, TimeUnit.MILLISECONDS)) {
+                Timber.w("DeviceBridge main-thread task timed out after 1500ms")
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
         return ref.get()
     }
 
@@ -401,6 +414,7 @@ class DeviceBridge(
             val trimmed = raw.trim()
             if (trimmed.endsWith("%")) {
                 val pct = trimmed.dropLast(1).trim().toDoubleOrNull() ?: return null
+                if (!pct.isFinite()) return null
                 return ((pct.coerceIn(0.0, 100.0) / 100.0) * maxLevel).roundToInt().coerceIn(0, maxLevel)
             }
             val num = trimmed.toIntOrNull() ?: return null
@@ -411,6 +425,7 @@ class DeviceBridge(
             val trimmed = raw.trim()
             if (trimmed.endsWith("%")) {
                 val pct = trimmed.dropLast(1).trim().toDoubleOrNull() ?: return null
+                if (!pct.isFinite()) return null
                 return ((pct.coerceIn(0.0, 100.0) / 100.0) * 255.0).roundToInt().coerceIn(0, 255)
             }
             val num = trimmed.toIntOrNull() ?: return null
@@ -610,20 +625,30 @@ internal class AndroidDeviceSystemAdapter(
     }.onFailure { Timber.w(it, "AndroidDeviceSystemAdapter getNetworkState failed") }.getOrNull()
 
     override fun playTone(toneType: Int, durationMs: Int, volumePercent: Int): Boolean = runCatching {
-        stopTone()
         val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, volumePercent.coerceIn(0, 100))
-        activeToneGenerator.set(tg)
-        tg.startTone(toneType, durationMs)
+        val prev = activeToneGenerator.getAndSet(tg)
+        if (prev != null) {
+            releaseToneSafely(prev)
+        }
+        val started = runCatching { tg.startTone(toneType, durationMs) }
+            .onFailure { Timber.w(it, "AndroidDeviceSystemAdapter startTone failed") }
+            .getOrDefault(false)
+        if (!started && activeToneGenerator.compareAndSet(tg, null)) {
+            releaseToneSafely(tg)
+        }
+        started
     }.onFailure { Timber.w(it, "AndroidDeviceSystemAdapter playTone failed") }.getOrDefault(false)
 
     override fun stopTone(): Boolean {
         val prev = activeToneGenerator.getAndSet(null) ?: return true
-        return runCatching {
-            prev.stopTone()
-            prev.release()
-            true
-        }.onFailure { Timber.w(it, "AndroidDeviceSystemAdapter stopTone failed") }.getOrDefault(false)
+        return releaseToneSafely(prev)
     }
+
+    private fun releaseToneSafely(tg: ToneGenerator): Boolean = runCatching {
+        tg.stopTone()
+        tg.release()
+        true
+    }.onFailure { Timber.w(it, "AndroidDeviceSystemAdapter releaseTone failed") }.getOrDefault(false)
 
     private fun mapStreamType(streamName: String): Int = when (streamName) {
         "ring" -> AudioManager.STREAM_RING
