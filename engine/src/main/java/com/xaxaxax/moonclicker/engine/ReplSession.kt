@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import timber.log.Timber
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
@@ -82,13 +83,24 @@ class ReplSession private constructor(val target: ReplTarget) {
     /** 排入一段程式碼並等它跑完。多段依序執行。REPL 已關閉時回 [ReplStatus.CLOSED]。 */
     suspend fun eval(code: String): ReplResult {
         val result = CompletableDeferred<ReplResult>()
+        val id: Long
         synchronized(this) {
             if (handle == 0L) return ReplResult(ReplStatus.CLOSED, "REPL is closed")
-            val id = nextId.getAndIncrement()
+            id = nextId.getAndIncrement()
             pending[id] = result
-            LuaNative.nativeReplEval(handle, id, code.encodeToByteArray())
+            try {
+                LuaNative.nativeReplEval(handle, id, code.encodeToByteArray())
+            } catch (t: Throwable) {
+                pending.remove(id)
+                throw t
+            }
         }
-        return result.await()
+        return try {
+            result.await()
+        } finally {
+            // 协程取消时对称移除挂起表项，避免 pending 内存泄漏
+            synchronized(this) { pending.remove(id) }
+        }
     }
 
     /** 打斷正在執行的那一段；沒有在跑時不做事。 */
@@ -106,13 +118,27 @@ class ReplSession private constructor(val target: ReplTarget) {
                 host = null
             }
         }
-        // 不持鎖等執行緒結束：Lua 執行緒回報結果時要拿這把鎖。
-        if (stopping != 0L) LuaNative.nativeStop(stopping)
-        // native 已經停了、reader 也拿掉了，這時才放開觸控、歸還鏡像。
-        closingHost?.close()
-        val waiting = synchronized(this) { pending.values.toList().also { pending.clear() } }
-        waiting.forEach { it.complete(ReplResult(ReplStatus.CLOSED, "REPL was closed")) }
-        _isOpen.value = false
+        try {
+            // 先取消在途 HTTP/UCI 阻塞调用，避免 nativeStop 等待 luaThread.join() 长时间挂起
+            if (closingHost != null) {
+                runCatching { closingHost.cancelActiveCalls() }
+                    .onFailure { Timber.w(it, "ReplSession(display=${target.displayId}) cancelActiveCalls failed") }
+            }
+            // 不持鎖等執行緒結束：Lua 執行緒回報結果時要拿這把鎖。
+            if (stopping != 0L) {
+                runCatching { LuaNative.nativeStop(stopping) }
+                    .onFailure { Timber.w(it, "ReplSession(display=${target.displayId}) nativeStop failed") }
+            }
+            // native 已經停了、reader 也拿掉了，這時才放開觸控、歸還鏡像。
+            if (closingHost != null) {
+                runCatching { closingHost.close() }
+                    .onFailure { Timber.w(it, "ReplSession(display=${target.displayId}) host.close failed") }
+            }
+        } finally {
+            val waiting = synchronized(this) { pending.values.toList().also { pending.clear() } }
+            waiting.forEach { it.complete(ReplResult(ReplStatus.CLOSED, "REPL was closed")) }
+            _isOpen.value = false
+        }
     }
 
     private fun onResult(id: Long, status: Int, output: String) {
@@ -147,22 +173,32 @@ class ReplSession private constructor(val target: ReplTarget) {
             appContext = context.applicationContext,
         )
 
-        synchronized(this) {
-            val started = LuaNative.nativeStartRepl(
-                replHost,
-                target.displayId,
-                geometry.isPhysical,
-                target.hasVision,
-                geometry.surfaceWidth,
-                geometry.surfaceHeight,
-                geometry.rotation,
-                target.baseDir.absolutePath,
-                target.ocr?.packDir?.absolutePath.orEmpty(),
-                target.ocr?.threads ?: 0,
-            )
-            if (started == 0L) return "Native engine refused to start the REPL"
-            handle = started
-            host = replHost
+        var startedHandle = 0L
+        try {
+            synchronized(this) {
+                val started = LuaNative.nativeStartRepl(
+                    replHost,
+                    target.displayId,
+                    geometry.isPhysical,
+                    target.hasVision,
+                    geometry.surfaceWidth,
+                    geometry.surfaceHeight,
+                    geometry.rotation,
+                    target.baseDir.absolutePath,
+                    target.ocr?.packDir?.absolutePath.orEmpty(),
+                    target.ocr?.threads ?: 0,
+                )
+                if (started == 0L) return "Native engine refused to start the REPL"
+                startedHandle = started
+                handle = started
+                host = replHost
+            }
+        } finally {
+            // 若 nativeStartRepl 返回 0 或抛异常，对称关闭 replHost 防止资源泄漏
+            if (startedHandle == 0L) {
+                runCatching { replHost.close() }
+                    .onFailure { Timber.w(it, "ReplSession(display=${target.displayId}) close failed replHost") }
+            }
         }
         return null
     }
@@ -177,7 +213,13 @@ class ReplSession private constructor(val target: ReplTarget) {
             onOpenUri: (uri: String) -> Unit,
         ): Result<ReplSession> {
             val session = ReplSession(target)
-            val failure = session.launch(context, service, onNotify, onOpenUri)
+            val failure = try {
+                session.launch(context, service, onNotify, onOpenUri)
+            } catch (t: Throwable) {
+                Timber.w(t, "ReplSession.open(display=${target.displayId}) threw during launch")
+                session.close()
+                return Result.failure(t)
+            }
             if (failure != null) {
                 session.close()
                 return Result.failure(IllegalStateException(failure))

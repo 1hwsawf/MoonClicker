@@ -1419,3 +1419,8 @@
 - **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B50）
 - **【改动摘要】** 加固 `KeystoreSecretCipher`（修复空明文 28 字节 AES-GCM 密文误判截断缺陷、同步初始化 `cachedDefault` 并补齐 `Timber.w` 观测）、`OcrPackInstaller`（钳制非正数 `maxDownloadBytes`、前置校验 `download.length`、解压阶段累加拦截 Zip 炸弹并清理暂存目录、`exportToZip` 补齐 `try/finally` `closeEntry()`）、`UciMultiPvSupport`（过滤 `NaN`/`Infinity` `urgencyFactor`、忽略 `info string` 调试行、`sanitizeOptionPath` 拦截全量 ASCII 控制字符）及 `UciJson`（`MAX_PARSE_DEPTH=64` 与 `2MB` 长度上限防栈溢出/OOM、`optDouble` 过滤非有限浮点），新增 `EngineSecurityOcrUciHardeningTest` 契约单测。版本递增至 `1.1.136` (`VERSION_CODE=138`)。
 - **【修改文件】** `KeystoreSecretCipher.kt`、`OcrPackInstaller.kt`、`UciMultiPvSupport.kt`、`UciJson.kt`、`EngineSecurityOcrUciHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.137 (2026-12-26) — AUD-B51：引擎执行器/REPL 会话防泄漏、截屏异常释放与 MCP 视图树迭代防护
+- **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B51）
+- **【改动摘要】** 加固 `ScriptEngine`（`stop()` 锁外清理并逐项异常隔离 + `finally` 必然注销防 `DisplayBusy` 卡死、`launch()` 失败对称关闭 `scriptHost`、`start()` 异常兜底注销）、`ReplSession`（`close()` 先取消在途调用并用 `try/finally` 必唤醒 `pending` 与复位 `isOpen`、`eval()` 取消对称清理 `pending`、`launch()`/`open()` 失败对称关闭 `replHost`）、`DisplayScreenshot`（全路径异常释放物理屏镜像与 `BitmapFramePool`、`AtomicBoolean` 单次恢复防重入崩溃与 `HandlerThread` 异常隔离、`maxEdge` 下界钳制）及 `McpViewTree`（畸形 JSON/非原始类型字段安全降级、显式迭代栈防深树 `StackOverflowError` 与深度/节点/输出预算限制），新增 `EngineAndWorkbenchHardeningTest` 契约单测。版本递增至 `1.1.137` (`VERSION_CODE=139`)。
+- **【修改文件】** `ScriptEngine.kt`、`ReplSession.kt`、`DisplayScreenshot.kt`、`McpViewTree.kt`、`EngineAndWorkbenchHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`

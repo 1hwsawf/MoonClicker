@@ -98,19 +98,33 @@ class ScriptEngine private constructor(val run: ScriptRun) {
 
     /** 停止並等 Lua 執行緒結束，然後收尾、讓出顯示器。可重入，已結束時直接返回。 */
     fun stop() {
-        synchronized(this) {
+        val (stoppingHandle, closingHost) = synchronized(this) {
             if (closed) return
             closed = true
             _isPaused.value = false
-            // 先取消在途 HTTP/UCI 阻塞调用，避免 nativeStop 等待 luaThread.join() 被长超时卡住
-            host?.cancelActiveCalls()
-            if (handle != 0L) LuaNative.nativeStop(handle)
+            val snapshot = handle to host
             handle = 0L
-            // native 已經停了、reader 也拿掉了，這時才放開觸控、歸還鏡像。
-            host?.close()
             host = null
+            snapshot
         }
-        unregister(this)
+        // 不持锁等待 nativeStop/luaThread.join()，避免与并发状态查询/暂停产生锁竞争，并隔离每步异常确保必注销
+        try {
+            if (closingHost != null) {
+                runCatching { closingHost.cancelActiveCalls() }
+                    .onFailure { Timber.w(it, "ScriptEngine(${run.scriptId}) cancelActiveCalls failed") }
+            }
+            if (stoppingHandle != 0L) {
+                runCatching { LuaNative.nativeStop(stoppingHandle) }
+                    .onFailure { Timber.w(it, "ScriptEngine(${run.scriptId}) nativeStop failed") }
+            }
+            if (closingHost != null) {
+                // native 已經停了、reader 也拿掉了，這時才放開觸控、歸還鏡像。
+                runCatching { closingHost.close() }
+                    .onFailure { Timber.w(it, "ScriptEngine(${run.scriptId}) host.close failed") }
+            }
+        } finally {
+            unregister(this)
+        }
     }
 
     private fun onEvent(type: Int, payload: String) {
@@ -148,25 +162,38 @@ class ScriptEngine private constructor(val run: ScriptRun) {
         )
 
         // 持鎖到 handle 寫入：腳本若立刻結束，收尾的 stop() 要等到這裡做完才看得到 handle。
-        synchronized(this) {
-            val started = LuaNative.nativeStart(
-                scriptHost,
-                run.displayId,
-                geometry.isPhysical,
-                run.hasVision,
-                geometry.surfaceWidth,
-                geometry.surfaceHeight,
-                geometry.rotation,
-                run.scriptDir.absolutePath,
-                run.ocr?.packDir?.absolutePath.orEmpty(),
-                run.ocr?.threads ?: 0,
-            )
-            if (started == 0L) {
-                return (state.value.runState as? EngineRunState.Error)?.message
-                    ?: "Native engine refused to start ${run.scriptDir.name}"
+        var startedHandle = 0L
+        try {
+            synchronized(this) {
+                if (closed) {
+                    return "Engine was stopped before launch completed"
+                }
+                val started = LuaNative.nativeStart(
+                    scriptHost,
+                    run.displayId,
+                    geometry.isPhysical,
+                    run.hasVision,
+                    geometry.surfaceWidth,
+                    geometry.surfaceHeight,
+                    geometry.rotation,
+                    run.scriptDir.absolutePath,
+                    run.ocr?.packDir?.absolutePath.orEmpty(),
+                    run.ocr?.threads ?: 0,
+                )
+                if (started == 0L) {
+                    return (state.value.runState as? EngineRunState.Error)?.message
+                        ?: "Native engine refused to start ${run.scriptDir.name}"
+                }
+                startedHandle = started
+                handle = started
+                host = scriptHost
             }
-            handle = started
-            host = scriptHost
+        } finally {
+            // 若 nativeStart 返回 0 或抛异常，对称关闭已创建的 scriptHost，防止镜像/触控/子进程泄漏
+            if (startedHandle == 0L) {
+                runCatching { scriptHost.close() }
+                    .onFailure { Timber.w(it, "ScriptEngine(${run.scriptId}) close failed scriptHost") }
+            }
         }
         return null
     }
@@ -208,7 +235,12 @@ class ScriptEngine private constructor(val run: ScriptRun) {
                 _instances.update { it + engine }
             }
 
-            val failure = engine.launch(context, service, onNotify, onOpenUri)
+            val failure = try {
+                engine.launch(context, service, onNotify, onOpenUri)
+            } catch (t: Throwable) {
+                Timber.w(t, "ScriptEngine.start(${run.scriptId}) threw during launch")
+                t.message ?: t.javaClass.simpleName
+            }
             if (failure != null) {
                 engine.repository.onEvent(EngineEventType.ERROR, failure)
                 engine.stop()
