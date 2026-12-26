@@ -4,6 +4,18 @@
 
 ## 已完成优化记录
 
+### 2026-12-26 10:18 (+09:00) — AUD-B37 (v1.1.123)
+- **【优先级】** P1 Root 截屏有界容错与 Shizuku 取消透传防误降级加固
+- **【改动摘要】** 加固 `RootRawScreencapDecoder`/`RootScreencapEngine`（校验 `RGB_565` 展开后 `64MB` RGBA 预算、钳制熔断/探活阈值、隔离 `onModeTransition` 回调异常防丢帧）、`RootMoonClickerService`（有界 `ThreadPoolExecutor(16)` 与 `64MB` 子进程分块上限读防 OOM、强杀后有限等待防僵尸进程、`applyWmResolution` 范围校验与非有限坐标拦截）及 `ShizukuManager`（`withService` 区分外部取消与超时避免误触发故障降级、`connect` 透传取消防误清活跃引用、`stopUserService` 对称复位 `_isBinding`）。版本递增至 `1.1.123` (`VERSION_CODE=125`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/RootRawScreencapDecoder.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/backend/RootMoonClickerService.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/shizuku/ShizukuManager.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/backend/RootAndShizukuHardeningTest.kt`
+  - `version.properties`
+  - `AUDIT_BACKLOG.md`
+  - `AI_OPTIMIZE_LOG.md`
+
 ### 2026-12-26 08:21 (+09:00) — AUD-B36 (v1.1.122)
 - **【优先级】** P1 截屏帧泵、帧池与无障碍通道并发容错加固
 - **【改动摘要】** 加固 `LocalDisplayFramePump`（拦截 `NaN`/`Infinity` 帧率并钳制最小间隔、`putIfAbsent` 原子去重与 `DeadObjectException` 死 Binder 回滚、单调时钟 `nanoTime` 防壁钟回拨冻结、新增 `activeSinkCount` 与 `Timber.w` 观测）、`BoundedFramePool`（按入池字节精确扣减防外部回收导致预算永久泄漏、负数参数钳制与释放异常观测）、`AccessibilityHealthMonitor`（修复包名前缀边界误匹配与异常日志）及 `AccessibilityMoonClickerService`（隔离 `rootInActiveWindow` 异常、非有限坐标校验与 `Timber.w` 观测）。版本递增至 `1.1.122` (`VERSION_CODE=124`)。

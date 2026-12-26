@@ -1,6 +1,7 @@
 package com.xaxaxax.moonclicker.backend
 
 import java.nio.ByteBuffer
+import timber.log.Timber
 import java.nio.ByteOrder
 
 /**
@@ -64,7 +65,10 @@ object RootRawScreencapDecoder {
 
         val pixelCount = width.toLong() * height.toLong()
         val expectedPayload = pixelCount * format.bytesPerPixel.toLong()
-        if (expectedPayload <= 0L || expectedPayload > MAX_PAYLOAD_BYTES) return null
+        val decodedRgbaBytes = pixelCount * 4L
+        if (expectedPayload <= 0L || expectedPayload > MAX_PAYLOAD_BYTES || decodedRgbaBytes <= 0L || decodedRgbaBytes > MAX_PAYLOAD_BYTES) {
+            return null
+        }
 
         val totalSize = bytes.size.toLong()
         return when {
@@ -184,11 +188,13 @@ data class RootScreencapStats(
 class RootScreencapEngine<T : Any>(
     private val captureRawFrame: () -> T?,
     private val capturePngFrame: () -> T?,
-    private val maxConsecutiveRawFailures: Int = 3,
-    private val probeIntervalFrames: Int = 20,
+    maxConsecutiveRawFailures: Int = 3,
+    probeIntervalFrames: Int = 20,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val onModeTransition: ((from: ScreencapMode, to: ScreencapMode, reason: String) -> Unit)? = null,
 ) {
+    private val safeMaxConsecutiveRawFailures: Int = maxConsecutiveRawFailures.coerceAtLeast(1)
+    private val safeProbeIntervalFrames: Int = probeIntervalFrames.coerceAtLeast(1)
     private val lock = Any()
     private var rawAttempts: Long = 0L
     private var rawSuccesses: Long = 0L
@@ -207,7 +213,7 @@ class RootScreencapEngine<T : Any>(
         synchronized(lock) {
             tryRaw = if (!circuitOpen) {
                 true
-            } else if (pngFramesSinceCircuitOpen >= probeIntervalFrames) {
+            } else if (pngFramesSinceCircuitOpen >= safeProbeIntervalFrames) {
                 pngFramesSinceCircuitOpen = 0
                 true
             } else {
@@ -218,7 +224,9 @@ class RootScreencapEngine<T : Any>(
 
         if (tryRaw) {
             val t0 = clockMs()
-            val rawFrame = runCatching { captureRawFrame() }.getOrNull()
+            val rawFrame = runCatching { captureRawFrame() }
+                .onFailure { Timber.w(it, "RootScreencapEngine captureRawFrame threw unexpectedly") }
+                .getOrNull()
             val elapsed = (clockMs() - t0).coerceAtLeast(0L)
             if (rawFrame != null) {
                 var transition: Triple<ScreencapMode, ScreencapMode, String>? = null
@@ -237,7 +245,10 @@ class RootScreencapEngine<T : Any>(
                         transition = Triple(prevMode, ScreencapMode.RAW, "raw screencap recovered (${elapsed}ms)")
                     }
                 }
-                transition?.let { (from, to, reason) -> onModeTransition?.invoke(from, to, reason) }
+                transition?.let { (from, to, reason) ->
+                    runCatching { onModeTransition?.invoke(from, to, reason) }
+                        .onFailure { Timber.w(it, "RootScreencapEngine onModeTransition callback failed") }
+                }
                 return rawFrame
             }
 
@@ -245,7 +256,7 @@ class RootScreencapEngine<T : Any>(
             synchronized(lock) {
                 rawAttempts++
                 consecutiveRawFailures++
-                if (!circuitOpen && consecutiveRawFailures >= maxConsecutiveRawFailures) {
+                if (!circuitOpen && consecutiveRawFailures >= safeMaxConsecutiveRawFailures) {
                     circuitOpen = true
                     pngFramesSinceCircuitOpen = 0
                 }
@@ -254,7 +265,9 @@ class RootScreencapEngine<T : Any>(
 
         // 当帧无缝降级到 PNG 截屏
         val t1 = clockMs()
-        val pngFrame = runCatching { capturePngFrame() }.getOrNull()
+        val pngFrame = runCatching { capturePngFrame() }
+            .onFailure { Timber.w(it, "RootScreencapEngine capturePngFrame threw unexpectedly") }
+            .getOrNull()
         val elapsedPng = (clockMs() - t1).coerceAtLeast(0L)
         var transition: Triple<ScreencapMode, ScreencapMode, String>? = null
         synchronized(lock) {
@@ -275,7 +288,10 @@ class RootScreencapEngine<T : Any>(
                 }
             }
         }
-        transition?.let { (from, to, reason) -> onModeTransition?.invoke(from, to, reason) }
+        transition?.let { (from, to, reason) ->
+            runCatching { onModeTransition?.invoke(from, to, reason) }
+                .onFailure { Timber.w(it, "RootScreencapEngine onModeTransition callback failed") }
+        }
         return pngFrame
     }
 

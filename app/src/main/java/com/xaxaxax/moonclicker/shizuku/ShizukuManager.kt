@@ -23,7 +23,9 @@ import com.xaxaxax.moonclicker.backend.ChannelRecoveryResult
 import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.core.AppSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -336,7 +338,9 @@ class ShizukuManager(
     fun stopUserService() {
         when (currentWorkMode) {
             WorkMode.SHIZUKU -> {
+                connectGeneration++
                 bindJob?.cancel()
+                _isBinding.value = false
                 try {
                     Shizuku.unbindUserService(serviceArgs, serviceConnection, true)
                 } catch (e: Exception) {
@@ -365,6 +369,7 @@ class ShizukuManager(
         if (_shizukuServiceFlow.value != null) return
         if (_access.value != ShizukuAccess.GRANTED) return
         runCatching { Shizuku.bindUserService(serviceArgs, serviceConnection) }
+            .onFailure { Timber.w(it, "Failed to bind UserService during recovery") }
     }
 
     @Synchronized
@@ -393,6 +398,8 @@ class ShizukuManager(
                 }
                 withTimeoutOrNull(BIND_TIMEOUT) { _shizukuServiceFlow.filterNotNull().first() }
                     ?: Timber.w("Timed out waiting for MoonClickerService to connect")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.e(e, "Failed to connect to UserService")
                 _shizukuServiceFlow.value = null
@@ -419,9 +426,17 @@ class ShizukuManager(
         }
         if (firstAttempt.isSuccess) return@hold firstAttempt
         val firstErr = firstAttempt.exceptionOrNull()
+        if (firstErr is CancellationException && firstErr !is TimeoutCancellationException) {
+            throw firstErr
+        }
         if (connected) Timber.w(firstErr, "MoonClickerService call failed, attempting channel recovery")
         else Timber.w(firstErr, "Could not connect to MoonClickerService (mode=$currentWorkMode), attempting failover")
-        val recovery = runCatching { triggerChannelRecovery("service_call_failure", allowFailover = true) }.getOrNull()
+        val recovery = runCatching { triggerChannelRecovery("service_call_failure", allowFailover = true) }
+            .onFailure { err ->
+                if (err is CancellationException) throw err
+                Timber.w(err, "Channel recovery probe failed during withService")
+            }
+            .getOrNull()
         if (recovery != null && (
                 recovery.action == ChannelRecoveryAction.RECONNECTED ||
                 recovery.action == ChannelRecoveryAction.DEGRADED_FAILOVER ||
@@ -431,7 +446,10 @@ class ShizukuManager(
             return@hold runCatching {
                 val svc = withTimeout(timeout) { serviceFlow.filterNotNull().first() }
                 block(svc)
-            }.onFailure { Timber.e(it, "Retry after channel recovery also failed (mode=$currentWorkMode)") }
+            }.onFailure { err ->
+                if (err is CancellationException && err !is TimeoutCancellationException) throw err
+                Timber.e(err, "Retry after channel recovery also failed (mode=$currentWorkMode)")
+            }
         }
         firstAttempt
     }
@@ -465,7 +483,10 @@ class ShizukuManager(
     fun currentUid(): Int? {
         if (currentWorkMode != WorkMode.SHIZUKU) return null
         if (!Shizuku.pingBinder()) return null
-        return runCatching { Shizuku.getUid() }.getOrNull()?.takeIf { it >= 0 }
+        return runCatching { Shizuku.getUid() }
+            .onFailure { Timber.w(it, "Failed to query Shizuku uid") }
+            .getOrNull()
+            ?.takeIf { it >= 0 }
     }
 
     private fun shizukuPackageName(): String? =

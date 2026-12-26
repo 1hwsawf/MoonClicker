@@ -22,10 +22,13 @@ import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import timber.log.Timber
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.StringReader
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
@@ -197,7 +200,8 @@ class RootMoonClickerService(
             if (excludeFromRecents) intent.addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
             context.startActivity(intent)
             true
-        }.getOrDefault(false)
+        }.onFailure { Timber.w(it, "Root launchInDisplay(%s) local start failed, falling back to monkey", packageName) }
+            .getOrDefault(false)
         if (local) return true
         return runSu("monkey -p ${shellEscape(packageName)} -c android.intent.category.LAUNCHER 1").first == 0
     }
@@ -213,7 +217,8 @@ class RootMoonClickerService(
                 .distinct()
                 .sorted()
                 .toMutableList()
-        }.getOrDefault(mutableListOf())
+        }.onFailure { Timber.w(it, "Root queryLauncherApps failed") }
+            .getOrDefault(mutableListOf())
     }
 
     override fun getAppTasks(): Array<MoonClickerAppTask> {
@@ -254,7 +259,10 @@ class RootMoonClickerService(
     override fun injectMotionEvent(event: MotionEvent?, displayId: Int): Boolean {
         if (displayId != Display.DEFAULT_DISPLAY || event == null) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            return runSu("input tap ${event.x.toInt()} ${event.y.toInt()}").first == 0
+            val rawX = event.x
+            val rawY = event.y
+            if (!rawX.isFinite() || !rawY.isFinite()) return false
+            return runSu("input tap ${rawX.toInt()} ${rawY.toInt()}").first == 0
         }
         return true
     }
@@ -369,38 +377,84 @@ class RootMoonClickerService(
                 }
                 JSONArray().put(window).toString()
             }
-        }.getOrDefault("[]")
+        }.onFailure { Timber.w(it, "Failed to parse uiautomator XML view tree") }
+            .getOrDefault("[]")
     }
 
     companion object {
         private val BOUNDS_REGEX = Regex("""\[(\d+),(\d+)]\[(\d+),(\d+)]""")
 
-        // 守护线程池用于异步排空子进程 stdout，防止同步 readBytes()/readText() 在 waitFor 前无限阻塞
-        private val processReaderExecutor: ExecutorService = Executors.newCachedThreadPool { r ->
+        private const val MAX_READER_THREADS = 16
+        internal const val DEFAULT_MAX_PROCESS_BYTES: Long = 64L * 1024L * 1024L
+
+        // 有界守护线程池用于异步排空子进程 stdout，防止异常挂起导致线程无限增长
+        private val processReaderExecutor: ExecutorService = ThreadPoolExecutor(
+            0,
+            MAX_READER_THREADS,
+            60L,
+            TimeUnit.SECONDS,
+            SynchronousQueue(),
+        ) { r ->
             Thread(r, "RootProcessReader").apply { isDaemon = true }
         }
 
         /**
-         * 带真实超时保护的子进程输出读取：先异步读取 stdout 防止管道写满死锁，再在当前线程 waitFor 超时强杀。
+         * 带真实超时与字节上限保护的子进程输出读取：先异步有界读取 stdout 防止管道写满死锁与 OOM，
+         * 超限或超时立即强杀子进程并有限等待回收僵尸进程。
          */
-        internal fun readProcessBytesWithTimeout(proc: Process, timeoutMs: Long): Pair<Boolean, ByteArray> {
-            val readerFuture = processReaderExecutor.submit<ByteArray> {
-                proc.inputStream.use { it.readBytes() }
+        internal fun readProcessBytesWithTimeout(
+            proc: Process,
+            timeoutMs: Long,
+            maxBytes: Long = DEFAULT_MAX_PROCESS_BYTES,
+        ): Pair<Boolean, ByteArray> {
+            val safeLimit = maxBytes.coerceAtLeast(1L)
+            val overflowed = java.util.concurrent.atomic.AtomicBoolean(false)
+            val readerFuture = try {
+                processReaderExecutor.submit<ByteArray> {
+                    proc.inputStream.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0L
+                        while (!Thread.currentThread().isInterrupted) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > safeLimit) {
+                                overflowed.set(true)
+                                proc.destroyForcibly()
+                                return@submit ByteArray(0)
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
+                }
+            } catch (e: RejectedExecutionException) {
+                Timber.w(e, "RootProcessReader pool saturated, aborting child process")
+                proc.destroyForcibly()
+                runCatching { proc.waitFor(200L, TimeUnit.MILLISECONDS) }
+                return false to ByteArray(0)
             }
             return try {
                 val finished = proc.waitFor(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
-                if (!finished) {
+                if (!finished || overflowed.get()) {
+                    if (overflowed.get()) {
+                        Timber.w("Root child process output exceeded %d bytes; aborted", safeLimit)
+                    }
                     proc.destroyForcibly()
                     readerFuture.cancel(true)
+                    runCatching { proc.waitFor(200L, TimeUnit.MILLISECONDS) }
                     false to ByteArray(0)
                 } else {
                     val bytes = runCatching { readerFuture.get(1_000L, TimeUnit.MILLISECONDS) }
+                        .onFailure { Timber.w(it, "Failed to collect root child process stdout") }
                         .getOrDefault(ByteArray(0))
-                    true to bytes
+                    if (overflowed.get()) false to ByteArray(0) else true to bytes
                 }
             } catch (t: Throwable) {
                 proc.destroyForcibly()
                 readerFuture.cancel(true)
+                runCatching { proc.waitFor(200L, TimeUnit.MILLISECONDS) }
                 if (t is InterruptedException) {
                     Thread.currentThread().interrupt()
                 }
@@ -408,6 +462,7 @@ class RootMoonClickerService(
             } finally {
                 if (proc.isAlive) {
                     proc.destroyForcibly()
+                    runCatching { proc.waitFor(200L, TimeUnit.MILLISECONDS) }
                 }
             }
         }
@@ -425,6 +480,7 @@ class RootMoonClickerService(
 
         fun closeSharedShell() {
             runCatching { sharedRootShell.close() }
+                .onFailure { Timber.w(it, "Failed to close shared root shell") }
         }
 
         fun runSu(command: String, timeoutSeconds: Long = 5): Pair<Int, String> {
@@ -448,6 +504,9 @@ class RootMoonClickerService(
         }
 
         fun applyWmResolution(width: Int, height: Int, densityDpi: Int): Pair<Boolean, String> {
+            if (width !in 1..16_384 || height !in 1..16_384 || densityDpi !in 72..2_400) {
+                return false to "invalid resolution parameters: ${width}x${height} @ ${densityDpi}dpi"
+            }
             val (code, out) = runSu("wm size ${width}x${height} && wm density $densityDpi")
             return (code == 0) to out.trim()
         }
