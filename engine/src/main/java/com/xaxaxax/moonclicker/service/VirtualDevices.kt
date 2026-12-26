@@ -14,8 +14,11 @@ import android.os.ServiceManager
 import android.view.Surface
 import androidx.annotation.RequiresApi
 import timber.log.Timber
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.Base64
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 經 VirtualDevice 建立虛擬顯示（issue #124），讓 VD 有自己的 display group 與鎖定狀態。
@@ -27,6 +30,108 @@ import java.util.Base64
  * 才能讓系統設定顯示 [DISPLAY_NAME]；33/34 只有 `associate`，名稱是 profile 字串。
  * association 由 App 的實驗性開關決定存廢，不隨 VD 增減，見 docs/virtual-display-pitfalls.md。
  */
+/** 有界子进程命令执行结果。 */
+data class BoundedCommandResult(
+    val exitCode: Int,
+    val output: String,
+    val timedOut: Boolean,
+    val truncated: Boolean,
+)
+
+/**
+ * 纯 JVM 可测的 VirtualDevice 辅助工具：
+ * - XML 属性转义与合法性校验，安全构造 CDM 恢复载荷；
+ * - 有界输出 + 硬超时强杀执行外部 `cmd` 子进程，防止管道满死锁或无限阻塞。
+ */
+object VirtualDevicePayloadBuilder {
+    const val RESTORE_PAYLOAD_VERSION = 0
+    const val APP_STREAMING_PROFILE = "android.app.role.COMPANION_DEVICE_APP_STREAMING"
+    const val DISPLAY_NAME = "MoonClicker"
+    const val DEFAULT_CMD_TIMEOUT_MS = 5_000L
+    const val DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024
+
+    fun escapeXmlAttr(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '"' -> append("&quot;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '\'' -> append("&apos;")
+                else -> if (ch.code >= 0x20) append(ch)
+            }
+        }
+    }
+
+    fun buildRestorePayload(callerPackage: String, mac: String): ByteArray {
+        val safePkg = escapeXmlAttr(callerPackage)
+        val safeMac = escapeXmlAttr(mac)
+        val associations = ("<state persistence-version=\"1\"><associations max-id=\"1\">" +
+            "<association id=\"1\" profile=\"$APP_STREAMING_PROFILE\" package=\"$safePkg\" " +
+            "mac_address=\"$safeMac\" display_name=\"$DISPLAY_NAME\" self_managed=\"false\" " +
+            "notify_device_nearby=\"false\" /></associations></state>").toByteArray(Charsets.UTF_8)
+        val requests = "<requests />".toByteArray(Charsets.UTF_8)
+        return ByteBuffer.allocate(Int.SIZE_BYTES * 3 + associations.size + requests.size)
+            .putInt(RESTORE_PAYLOAD_VERSION)
+            .putInt(associations.size)
+            .put(associations)
+            .putInt(requests.size)
+            .put(requests)
+            .array()
+    }
+
+    fun runBoundedCommand(
+        command: List<String>,
+        timeoutMs: Long = DEFAULT_CMD_TIMEOUT_MS,
+        maxOutputBytes: Int = DEFAULT_MAX_OUTPUT_BYTES,
+    ): BoundedCommandResult {
+        val safeTimeout = timeoutMs.coerceAtLeast(100L)
+        val safeLimit = maxOutputBytes.coerceAtLeast(256)
+        val process = ProcessBuilder(command).redirectErrorStream(true).start()
+        val captured = ByteArrayOutputStream()
+        val truncated = AtomicBoolean(false)
+        val reader = Thread({
+            try {
+                process.inputStream.use { input ->
+                    val buf = ByteArray(4096)
+                    var total = 0
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        val remaining = safeLimit - total
+                        if (remaining > 0) {
+                            val toWrite = minOf(n, remaining)
+                            captured.write(buf, 0, toWrite)
+                            total += toWrite
+                            if (n > remaining) truncated.set(true)
+                        } else {
+                            truncated.set(true)
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                Timber.w(t, "VirtualDevicePayloadBuilder: reader stopped early")
+            }
+        }, "mc-vd-cmd-reader").apply {
+            isDaemon = true
+            start()
+        }
+        val finished = process.waitFor(safeTimeout, TimeUnit.MILLISECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            process.waitFor(500L, TimeUnit.MILLISECONDS)
+        }
+        reader.join(500L)
+        val exitCode = if (finished) process.exitValue() else -1
+        return BoundedCommandResult(
+            exitCode = exitCode,
+            output = captured.toString(Charsets.UTF_8.name()).trim(),
+            timedOut = !finished,
+            truncated = truncated.get(),
+        )
+    }
+}
+
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 internal class VirtualDevices(context: Context, private val callerPackage: String) {
 
@@ -81,17 +186,26 @@ internal class VirtualDevices(context: Context, private val callerPackage: Strin
         val display = try {
             device.createVirtualDisplay(width, height, densityDpi, surface, flags, null, null)
         } catch (t: Throwable) {
-            device.close()
+            runCatching { device.close() }
+                .onFailure { Timber.w(it, "VirtualDevices.create: device.close rollback failed") }
             throw t
         }
         if (display == null) {
-            device.close()
+            runCatching { device.close() }
+                .onFailure { Timber.w(it, "VirtualDevices.create: device.close after null display failed") }
             return null
         }
         busyAssociations += associationId
+        val closed = AtomicBoolean(false)
         return Created(display) {
-            device.close()
-            synchronized(this) { busyAssociations -= associationId }
+            if (!closed.compareAndSet(false, true)) return@Created
+            try {
+                device.close()
+            } catch (t: Throwable) {
+                Timber.w(t, "VirtualDevices: device.close failed for association=%d", associationId)
+            } finally {
+                synchronized(this) { busyAssociations -= associationId }
+            }
         }
     }
 
@@ -146,26 +260,16 @@ internal class VirtualDevices(context: Context, private val callerPackage: Strin
      * `AssociationDiskStore`／`SystemDataTransferRequestStore` 的持久化格式，parser 文字與
      * binary XML 都接受。request 段要是有 `<requests>` 根標籤的文件，空的會讓系統記一筆錯誤。
      */
-    private fun restorePayload(mac: String): ByteArray {
-        val associations = ("<state persistence-version=\"1\"><associations max-id=\"1\">" +
-            "<association id=\"1\" profile=\"$APP_STREAMING_PROFILE\" package=\"$callerPackage\" " +
-            "mac_address=\"$mac\" display_name=\"$DISPLAY_NAME\" self_managed=\"false\" " +
-            "notify_device_nearby=\"false\" /></associations></state>").toByteArray()
-        val requests = "<requests />".toByteArray()
-        return ByteBuffer.allocate(Int.SIZE_BYTES * 3 + associations.size + requests.size)
-            .putInt(RESTORE_PAYLOAD_VERSION)
-            .putInt(associations.size)
-            .put(associations)
-            .putInt(requests.size)
-            .put(requests)
-            .array()
-    }
+    private fun restorePayload(mac: String): ByteArray =
+        VirtualDevicePayloadBuilder.buildRestorePayload(callerPackage, mac)
 
     private fun runCmd(vararg args: String) = try {
-        val process = ProcessBuilder("cmd", "companiondevice", *args).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
-        val exit = process.waitFor()
-        Timber.d("cmd companiondevice %s -> exit=%d %s", args.joinToString(" "), exit, output)
+        val res = VirtualDevicePayloadBuilder.runBoundedCommand(listOf("cmd", "companiondevice", *args))
+        if (res.timedOut) {
+            Timber.w("cmd companiondevice %s timed out (truncated=%b)", args.joinToString(" "), res.truncated)
+        } else {
+            Timber.d("cmd companiondevice %s -> exit=%d %s", args.joinToString(" "), res.exitCode, res.output)
+        }
     } catch (t: Throwable) {
         Timber.e(t, "cmd companiondevice %s failed", args.joinToString(" "))
     }

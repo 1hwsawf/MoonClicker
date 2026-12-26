@@ -21,6 +21,28 @@ import java.util.concurrent.ConcurrentHashMap
 import timber.log.Timber
 
 /**
+ * 纯 JVM 可测的虚拟屏参数校验与帧率归一化策略：
+ * - 拦截非正数或超大（> 8192）宽高与越界 DPI（72..1200）；
+ * - 过滤 NaN / ±Infinity 等非有限帧率，将有效正帧率钳制到 [1f, 120f]。
+ */
+object VirtualDisplayPolicy {
+    const val MIN_DIMENSION = 1
+    const val MAX_DIMENSION = 8192
+    const val MIN_DPI = 72
+    const val MAX_DPI = 1200
+    const val MIN_FPS = 1f
+    const val MAX_FPS = 120f
+
+    fun isValidDimensions(width: Int, height: Int, densityDpi: Int): Boolean =
+        width in MIN_DIMENSION..MAX_DIMENSION &&
+            height in MIN_DIMENSION..MAX_DIMENSION &&
+            densityDpi in MIN_DPI..MAX_DPI
+
+    fun normalizeFrameRate(fps: Float): Float =
+        if (!fps.isFinite() || fps <= 0f) 0f else fps.coerceIn(MIN_FPS, MAX_FPS)
+}
+
+/**
  * 一個虛擬顯示連同它建立時的尺寸——那是常數，記下來就不必從邏輯尺寸加 rotation 回推
  * （兩次獨立讀取之間畫面轉了，答案會錯得很有自信）。見 [surfaceSize]。
  */
@@ -43,8 +65,10 @@ private class ManagedDisplay(
     @Volatile var targetFps: Float = 0f,
 ) {
     fun release() {
-        display.release()
-        closeDevice?.invoke()
+        runCatching { display.release() }
+            .onFailure { Timber.w(it, "ManagedDisplay: display.release failed (name=%s)", name) }
+        runCatching { closeDevice?.invoke() }
+            .onFailure { Timber.w(it, "ManagedDisplay: closeDevice failed (name=%s)", name) }
     }
 }
 
@@ -82,7 +106,7 @@ internal class VirtualDisplayLifecycle(
         private const val DEFAULT_DISPLAY_GROUP = 0
     }
 
-    private val vdStore = mutableMapOf<Int, ManagedDisplay>()
+    private val vdStore = ConcurrentHashMap<Int, ManagedDisplay>()
     private val wakeLocks = DisplayGroupWakeLocks({ platformHandles.powerManagerService }, platformHandles.callerPackage)
     private val grantedPermissions = ConcurrentHashMap<String, Boolean>()
     private var virtualDevicesInstance: VirtualDevices? = null
@@ -118,7 +142,11 @@ internal class VirtualDisplayLifecycle(
     /** 見 `IMoonClickerService.removeVirtualDeviceAssociations`。 */
     fun removeVirtualDeviceAssociations() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        vdStore.filterValues { it.closeDevice != null }.keys.forEach(::destroyVirtualDisplay)
+        val deviceDisplayIds = vdStore.entries.filter { it.value.closeDevice != null }.map { it.key }
+        for (id in deviceDisplayIds) {
+            runCatching { destroyVirtualDisplay(id) }
+                .onFailure { Timber.w(it, "removeVirtualDeviceAssociations: destroyVirtualDisplay(%d) failed", id) }
+        }
         virtualDevices().removeAssociations()
     }
 
@@ -134,7 +162,14 @@ internal class VirtualDisplayLifecycle(
     /** process 即將結束（見 `MoonClickerService.destroy`）：只釋放 VD，不管 distributor——
      * `exitProcess` 緊接在後，native 資源交給進程結束回收，不值得多做一輪清理。 */
     fun releaseAll() {
-        vdStore.values.forEach { it.release() }
+        val snapshot = vdStore.entries.toList()
+        vdStore.clear()
+        for ((id, managed) in snapshot) {
+            runCatching { managed.release() }
+                .onFailure { Timber.w(it, "releaseAll: failed to release display %d", id) }
+        }
+        runCatching { wakeLocks.releaseAll() }
+            .onFailure { Timber.w(it, "releaseAll: wakeLocks.releaseAll failed") }
     }
 
     /** 讓 [DisplayMirroring] 把它自己建立的 VD（VD 版鏡像）登記進同一份 [vdStore]。 */
@@ -143,6 +178,10 @@ internal class VirtualDisplayLifecycle(
     }
 
     fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int, flags: Int): Int {
+        if (!VirtualDisplayPolicy.isValidDimensions(width, height, densityDpi)) {
+            Timber.w("createVirtualDisplay: rejected invalid dimensions %dx%d@%d", width, height, densityDpi)
+            return -1
+        }
         val baseFlags = (flags and SUPPORTED_FLAGS) or ADD_FLAGS
         val privilegedFlags = baseFlags or privilegedFlags()
 
@@ -160,13 +199,20 @@ internal class VirtualDisplayLifecycle(
         }
 
         var usedFlags = privilegedFlags
-        val vd = viaDevice?.display
-            ?: createDisplay(name, width, height, densityDpi, sourceSurface, privilegedFlags)
-            ?: createDisplay(name, width, height, densityDpi, sourceSurface, baseFlags).also { usedFlags = baseFlags }
-            ?: run {
-                glesDistributor.destroyDistributor(nativePtr)
-                return -1
-            }
+        val vd = try {
+            viaDevice?.display
+                ?: createDisplay(name, width, height, densityDpi, sourceSurface, privilegedFlags)
+                ?: createDisplay(name, width, height, densityDpi, sourceSurface, baseFlags).also { usedFlags = baseFlags }
+        } catch (t: Throwable) {
+            Timber.w(t, "createVirtualDisplay: unexpected failure creating display, cleaning up native distributor")
+            runCatching { viaDevice?.close?.invoke() }
+                .onFailure { Timber.w(it, "createVirtualDisplay: viaDevice.close rollback failed") }
+            glesDistributor.destroyDistributor(nativePtr)
+            return -1
+        } ?: run {
+            glesDistributor.destroyDistributor(nativePtr)
+            return -1
+        }
         val managed = ManagedDisplay(vd, surfaceWidth = width, surfaceHeight = height, ownsDisplayGroup = false, viaDevice?.close)
 
         val displayId = vd.display?.displayId ?: run {
@@ -195,6 +241,10 @@ internal class VirtualDisplayLifecycle(
      * 而目前 AIDL 沒有回呼機制能把新 handle 通知回呼叫端），呼叫端自己重連即可。
      */
     fun resizeVirtualDisplay(displayId: Int, width: Int, height: Int, densityDpi: Int): Boolean {
+        if (!VirtualDisplayPolicy.isValidDimensions(width, height, densityDpi)) {
+            Timber.w("resizeVirtualDisplay: rejected invalid dimensions %dx%d@%d for display %d", width, height, densityDpi, displayId)
+            return false
+        }
         val managed = vdStore[displayId] ?: return false
         val oldPtr = glesDistributor.ptrFor(displayId) ?: return false
 
@@ -248,7 +298,7 @@ internal class VirtualDisplayLifecycle(
      */
     fun setVirtualDisplayFrameRate(displayId: Int, fps: Float): Boolean {
         val managed = vdStore[displayId] ?: return false
-        val normalized = if (fps <= 0f) 0f else fps.coerceIn(1f, 120f)
+        val normalized = VirtualDisplayPolicy.normalizeFrameRate(fps)
         val ptr = glesDistributor.ptrFor(displayId) ?: return false
         val surface = glesDistributor.getDistributorSurface(ptr) ?: return false
         managed.targetFps = normalized
