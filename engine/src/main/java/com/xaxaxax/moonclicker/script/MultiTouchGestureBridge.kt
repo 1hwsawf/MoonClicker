@@ -101,15 +101,21 @@ class MultiTouchGestureBridge(
             ?: return errorJson("pinch 缺少中心点 cx")
         val cy = params["cy"]?.toDoubleOrNull() ?: params["y"]?.toDoubleOrNull()
             ?: return errorJson("pinch 缺少中心点 cy")
+        if (!cx.isFinite() || !cy.isFinite()) {
+            return errorJson("pinch 中心点坐标必须为有限数值")
+        }
         val startRadius = params["startRadius"]?.toDoubleOrNull() ?: params["fromRadius"]?.toDoubleOrNull()
             ?: return errorJson("pinch 缺少 startRadius")
         val endRadius = params["endRadius"]?.toDoubleOrNull() ?: params["toRadius"]?.toDoubleOrNull()
             ?: return errorJson("pinch 缺少 endRadius")
-        if (startRadius < 0.0 || endRadius < 0.0) {
-            return errorJson("pinch 半径不能为负数")
+        if (!startRadius.isFinite() || !endRadius.isFinite() || startRadius < 0.0 || endRadius < 0.0) {
+            return errorJson("pinch 半径不能为负数且必须为有限数值")
         }
         val durationMs = (params["durationMs"]?.toLongOrNull() ?: DEFAULT_DURATION_MS).coerceIn(MIN_DURATION_MS, MAX_DURATION_MS)
         val angleDeg = params["angleDeg"]?.toDoubleOrNull() ?: 45.0
+        if (!angleDeg.isFinite()) {
+            return errorJson("pinch 角度必须为有限数值")
+        }
         val steps = (params["steps"]?.toIntOrNull() ?: DEFAULT_STEPS).coerceIn(2, MAX_STEPS)
 
         val (fingerA, fingerB) = buildPinchTrajectories(cx, cy, startRadius, endRadius, angleDeg, steps)
@@ -127,10 +133,16 @@ class MultiTouchGestureBridge(
             ?: return errorJson("rotate 缺少中心点 cx")
         val cy = params["cy"]?.toDoubleOrNull() ?: params["y"]?.toDoubleOrNull()
             ?: return errorJson("rotate 缺少中心点 cy")
+        if (!cx.isFinite() || !cy.isFinite()) {
+            return errorJson("rotate 中心点坐标必须为有限数值")
+        }
         val radius = params["radius"]?.toDoubleOrNull() ?: return errorJson("rotate 缺少 radius")
-        if (radius <= 0.0) return errorJson("rotate 半径必须大于 0")
+        if (!radius.isFinite() || radius <= 0.0) return errorJson("rotate 半径必须大于 0 且为有限数值")
         val startAngleDeg = params["startAngleDeg"]?.toDoubleOrNull() ?: 0.0
         val deltaAngleDeg = params["deltaAngleDeg"]?.toDoubleOrNull() ?: 90.0
+        if (!startAngleDeg.isFinite() || !deltaAngleDeg.isFinite()) {
+            return errorJson("rotate 角度必须为有限数值")
+        }
         val durationMs = (params["durationMs"]?.toLongOrNull() ?: DEFAULT_DURATION_MS).coerceIn(MIN_DURATION_MS, MAX_DURATION_MS)
         val steps = (params["steps"]?.toIntOrNull() ?: DEFAULT_STEPS).coerceIn(2, MAX_STEPS)
 
@@ -153,6 +165,17 @@ class MultiTouchGestureBridge(
         return okJson("{\"gesture\":\"multi_touch\",\"fingers\":${strokes.size},\"durationMs\":$maxEndMs,\"cancelled\":${!completed}}")
     }
 
+    private fun releaseTransientPointers(
+        transientPointers: List<Pair<Int, Pair<Int, Int>>>,
+        reason: String,
+    ) {
+        for ((pid, pos) in transientPointers) {
+            runCatching {
+                service.multiTouchSwipe(pid, displayId, intArrayOf(pos.first, pos.second), 0L, false)
+            }.onFailure { Timber.w(it, "$reason pointer $pid failed") }
+        }
+    }
+
     private fun executeStrokes(
         strokes: List<FingerStroke>,
         cancellationToken: ScriptCancellationToken?,
@@ -166,10 +189,16 @@ class MultiTouchGestureBridge(
 
         try {
             for (stroke in sorted) {
-                if (cancellationToken?.isCancelled == true) return false
+                if (cancellationToken?.isCancelled == true) {
+                    releaseTransientPointers(transientPointers, "abort release")
+                    return false
+                }
                 val waitBefore = stroke.delayMs - elapsedMs
                 if (waitBefore > 0L) {
-                    if (!sleepFn(waitBefore, cancellationToken)) return false
+                    if (!sleepFn(waitBefore, cancellationToken)) {
+                        releaseTransientPointers(transientPointers, "abort release")
+                        return false
+                    }
                     elapsedMs = stroke.delayMs
                 }
                 val endX = stroke.points[stroke.points.size - 2]
@@ -188,21 +217,13 @@ class MultiTouchGestureBridge(
             if (remaining > 0L) {
                 if (!sleepFn(remaining, cancellationToken)) {
                     // 脚本中途被取消时主动抬起所有在途指针，防止残留按压状态
-                    for ((pid, pos) in transientPointers) {
-                        runCatching {
-                            service.multiTouchSwipe(pid, displayId, intArrayOf(pos.first, pos.second), 0L, false)
-                        }.onFailure { Timber.w(it, "abort release pointer $pid failed") }
-                    }
+                    releaseTransientPointers(transientPointers, "abort release")
                     return false
                 }
             }
             return true
         } catch (e: Exception) {
-            for ((pid, pos) in transientPointers) {
-                runCatching {
-                    service.multiTouchSwipe(pid, displayId, intArrayOf(pos.first, pos.second), 0L, false)
-                }.onFailure { Timber.w(it, "error cleanup pointer $pid failed") }
-            }
+            releaseTransientPointers(transientPointers, "error cleanup")
             throw e
         }
     }
@@ -215,6 +236,7 @@ class MultiTouchGestureBridge(
 
     companion object {
         const val MAX_FINGERS = 10
+        const val MAX_POINTS_PER_STROKE = 256
         const val MIN_DURATION_MS = 50L
         const val DEFAULT_DURATION_MS = 350L
         const val MAX_DURATION_MS = 30_000L
@@ -366,9 +388,18 @@ class MultiTouchGestureBridge(
             }
             if (endBracket < 0) return null
             val body = objJson.substring(openBracket + 1, endBracket)
-            val nums = Regex("-?\\d+(?:\\.\\d+)?").findAll(body)
-                .map { it.value.toDouble().roundToInt().coerceAtLeast(0) }
-                .toList()
+            val maxCoords = MAX_POINTS_PER_STROKE * 2
+            val nums = ArrayList<Int>()
+            for (match in Regex("-?\\d+(?:\\.\\d+)?").findAll(body)) {
+                if (nums.size >= maxCoords) {
+                    throw IllegalArgumentException("单条轨迹最多支持 $MAX_POINTS_PER_STROKE 个坐标点")
+                }
+                val value = match.value.toDoubleOrNull()
+                if (value == null || !value.isFinite()) {
+                    throw IllegalArgumentException("points 包含非有限坐标数值")
+                }
+                nums += value.roundToInt().coerceAtLeast(0)
+            }
             return if (nums.isEmpty()) null else nums.toIntArray()
         }
 

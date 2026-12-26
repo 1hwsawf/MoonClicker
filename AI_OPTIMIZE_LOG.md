@@ -1399,3 +1399,8 @@
 - **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B46）
 - **【改动摘要】** 新增 `ViewModelCoroutines.kt`（`runCatchingNonCancellation` 严格透传 `CancellationException`、`resetRefreshingAfterDelay` 保障延迟取消必复位刷新态、`copyStreamWithLimit` 有界流拷贝），同步加固 `DisplaysViewModel`（`refreshJob` 取消重叠刷新、刷新态防卡死与失败观测）、`SettingsViewModel`（取消透传、悬浮窗权限 OEM 防护及 `WorkbenchService` 前台启动异常隔离）、`ScriptsViewModel`（全链路导入/订阅/回滚/备份异常隔离与 `256MB` 备份暂存上限）及 `ScriptDetailViewModel`（导出与模板删除取消透传与日志观测），新增 `ViewModelCoroutineHardeningTest` 契约单测。版本递增至 `1.1.132` (`VERSION_CODE=134`)。
 - **【修改文件】** `ViewModelCoroutines.kt`、`DisplaysViewModel.kt`、`SettingsViewModel.kt`、`ScriptsViewModel.kt`、`ScriptDetailViewModel.kt`、`ViewModelCoroutineHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.133 (2026-12-26) — AUD-B47：引擎脚本桥接层防越界读取、非有限手势拦截与剪贴板恢复容错加固
+- **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B47）
+- **【改动摘要】** 加固 `LuaErrorFormatter`（`resolveSafeScriptFile` 规范路径 containment 防越界读取、`4MB` 源码上下文上限与 `radius` `[0,50]` 钳制、`Timber.w` 观测）、`MultiTouchGestureBridge`（`pinch`/`rotate`/`multi_touch` 全面 `isFinite()` 校验、单轨迹 `256` 点上限，以及错峰手势取消时立即释放已注入在途指针防幽灵触点）、`ScriptCryptoBridge`（`maxInputBytes >= 1` 钳制、`constant_time_equals` 与 `verify_hmac` 长度上限校验、Base64 填充 4 字节对齐校验）及 `UnicodeTextInputHelper`（隔离无障碍/ASCII 通道 OEM 异常确保平滑降级，捕获 `getClipboard` 与 `finally` 剪贴板恢复异常），新增 `EngineScriptBridgesHardeningTest` 契约单测。版本递增至 `1.1.133` (`VERSION_CODE=135`)。
+- **【修改文件】** `LuaErrorDiagnostic.kt`、`MultiTouchGestureBridge.kt`、`ScriptCryptoBridge.kt`、`UnicodeTextInputHelper.kt`、`EngineScriptBridgesHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`

@@ -1,5 +1,7 @@
 package com.xaxaxax.moonclicker.script
 
+import timber.log.Timber
+
 /**
  * 中文、Unicode 与 Emoji 全兼容文本输入引擎（供 Lua `input.type` 使用）。
  *
@@ -88,24 +90,36 @@ object UnicodeTextInputHelper {
         var ok = false
 
         if (strategy == Strategy.ACCESSIBILITY_SET_TEXT) {
-            ok = backend.tryAccessibilitySetText(text, clearFirst)
+            ok = runCatching { backend.tryAccessibilitySetText(text, clearFirst) }
+                .onFailure { Timber.w(it, "UnicodeTextInputHelper: accessibility setText failed, falling back") }
+                .getOrDefault(false)
             if (ok) {
                 return if (submit) backend.sendEnter() else true
             }
-            // 无障碍直写失败（例如非标准 WebView / 游戏自绘输入框），自动降级到 ASCII 或剪贴板粘贴
+            // 无障碍直写失败（例如非标准 WebView / 游戏自绘输入框或 OEM 权限异常），自动降级到 ASCII 或剪贴板粘贴
             if (!clearFirst && isPurePrintableAscii(text)) {
-                ok = backend.injectAsciiText(text)
+                ok = runCatching { backend.injectAsciiText(text) }
+                    .onFailure { Timber.w(it, "UnicodeTextInputHelper: direct ASCII injection failed, falling back") }
+                    .getOrDefault(false)
                 if (ok) return if (submit) backend.sendEnter() else true
             }
         } else if (strategy == Strategy.DIRECT_ASCII_KEYS) {
-            ok = backend.injectAsciiText(text)
+            ok = runCatching { backend.injectAsciiText(text) }
+                .onFailure { Timber.w(it, "UnicodeTextInputHelper: direct ASCII injection failed, falling back") }
+                .getOrDefault(false)
             if (ok) {
                 return if (submit) backend.sendEnter() else true
             }
         }
 
         // 通用兜底通道：剪贴板 + 粘贴（全模式支持中文、Emoji 与多行文本）
-        val previousClipboard = if (restoreClipboard) backend.getClipboard() else null
+        val previousClipboard = if (restoreClipboard) {
+            runCatching { backend.getClipboard() }
+                .onFailure { Timber.w(it, "UnicodeTextInputHelper: getClipboard failed") }
+                .getOrNull()
+        } else {
+            null
+        }
         try {
             if (clearFirst) {
                 backend.sendSelectAllAndDelete()
@@ -125,8 +139,12 @@ object UnicodeTextInputHelper {
             return ok
         } finally {
             if (restoreClipboard && previousClipboard != null && text.isNotEmpty()) {
-                backend.sleepMs(120L)
-                backend.setClipboard(previousClipboard)
+                runCatching {
+                    backend.sleepMs(120L)
+                    backend.setClipboard(previousClipboard)
+                }.onFailure {
+                    Timber.w(it, "UnicodeTextInputHelper: restoreClipboard failed")
+                }
             }
         }
     }

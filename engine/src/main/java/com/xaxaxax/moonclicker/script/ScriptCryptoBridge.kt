@@ -29,8 +29,10 @@ import javax.crypto.spec.SecretKeySpec
  */
 class ScriptCryptoBridge(
     private val secureRandom: SecureRandom = SecureRandom(),
-    private val maxInputBytes: Int = DEFAULT_MAX_INPUT_BYTES,
+    maxInputBytes: Int = DEFAULT_MAX_INPUT_BYTES,
 ) {
+    private val effectiveMaxInputBytes: Int = maxInputBytes.coerceAtLeast(1)
+
     fun dispatch(
         action: String,
         arg1: String? = null,
@@ -112,10 +114,11 @@ class ScriptCryptoBridge(
                         ?: return errorJson("verify_hmac 缺少 expectedHex")
                     val keyBytes = validateBytes(key.toByteArray(StandardCharsets.UTF_8))
                     val dataBytes = validateBytes(data.toByteArray(StandardCharsets.UTF_8))
+                    val expectedBytes = validateBytes(expectedHex.toByteArray(StandardCharsets.UTF_8))
                     val actual = computeHmac(alg, keyBytes, dataBytes)
                     val matched = MessageDigest.isEqual(
                         actual.toByteArray(StandardCharsets.UTF_8),
-                        expectedHex.toByteArray(StandardCharsets.UTF_8),
+                        expectedBytes,
                     )
                     okBoolean(matched)
                 }
@@ -123,10 +126,9 @@ class ScriptCryptoBridge(
                 "constant_time_equals" -> {
                     val a = arg1 ?: return errorJson("constant_time_equals 缺少第一个参数")
                     val b = arg2 ?: return errorJson("constant_time_equals 缺少第二个参数")
-                    val matched = MessageDigest.isEqual(
-                        a.toByteArray(StandardCharsets.UTF_8),
-                        b.toByteArray(StandardCharsets.UTF_8),
-                    )
+                    val aBytes = validateBytes(a.toByteArray(StandardCharsets.UTF_8))
+                    val bBytes = validateBytes(b.toByteArray(StandardCharsets.UTF_8))
+                    val matched = MessageDigest.isEqual(aBytes, bBytes)
                     okBoolean(matched)
                 }
 
@@ -176,8 +178,8 @@ class ScriptCryptoBridge(
     }
 
     private fun validateBytes(bytes: ByteArray): ByteArray {
-        if (bytes.size > maxInputBytes) {
-            throw IllegalArgumentException("输入数据超过上限（${bytes.size} > $maxInputBytes 字节）")
+        if (bytes.size > effectiveMaxInputBytes) {
+            throw IllegalArgumentException("输入数据超过上限（${bytes.size} > $effectiveMaxInputBytes 字节）")
         }
         return bytes
     }
@@ -269,6 +271,9 @@ class ScriptCryptoBridge(
             }
             if (padCount > 2 || body.contains('=')) {
                 throw IllegalArgumentException("Base64 填充字符非法")
+            }
+            if (padCount > 0 && (body.length + padCount) % 4 != 0) {
+                throw IllegalArgumentException("Base64 填充长度未按 4 字节对齐")
             }
             if (body.length % 4 == 1) {
                 throw IllegalArgumentException("Base64 长度非法")

@@ -1,5 +1,6 @@
 package com.xaxaxax.moonclicker.script
 
+import timber.log.Timber
 import java.io.File
 
 /**
@@ -59,6 +60,9 @@ data class LuaErrorDiagnostic(
 }
 
 object LuaErrorFormatter {
+    const val MAX_CONTEXT_FILE_BYTES: Long = 4L * 1024L * 1024L
+    const val MAX_CONTEXT_RADIUS: Int = 50
+
     private val STRUCTURED_LOC_REGEX = Regex("""^\[定位]\s+(.+?):(\d+)(?:\s+\((.+)\))?$""")
     private val STRUCTURED_CONTEXT_REGEX = Regex("""^(>>|\s{2})\s*(\d+)\s\|\s?(.*)$""")
     private val STRUCTURED_STACK_REGEX = Regex("""^\s*#\d+\s+(.+)$""")
@@ -80,10 +84,21 @@ object LuaErrorFormatter {
      */
     fun readSourceContext(file: File, targetLine: Int, radius: Int = 3): List<LuaErrorDiagnostic.SourceContextLine> {
         if (targetLine <= 0 || !file.isFile) return emptyList()
-        val lines = runCatching { file.readLines(Charsets.UTF_8) }.getOrNull() ?: return emptyList()
+        val fileLength = runCatching { file.length() }.getOrElse {
+            Timber.w(it, "readSourceContext stat failed: %s", file.path)
+            return emptyList()
+        }
+        if (fileLength > MAX_CONTEXT_FILE_BYTES) {
+            Timber.w("readSourceContext skipped oversized file (%d bytes): %s", fileLength, file.path)
+            return emptyList()
+        }
+        val safeRadius = radius.coerceIn(0, MAX_CONTEXT_RADIUS)
+        val lines = runCatching { file.readLines(Charsets.UTF_8) }
+            .onFailure { Timber.w(it, "readSourceContext read failed: %s", file.path) }
+            .getOrNull() ?: return emptyList()
         if (lines.isEmpty()) return emptyList()
-        val start = (targetLine - radius).coerceAtLeast(1)
-        val end = (targetLine + radius).coerceAtMost(lines.size)
+        val start = (targetLine - safeRadius).coerceAtLeast(1)
+        val end = (targetLine + safeRadius).coerceAtMost(lines.size)
         if (start > end) return emptyList()
         return (start..end).map { ln ->
             LuaErrorDiagnostic.SourceContextLine(
@@ -153,6 +168,41 @@ object LuaErrorFormatter {
         )
     }
 
+    private fun resolveSafeScriptFile(
+        scriptDir: File?,
+        rawPath: String?,
+        normalizedFile: String?,
+    ): File? {
+        if (scriptDir == null) {
+            return rawPath?.let { File(it) }?.takeIf { it.isFile }
+        }
+        val canonicalDir = runCatching { scriptDir.canonicalFile }
+            .onFailure { Timber.w(it, "resolveSafeScriptFile canonicalDir failed: %s", scriptDir.path) }
+            .getOrNull() ?: return null
+        val dirPrefix = if (canonicalDir.path.endsWith(File.separator)) {
+            canonicalDir.path
+        } else {
+            canonicalDir.path + File.separator
+        }
+
+        fun isContainedFile(candidate: File): Boolean {
+            val canonical = runCatching { candidate.canonicalFile }
+                .onFailure { Timber.w(it, "resolveSafeScriptFile canonical failed: %s", candidate.path) }
+                .getOrNull() ?: return false
+            return canonical.path.startsWith(dirPrefix) && canonical.isFile
+        }
+
+        if (!normalizedFile.isNullOrBlank()) {
+            val relativeCandidate = File(canonicalDir, normalizedFile)
+            if (isContainedFile(relativeCandidate)) return relativeCandidate
+        }
+        if (!rawPath.isNullOrBlank()) {
+            val rawCandidate = File(rawPath)
+            if (isContainedFile(rawCandidate)) return rawCandidate
+        }
+        return null
+    }
+
     private fun parseRawLuaError(text: String, scriptDir: File?, contextRadius: Int): LuaErrorDiagnostic {
         val lines = text.lines()
         val firstLine = lines.firstOrNull().orEmpty()
@@ -170,12 +220,7 @@ object LuaErrorFormatter {
             }
         }
 
-        val resolvedFile = if (scriptDir != null && normalizedFile != null) {
-            File(scriptDir, normalizedFile).takeIf { it.isFile }
-                ?: rawPath?.let { File(it) }?.takeIf { it.isFile }
-        } else {
-            rawPath?.let { File(it) }?.takeIf { it.isFile }
-        }
+        val resolvedFile = resolveSafeScriptFile(scriptDir, rawPath, normalizedFile)
 
         val contextLines = if (resolvedFile != null && lineNum != null) {
             readSourceContext(resolvedFile, lineNum, contextRadius)
