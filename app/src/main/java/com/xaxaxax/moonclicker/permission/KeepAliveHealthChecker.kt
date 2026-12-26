@@ -8,6 +8,8 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
+import com.xaxaxax.moonclicker.adb.WirelessAdbConnectionStatus
+import com.xaxaxax.moonclicker.adb.WirelessAdbStatusSnapshot
 import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.shizuku.ShizukuConnectionStatus
 import timber.log.Timber
@@ -21,6 +23,8 @@ enum class HealthStatus {
 enum class HealthFixAction {
     OPEN_SHIZUKU_GUIDE,
     CONNECT_SHIZUKU,
+    OPEN_WIRELESS_ADB_GUIDE,
+    CONNECT_WIRELESS_ADB,
     REQUEST_ROOT,
     OPEN_ACCESSIBILITY_SETTINGS,
     OPEN_OVERLAY_SETTINGS,
@@ -49,6 +53,7 @@ data class HealthSnapshot(
     val hasNotificationPermission: Boolean,
     val isIgnoringBatteryOptimizations: Boolean,
     val manufacturer: String = "",
+    val wirelessAdbStatus: WirelessAdbStatusSnapshot = WirelessAdbStatusSnapshot(),
 )
 
 data class HealthReport(
@@ -73,6 +78,7 @@ object KeepAliveHealthChecker {
         rootAvailable: Boolean,
         accessibilityConnected: Boolean,
         hasNotificationPermission: Boolean,
+        wirelessAdbStatus: WirelessAdbStatusSnapshot = WirelessAdbStatusSnapshot(),
     ): HealthSnapshot {
         val ignoringBattery = runCatching {
             val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -102,6 +108,7 @@ object KeepAliveHealthChecker {
             hasNotificationPermission = notifEnabled,
             isIgnoringBatteryOptimizations = ignoringBattery,
             manufacturer = Build.MANUFACTURER.orEmpty(),
+            wirelessAdbStatus = wirelessAdbStatus,
         )
     }
 
@@ -112,6 +119,9 @@ object KeepAliveHealthChecker {
         when (snapshot.workMode) {
             WorkMode.SHIZUKU -> {
                 items += evaluateShizukuChannel(snapshot.shizukuStatus)
+            }
+            WorkMode.WIRELESS_ADB -> {
+                items += evaluateWirelessAdbChannel(snapshot.wirelessAdbStatus)
             }
             WorkMode.ROOT -> {
                 val ok = snapshot.rootAvailable
@@ -245,6 +255,43 @@ object KeepAliveHealthChecker {
         )
     }
 
+    private fun evaluateWirelessAdbChannel(snapshot: WirelessAdbStatusSnapshot): HealthCheckItem =
+        when (snapshot.status) {
+            WirelessAdbConnectionStatus.CONNECTED -> HealthCheckItem(
+                id = "channel_wireless_adb",
+                title = "无线 ADB 核心通道",
+                subtitle = "无线 ADB 常驻服务已连接，支持虚拟屏与本机免 Root 注入",
+                status = HealthStatus.OK,
+                required = true,
+            )
+            WirelessAdbConnectionStatus.CONNECTING -> HealthCheckItem(
+                id = "channel_wireless_adb",
+                title = "无线 ADB 核心通道",
+                subtitle = "正在通过无线调试自举连接后台服务，请稍候",
+                status = HealthStatus.WARNING,
+                required = true,
+            )
+            WirelessAdbConnectionStatus.PAIRED_DISCONNECTED -> HealthCheckItem(
+                id = "channel_wireless_adb",
+                title = "无线 ADB 核心通道",
+                subtitle = snapshot.lastError?.let { "已完成密钥配对，当前未连接（$it）" }
+                    ?: "已完成无线调试配对，点击立即连接可免重配自举服务",
+                status = HealthStatus.WARNING,
+                required = true,
+                actionLabel = "立即连接",
+                fixAction = HealthFixAction.CONNECT_WIRELESS_ADB,
+            )
+            WirelessAdbConnectionStatus.UNPAIRED -> HealthCheckItem(
+                id = "channel_wireless_adb",
+                title = "无线 ADB 核心通道",
+                subtitle = "尚未配对本机无线调试，请前往开发者选项完成 6 位配对码配对",
+                status = HealthStatus.MISSING,
+                required = true,
+                actionLabel = "无线配对",
+                fixAction = HealthFixAction.OPEN_WIRELESS_ADB_GUIDE,
+            )
+        }
+
     private fun evaluateShizukuChannel(status: ShizukuConnectionStatus): HealthCheckItem =
         when (status) {
             ShizukuConnectionStatus.CONNECTED -> HealthCheckItem(
@@ -355,8 +402,13 @@ object KeepAliveHealthChecker {
             HealthFixAction.OPEN_APP_DETAILS -> listOf(
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")),
             )
+            HealthFixAction.OPEN_WIRELESS_ADB_GUIDE -> listOf(
+                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+            )
             HealthFixAction.OPEN_SHIZUKU_GUIDE,
             HealthFixAction.CONNECT_SHIZUKU,
+            HealthFixAction.CONNECT_WIRELESS_ADB,
             HealthFixAction.REQUEST_ROOT -> emptyList()
         }
 

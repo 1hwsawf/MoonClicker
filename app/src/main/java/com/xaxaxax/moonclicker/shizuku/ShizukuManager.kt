@@ -20,7 +20,12 @@ import com.xaxaxax.moonclicker.backend.ChannelHealthSnapshot
 import com.xaxaxax.moonclicker.backend.ChannelProbePort
 import com.xaxaxax.moonclicker.backend.ChannelRecoveryAction
 import com.xaxaxax.moonclicker.backend.ChannelRecoveryResult
+import com.xaxaxax.moonclicker.adb.AdbKeyStore
+import com.xaxaxax.moonclicker.adb.WirelessAdbChannelManager
+import com.xaxaxax.moonclicker.adb.WirelessAdbConnectionStatus
+import com.xaxaxax.moonclicker.adb.WirelessAdbStatusSnapshot
 import com.xaxaxax.moonclicker.backend.WorkMode
+import java.io.File
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.core.AppSettings
 import kotlinx.coroutines.CancellationException
@@ -77,6 +82,19 @@ class ShizukuManager(
     private val rootService: RootMoonClickerService by lazy { RootMoonClickerService(context, persistentLogStore) }
     private val accessibilityService: AccessibilityMoonClickerService by lazy { AccessibilityMoonClickerService(context) }
 
+    val wirelessAdbManager: WirelessAdbChannelManager = WirelessAdbChannelManager(
+        keyStore = AdbKeyStore(File(File(context.filesDir, "wireless_adb"), "adb_key.p12")),
+        persistentLogStore = persistentLogStore,
+        onBinderDied = {
+            if (leases.count.value > 0) {
+                scope.launch { channelFailover.probeAndRecover("wireless_adb_binder_dead", allowFailover = true) }
+            }
+        },
+    )
+
+    val wirelessAdbStatusFlow: StateFlow<WirelessAdbStatusSnapshot>
+        get() = wirelessAdbManager.statusFlow
+
     val preferredWorkModeFlow: StateFlow<WorkMode> =
         appSettings?.workMode ?: MutableStateFlow(WorkMode.SHIZUKU).asStateFlow()
 
@@ -100,11 +118,13 @@ class ShizukuManager(
     val serviceFlow: StateFlow<IMoonClickerService?> = combine(
         workModeFlow,
         _shizukuServiceFlow,
+        wirelessAdbManager.serviceFlow,
         _rootGranted,
         MoonClickerAccessibilityService.instanceFlow,
-    ) { mode, shizukuSvc, rootOk, a11yInstance ->
+    ) { mode, shizukuSvc, wirelessSvc, rootOk, a11yInstance ->
         when (mode) {
             WorkMode.SHIZUKU -> shizukuSvc
+            WorkMode.WIRELESS_ADB -> wirelessSvc
             WorkMode.ROOT -> if (rootOk) rootService else null
             WorkMode.ACCESSIBILITY -> if (a11yInstance != null) accessibilityService else null
         }
@@ -129,8 +149,8 @@ class ShizukuManager(
         _access,
         serviceFlow,
         _isBinding,
-        MoonClickerAccessibilityService.instanceFlow,
-    ) { mode, access, svc, binding, a11yInstance ->
+        combine(MoonClickerAccessibilityService.instanceFlow, wirelessAdbManager.statusFlow) { a11y, wireless -> a11y to wireless },
+    ) { mode, access, svc, binding, (a11yInstance, wirelessSnap) ->
         when (mode) {
             WorkMode.SHIZUKU -> when {
                 access == ShizukuAccess.NOT_INSTALLED -> ShizukuConnectionStatus.NOT_INSTALLED
@@ -139,6 +159,12 @@ class ShizukuManager(
                 svc != null -> ShizukuConnectionStatus.CONNECTED
                 binding -> ShizukuConnectionStatus.CONNECTING
                 else -> ShizukuConnectionStatus.DISCONNECTED
+            }
+            WorkMode.WIRELESS_ADB -> when (wirelessSnap.status) {
+                WirelessAdbConnectionStatus.CONNECTED -> ShizukuConnectionStatus.CONNECTED
+                WirelessAdbConnectionStatus.CONNECTING -> ShizukuConnectionStatus.CONNECTING
+                WirelessAdbConnectionStatus.PAIRED_DISCONNECTED -> ShizukuConnectionStatus.DISCONNECTED
+                WirelessAdbConnectionStatus.UNPAIRED -> ShizukuConnectionStatus.NEED_PERMISSION
             }
             WorkMode.ROOT -> when {
                 svc != null -> ShizukuConnectionStatus.CONNECTED
@@ -201,8 +227,14 @@ class ShizukuManager(
                 WorkMode.SHIZUKU -> runCatching {
                     Shizuku.pingBinder() && _shizukuServiceFlow.value?.asBinder()?.isBinderAlive == true
                 }.getOrDefault(false)
+                WorkMode.WIRELESS_ADB -> wirelessAdbManager.isHealthy()
                 WorkMode.ROOT -> _rootGranted.value && RootMoonClickerService.isRootAvailable()
                 WorkMode.ACCESSIBILITY -> MoonClickerAccessibilityService.instance != null
+            }
+
+            override fun channelDetail(mode: WorkMode): String? = when (mode) {
+                WorkMode.WIRELESS_ADB -> wirelessAdbManager.probeDetail()
+                else -> null
             }
 
             override suspend fun reconnectChannel(mode: WorkMode): Boolean = when (mode) {
@@ -217,6 +249,11 @@ class ShizukuManager(
                         connectForRecovery()
                         withTimeoutOrNull(3.seconds) { _shizukuServiceFlow.filterNotNull().first() } != null
                     }
+                }
+                WorkMode.WIRELESS_ADB -> {
+                    val apkPath = context.applicationInfo?.sourceDir.orEmpty()
+                    if (apkPath.isBlank()) false
+                    else wirelessAdbManager.reconnectLastEndpoint(apkPath = apkPath, appPackage = context.packageName)
                 }
                 WorkMode.ROOT -> {
                     val ok = RootMoonClickerService.isRootAvailable()
@@ -318,6 +355,9 @@ class ShizukuManager(
                     else -> ShizukuAccess.NEED_PERMISSION
                 }
             }
+            WorkMode.WIRELESS_ADB -> {
+                wirelessAdbManager.refreshPairingStatus()
+            }
             WorkMode.ROOT -> checkRootAccessAsync()
             WorkMode.ACCESSIBILITY -> {
                 // Accessibility state is reactive via MoonClickerAccessibilityService.instanceFlow
@@ -329,6 +369,16 @@ class ShizukuManager(
     fun startUserService() {
         when (currentWorkMode) {
             WorkMode.SHIZUKU -> connect(startIfNotRunning = true)
+            WorkMode.WIRELESS_ADB -> {
+                if (!wirelessAdbManager.isHealthy()) {
+                    scope.launch {
+                        val apkPath = context.applicationInfo?.sourceDir.orEmpty()
+                        if (apkPath.isNotBlank()) {
+                            wirelessAdbManager.reconnectLastEndpoint(apkPath = apkPath, appPackage = context.packageName)
+                        }
+                    }
+                }
+            }
             WorkMode.ROOT -> if (!_rootGranted.value) checkRootAccessAsync()
             WorkMode.ACCESSIBILITY -> Unit
         }
@@ -346,6 +396,9 @@ class ShizukuManager(
                 } catch (e: Exception) {
                     Timber.e(e, "Failed to stop UserService")
                 }
+            }
+            WorkMode.WIRELESS_ADB -> {
+                scope.launch { wirelessAdbManager.disconnect(stopRemote = true) }
             }
             WorkMode.ROOT -> rootService.destroy()
             WorkMode.ACCESSIBILITY -> accessibilityService.destroy()
@@ -465,6 +518,7 @@ class ShizukuManager(
                 ShizukuAccess.NEED_PERMISSION -> Shizuku.requestPermission(myUid)
                 ShizukuAccess.GRANTED -> Timber.d("Already has permission")
             }
+            WorkMode.WIRELESS_ADB -> startUserService()
             WorkMode.ROOT -> checkRootAccessAsync()
             WorkMode.ACCESSIBILITY -> {
                 runCatching { context.startActivity(getAccessibilitySettingsIntent()) }

@@ -90,6 +90,14 @@
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"
         />
+        <!-- Built-in Wireless ADB bridge provider (receives IMoonClickerService binder from shell app_process) -->
+        <provider
+            android:name=".adb.WirelessAdbBinderProvider"
+            android:authorities="${applicationId}.wireless_adb_bridge"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+        />
         <!-- DownloadManager 以 setPackage 送完成通知，送件者是系統的下載程式，需 exported。 -->
         <receiver
             android:name=".update.UpdateDownloadReceiver"

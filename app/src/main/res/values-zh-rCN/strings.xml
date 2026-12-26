@@ -324,6 +324,7 @@
     <string name="settings_work_mode_section">运行模式</string>
     <string name="settings_work_mode_title">控制后端模式</string>
     <string name="settings_work_mode_shizuku">Shizuku 模式（支持虚拟屏与本机）</string>
+    <string name="settings_work_mode_wireless_adb">内置无线 ADB 模式（免 Shizuku，支持虚拟屏与本机）</string>
     <string name="settings_work_mode_root">Root 模式（su 本机控制）</string>
     <string name="settings_work_mode_accessibility">辅助功能 / 无障碍模式（免 Root 本机控制）</string>
     <string name="settings_work_mode_action_root">检测/申请 Root</string>

@@ -9,6 +9,8 @@ import com.xaxaxax.moonclicker.backend.AccessibilityHealthState
 import com.xaxaxax.moonclicker.backend.ChannelHealthSnapshot
 import com.xaxaxax.moonclicker.backend.MoonClickerAccessibilityService
 import com.xaxaxax.moonclicker.backend.RootMoonClickerService
+import com.xaxaxax.moonclicker.adb.WirelessAdbConnectionStatus
+import com.xaxaxax.moonclicker.adb.WirelessAdbStatusSnapshot
 import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.notification.BatteryThermalGuard
@@ -70,6 +72,7 @@ data class SystemHealthSnapshot(
     val isDegraded: Boolean,
     val channelHealth: ChannelHealthSnapshot,
     val shizukuStatus: ShizukuConnectionStatus,
+    val wirelessAdbStatus: WirelessAdbStatusSnapshot = WirelessAdbStatusSnapshot(),
     val rootAvailable: Boolean,
     val accessibilityState: AccessibilityHealthState,
     val accessibilityConnected: Boolean,
@@ -97,6 +100,7 @@ object SystemHealthEvaluator {
         val activeChannelReady = isModeReady(
             mode = activeMode,
             shizukuStatus = perm.shizukuStatus,
+            wirelessAdbStatus = perm.wirelessAdbStatus,
             rootAvailable = perm.rootAvailable,
             accessibilityState = input.accessibilityState,
             accessibilityConnected = perm.accessibilityConnected,
@@ -106,6 +110,7 @@ object SystemHealthEvaluator {
         if (!activeChannelReady) {
             blockers += when (activeMode) {
                 WorkMode.SHIZUKU -> formatShizukuBlocker(perm.shizukuStatus)
+                WorkMode.WIRELESS_ADB -> formatWirelessAdbBlocker(perm.wirelessAdbStatus)
                 WorkMode.ROOT -> "Root (su) 通道未就绪或未授权"
                 WorkMode.ACCESSIBILITY -> when (input.accessibilityState) {
                     AccessibilityHealthState.DISCONNECTED_ZOMBIE ->
@@ -130,6 +135,7 @@ object SystemHealthEvaluator {
             isDegraded = ch.isDegraded,
             channelHealth = ch,
             shizukuStatus = perm.shizukuStatus,
+            wirelessAdbStatus = perm.wirelessAdbStatus,
             rootAvailable = perm.rootAvailable,
             accessibilityState = input.accessibilityState,
             accessibilityConnected = perm.accessibilityConnected,
@@ -159,14 +165,27 @@ object SystemHealthEvaluator {
             "Shizuku 通道已连接（status=CONNECTED）"
     }
 
+    private fun formatWirelessAdbBlocker(status: WirelessAdbStatusSnapshot): String = when (status.status) {
+        WirelessAdbConnectionStatus.UNPAIRED ->
+            "无线 ADB 尚未配对（status=UNPAIRED，请先在开发者选项完成无线调试配对）"
+        WirelessAdbConnectionStatus.PAIRED_DISCONNECTED ->
+            "无线 ADB 已配对但未连接（status=PAIRED_DISCONNECTED${status.lastError?.let { ", $it" }.orEmpty()}）"
+        WirelessAdbConnectionStatus.CONNECTING ->
+            "无线 ADB 后台服务正在连接中（status=CONNECTING）"
+        WirelessAdbConnectionStatus.CONNECTED ->
+            "无线 ADB 通道已连接（status=CONNECTED）"
+    }
+
     private fun isModeReady(
         mode: WorkMode,
         shizukuStatus: ShizukuConnectionStatus,
+        wirelessAdbStatus: WirelessAdbStatusSnapshot,
         rootAvailable: Boolean,
         accessibilityState: AccessibilityHealthState,
         accessibilityConnected: Boolean,
     ): Boolean = when (mode) {
         WorkMode.SHIZUKU -> shizukuStatus == ShizukuConnectionStatus.CONNECTED
+        WorkMode.WIRELESS_ADB -> wirelessAdbStatus.connected && wirelessAdbStatus.status == WirelessAdbConnectionStatus.CONNECTED
         WorkMode.ROOT -> rootAvailable
         WorkMode.ACCESSIBILITY ->
             accessibilityConnected && accessibilityState == AccessibilityHealthState.CONNECTED
@@ -190,6 +209,12 @@ object SystemHealthFormatter {
         append("\n  shizuku=").append(snapshot.shizukuStatus.name)
         snapshot.channelHealth.channelStates[WorkMode.SHIZUKU]?.let {
             append(" (healthy=").append(it.healthy).append(", ").append(it.detail).append(")")
+        }
+        append("\n  wirelessAdb=").append(snapshot.wirelessAdbStatus.status.name)
+        append(" (paired=").append(snapshot.wirelessAdbStatus.paired)
+        append(", connected=").append(snapshot.wirelessAdbStatus.connected).append(")")
+        snapshot.channelHealth.channelStates[WorkMode.WIRELESS_ADB]?.let {
+            append(" [probe healthy=").append(it.healthy).append(", ").append(it.detail).append("]")
         }
         append("\n  root=").append(if (snapshot.rootAvailable) "AVAILABLE" else "UNAVAILABLE")
         snapshot.channelHealth.channelStates[WorkMode.ROOT]?.let {
@@ -245,6 +270,14 @@ object SystemHealthFormatter {
         }
         putJsonObject("channels") {
             put("shizukuStatus", snapshot.shizukuStatus.name)
+            putJsonObject("wirelessAdb") {
+                put("status", snapshot.wirelessAdbStatus.status.name)
+                put("paired", snapshot.wirelessAdbStatus.paired)
+                put("connected", snapshot.wirelessAdbStatus.connected)
+                snapshot.wirelessAdbStatus.lastHost?.let { put("lastHost", it) }
+                if (snapshot.wirelessAdbStatus.lastPort > 0) put("lastPort", snapshot.wirelessAdbStatus.lastPort)
+                snapshot.wirelessAdbStatus.lastError?.let { put("lastError", it) }
+            }
             put("rootAvailable", snapshot.rootAvailable)
             put("accessibilityState", snapshot.accessibilityState.name)
             put("accessibilityConnected", snapshot.accessibilityConnected)
@@ -343,6 +376,7 @@ class SystemHealthService @Inject constructor(
         val workMode = appSettings.workMode.value
         val shizukuStatus = shizukuManager.statusFlow.value
 
+        val wirelessAdbStatus = shizukuManager.wirelessAdbStatusFlow.value
         val permissionSnapshot = KeepAliveHealthChecker.collectSnapshot(
             context = context,
             workMode = workMode,
@@ -350,6 +384,7 @@ class SystemHealthService @Inject constructor(
             rootAvailable = rootOk,
             accessibilityConnected = accessibilityConnected,
             hasNotificationPermission = permissionManager.hasNotificationPermission.value,
+            wirelessAdbStatus = wirelessAdbStatus,
         )
 
         val powerThermal = collectPowerThermalStatus(refresh)

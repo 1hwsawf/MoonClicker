@@ -287,6 +287,7 @@ class WorkbenchMcpParityContractTest {
                 override fun currentPreferredMode(): WorkMode = WorkMode.SHIZUKU
                 override suspend fun isChannelHealthy(mode: WorkMode): Boolean = when (mode) {
                     WorkMode.SHIZUKU -> shizukuAlive
+                    WorkMode.WIRELESS_ADB -> false
                     WorkMode.ROOT -> rootAlive
                     WorkMode.ACCESSIBILITY -> true
                 }

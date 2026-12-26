@@ -162,6 +162,7 @@ private fun SettingsOverviewContent(
 
     val workModeLabel = when (uiState.workMode) {
         WorkMode.SHIZUKU -> stringResource(R.string.settings_work_mode_shizuku)
+        WorkMode.WIRELESS_ADB -> stringResource(R.string.settings_work_mode_wireless_adb)
         WorkMode.ROOT -> stringResource(R.string.settings_work_mode_root)
         WorkMode.ACCESSIBILITY -> stringResource(R.string.settings_work_mode_accessibility)
     }
@@ -447,6 +448,7 @@ fun SettingsCategoryScreen(
         onRequestWorkModeAuth = {
             when (uiState.workMode) {
                 WorkMode.SHIZUKU -> showShizukuSetup = true
+                WorkMode.WIRELESS_ADB -> viewModel.requestWorkModePermission()
                 WorkMode.ROOT -> viewModel.requestWorkModePermission()
                 WorkMode.ACCESSIBILITY -> activityResultLauncher.launch(viewModel.getAccessibilitySettingsIntent())
             }
@@ -569,6 +571,7 @@ private fun SettingsCategoryContent(
                                 val (shizukuLabel, _) = shizukuStatusAppearance(uiState.shizukuStatus)
                                 val channelSummary = when (uiState.workMode) {
                                     WorkMode.SHIZUKU -> "Shizuku：$shizukuLabel"
+                                    WorkMode.WIRELESS_ADB -> "内置无线 ADB：${if (uiState.shizukuStatus.isConnected) "已连接" else "待配对/连接"}"
                                     WorkMode.ROOT -> "Root：${if (uiState.shizukuStatus.isConnected) "已就绪" else "未授权"}"
                                     WorkMode.ACCESSIBILITY -> "无障碍：${if (uiState.shizukuStatus.isConnected) "已开启" else "未开启"}"
                                 }
@@ -576,7 +579,7 @@ private fun SettingsCategoryContent(
                                 val notifSummary = if (uiState.hasNotificationPermission) "通知已授权" else "通知未授权"
                                 val displaySummary = if (uiState.osAllowSecondaryDisplays) "副屏可用" else "副屏受限"
                                 Text(
-                                    text = "已将执行通道（Shizuku / Root / 无障碍）、悬浮窗、通知权限与电池保活统一整合到「一键权限获取与保活引导」，方便一站式完成全部授权。",
+                                    text = "已将执行通道（Shizuku / 内置无线 ADB / Root / 无障碍）、悬浮窗、通知权限与电池保活统一整合到「一键权限获取与保活引导」，方便一站式完成全部授权。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1235,6 +1238,7 @@ private fun WorkModeSettingItem(
     var dialogOpen by remember { mutableStateOf(false) }
     val options = listOf(
         WorkMode.SHIZUKU to stringResource(R.string.settings_work_mode_shizuku),
+        WorkMode.WIRELESS_ADB to stringResource(R.string.settings_work_mode_wireless_adb),
         WorkMode.ROOT to stringResource(R.string.settings_work_mode_root),
         WorkMode.ACCESSIBILITY to stringResource(R.string.settings_work_mode_accessibility),
     )

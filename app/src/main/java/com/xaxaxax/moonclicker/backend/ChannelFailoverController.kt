@@ -68,6 +68,7 @@ interface ChannelProbePort {
     suspend fun isChannelHealthy(mode: WorkMode): Boolean
     suspend fun reconnectChannel(mode: WorkMode): Boolean
     suspend fun activateChannel(mode: WorkMode)
+    fun channelDetail(mode: WorkMode): String? = null
 }
 
 /**
@@ -189,10 +190,11 @@ class ChannelFailoverController(
                 Timber.w(t, "ChannelFailoverController isChannelHealthy(%s) threw", mode.name)
                 false
             }
+            val extra = runCatching { port.channelDetail(mode) }.getOrNull()?.takeIf { it.isNotBlank() }
             states[mode] = ChannelProbeState(
                 mode = mode,
                 healthy = ok,
-                detail = if (ok) "ok" else "unhealthy",
+                detail = extra ?: if (ok) "ok" else "unhealthy",
                 lastCheckedAtMs = now,
             )
             return ok
@@ -384,9 +386,10 @@ class ChannelFailoverController(
         /** 确定性降级顺序：优先回归 preferred，其次按 SHIZUKU -> ROOT -> ACCESSIBILITY 依次尝试。 */
         fun fallbackOrderFor(current: WorkMode, preferred: WorkMode): List<WorkMode> {
             val base = when (current) {
-                WorkMode.SHIZUKU -> listOf(WorkMode.ROOT, WorkMode.ACCESSIBILITY)
-                WorkMode.ROOT -> listOf(WorkMode.SHIZUKU, WorkMode.ACCESSIBILITY)
-                WorkMode.ACCESSIBILITY -> listOf(WorkMode.SHIZUKU, WorkMode.ROOT)
+                WorkMode.SHIZUKU -> listOf(WorkMode.WIRELESS_ADB, WorkMode.ROOT, WorkMode.ACCESSIBILITY)
+                WorkMode.WIRELESS_ADB -> listOf(WorkMode.SHIZUKU, WorkMode.ROOT, WorkMode.ACCESSIBILITY)
+                WorkMode.ROOT -> listOf(WorkMode.SHIZUKU, WorkMode.WIRELESS_ADB, WorkMode.ACCESSIBILITY)
+                WorkMode.ACCESSIBILITY -> listOf(WorkMode.WIRELESS_ADB, WorkMode.SHIZUKU, WorkMode.ROOT)
             }
             return buildList {
                 if (preferred != current) add(preferred)

@@ -325,6 +325,7 @@
     <string name="settings_work_mode_section">Execution Mode</string>
     <string name="settings_work_mode_title">Privilege Backend</string>
     <string name="settings_work_mode_shizuku">Shizuku (Virtual Display &amp; Local)</string>
+    <string name="settings_work_mode_wireless_adb">Built-in Wireless ADB (No Shizuku, Virtual Display &amp; Local)</string>
     <string name="settings_work_mode_root">Root (su Local Control)</string>
     <string name="settings_work_mode_accessibility">Accessibility (No Root Local Control)</string>
     <string name="settings_work_mode_action_root">Request Root</string>

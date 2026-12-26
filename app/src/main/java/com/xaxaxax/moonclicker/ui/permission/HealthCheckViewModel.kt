@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xaxaxax.moonclicker.backend.MoonClickerAccessibilityService
 import com.xaxaxax.moonclicker.backend.RootMoonClickerService
+import com.xaxaxax.moonclicker.adb.WirelessAdbStatusSnapshot
 import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.permission.HealthFixAction
@@ -48,10 +49,11 @@ class HealthCheckViewModel @Inject constructor(
     private val baseStatus = combine(
         appSettings.workMode,
         shizukuManager.statusFlow,
+        shizukuManager.wirelessAdbStatusFlow,
         permissionManager.hasNotificationPermission,
         MoonClickerAccessibilityService.instanceFlow,
-    ) { mode, shizuku, notif, acc ->
-        BaseStatus(mode, shizuku, notif, acc != null)
+    ) { mode, shizuku, wirelessAdb, notif, acc ->
+        BaseStatus(mode, shizuku, wirelessAdb, notif, acc != null)
     }
 
     val report: StateFlow<HealthReport> = combine(
@@ -63,6 +65,7 @@ class HealthCheckViewModel @Inject constructor(
             context = context,
             workMode = base.workMode,
             shizukuStatus = base.shizukuStatus,
+            wirelessAdbStatus = base.wirelessAdbStatus,
             rootAvailable = rootOk,
             accessibilityConnected = base.accessibilityConnected,
             hasNotificationPermission = base.hasNotificationPermission,
@@ -76,6 +79,7 @@ class HealthCheckViewModel @Inject constructor(
                 context = context,
                 workMode = appSettings.workMode.value,
                 shizukuStatus = shizukuManager.statusFlow.value,
+                wirelessAdbStatus = shizukuManager.wirelessAdbStatusFlow.value,
                 rootAvailable = false,
                 accessibilityConnected = MoonClickerAccessibilityService.instance != null,
                 hasNotificationPermission = permissionManager.hasNotificationPermission.value,
@@ -121,6 +125,12 @@ class HealthCheckViewModel @Inject constructor(
                 _message.value = "正在拉起 Shizuku 后台服务..."
                 return
             }
+            HealthFixAction.CONNECT_WIRELESS_ADB -> {
+                shizukuManager.refreshAccess()
+                shizukuManager.startUserService()
+                _message.value = "正在通过内置无线 ADB 重连后台引擎..."
+                return
+            }
             else -> Unit
         }
         val launched = KeepAliveHealthChecker.launchFixAction(context, action)
@@ -136,6 +146,7 @@ class HealthCheckViewModel @Inject constructor(
     private data class BaseStatus(
         val workMode: WorkMode,
         val shizukuStatus: com.xaxaxax.moonclicker.shizuku.ShizukuConnectionStatus,
+        val wirelessAdbStatus: WirelessAdbStatusSnapshot,
         val hasNotificationPermission: Boolean,
         val accessibilityConnected: Boolean,
     )

@@ -294,9 +294,9 @@ class ScriptSession @Inject constructor(
         }
     }
 
-    /** `script.json` 說了就照它；模擬器適配模式或非 Shizuku 模式一律改跑本機實體螢幕。 */
+    /** `script.json` 說了就照它；模擬器適配模式或不支援虛擬屏的模式一律改跑本機實體螢幕。 */
     fun defaultTargetFor(script: Script): ScriptTarget {
-        if (settings.emulatorAdaptMode.value || settings.workMode.value != WorkMode.SHIZUKU) {
+        if (settings.emulatorAdaptMode.value || !settings.workMode.value.supportsVirtualDisplay) {
             return ScriptTarget.PhysicalDisplay
         }
         return script.display?.let { ScriptTarget.NewVirtual(it) } ?: ScriptTarget.PhysicalDisplay
@@ -760,7 +760,7 @@ class ScriptSession @Inject constructor(
             is ScriptTarget.PhysicalDisplay -> 0
             is ScriptTarget.ExistingVirtual -> target.displayId
             is ScriptTarget.NewVirtual -> {
-                if (settings.emulatorAdaptMode.value || settings.workMode.value != WorkMode.SHIZUKU) {
+                if (settings.emulatorAdaptMode.value || !settings.workMode.value.supportsVirtualDisplay) {
                     Timber.i("Emulator/local mode active: routing script to physical display 0")
                     0
                 } else {
