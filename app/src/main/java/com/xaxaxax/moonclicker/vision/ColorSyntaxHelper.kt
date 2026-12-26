@@ -40,6 +40,7 @@ object ColorSyntaxHelper {
             else -> s
         }
         if (hex.length != 6) return null
+        if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
         val value = hex.toIntOrNull(16) ?: return null
         return ParsedRgb(
             r = (value ushr 16) and 0xFF,
@@ -106,13 +107,14 @@ object ColorSyntaxHelper {
         tolerance: Int = 16,
     ): String {
         require(samples.isNotEmpty()) { "samples must not be empty" }
+        val safeTol = tolerance.coerceIn(0, 255)
         val (baseX, baseY, baseColor) = samples.first()
         if (samples.size == 1) {
-            return "local pt = color.find(\"${baseColor.hex0x}\", nil, { tolerance = $tolerance })"
+            return "local pt = color.find(\"${baseColor.hex0x}\", nil, { tolerance = $safeTol })"
         }
         val offsets = samples.drop(1).joinToString(",") { (x, y, rgb) ->
             "${x - baseX}|${y - baseY}|${rgb.hex0x}"
         }
-        return "local pt = color.find(\"${baseColor.hex0x}\", \"$offsets\", { tolerance = $tolerance })"
+        return "local pt = color.find(\"${baseColor.hex0x}\", \"$offsets\", { tolerance = $safeTol })"
     }
 }

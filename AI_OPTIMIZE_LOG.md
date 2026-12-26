@@ -4,6 +4,19 @@
 
 ## 已完成优化记录
 
+### 2026-12-26 10:29 (+09:00) — AUD-B38 (v1.1.124)
+- **【优先级】** P1 视觉校准持久化与图色/多尺度安全边界加固
+- **【改动摘要】** 加固 `DisplayCalibrationCoordinator`（`.tmp` 原子落盘、失败清理与 `Timber.w` 观测、新增对称 `cleanupOrphanTemps()` 并在 `clearHistory` 同步清理）、`ColorSyntaxHelper`（修复 `+12345`/`-12345` 误解析为十六进制颜色并钳制生成片段容差）、`MultiScalePlanHelper`（修复 `NaN`/`Infinity` 缩放区间导致 `coerceIn` 崩溃并防范尺寸溢出）及 `MultiColorVerifier`（增加 `32MB` 输入与 `16M` 像素上限防像素炸弹 OOM、单调时钟耗时统计）。版本递增至 `1.1.124` (`VERSION_CODE=126`)。
+- **【修改文件】**
+  - `app/src/main/java/com/xaxaxax/moonclicker/vision/DisplayCalibrationCoordinator.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/vision/ColorSyntaxHelper.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/vision/MultiScalePlanHelper.kt`
+  - `app/src/main/java/com/xaxaxax/moonclicker/vision/MultiColorVerifier.kt`
+  - `app/src/test/java/com/xaxaxax/moonclicker/vision/VisionHardeningTest.kt`
+  - `version.properties`
+  - `AUDIT_BACKLOG.md`
+  - `AI_OPTIMIZE_LOG.md`
+
 ### 2026-12-26 10:18 (+09:00) — AUD-B37 (v1.1.123)
 - **【优先级】** P1 Root 截屏有界容错与 Shizuku 取消透传防误降级加固
 - **【改动摘要】** 加固 `RootRawScreencapDecoder`/`RootScreencapEngine`（校验 `RGB_565` 展开后 `64MB` RGBA 预算、钳制熔断/探活阈值、隔离 `onModeTransition` 回调异常防丢帧）、`RootMoonClickerService`（有界 `ThreadPoolExecutor(16)` 与 `64MB` 子进程分块上限读防 OOM、强杀后有限等待防僵尸进程、`applyWmResolution` 范围校验与非有限坐标拦截）及 `ShizukuManager`（`withService` 区分外部取消与超时避免误触发故障降级、`connect` 透传取消防误清活跃引用、`stopUserService` 对称复位 `_isBinding`）。版本递增至 `1.1.123` (`VERSION_CODE=125`)。

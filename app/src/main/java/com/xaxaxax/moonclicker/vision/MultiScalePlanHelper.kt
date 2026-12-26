@@ -73,8 +73,10 @@ object MultiScalePlanHelper {
         if (config.explicitScales.isNotEmpty()) {
             config.explicitScales.forEach(::pushScale)
         } else {
-            val minS = config.minScale.coerceIn(MIN_VALID_SCALE, MAX_VALID_SCALE)
-            val maxS = config.maxScale.coerceIn(minS, MAX_VALID_SCALE)
+            val rawMin = if (config.minScale.isFinite()) config.minScale else 0.5
+            val rawMax = if (config.maxScale.isFinite()) config.maxScale else 1.5
+            val minS = rawMin.coerceIn(MIN_VALID_SCALE, MAX_VALID_SCALE)
+            val maxS = rawMax.coerceIn(minS, MAX_VALID_SCALE)
             val count = config.steps.coerceIn(1, MAX_STEPS)
             val sweep = if (count == 1 || abs(maxS - minS) < DEDUP_EPSILON) {
                 listOf((minS + maxS) * 0.5)
@@ -99,9 +101,15 @@ object MultiScalePlanHelper {
         targetHeight: Int,
         scale: Double,
     ): Pair<Int, Int>? {
+        if (templateWidth <= 0 || templateHeight <= 0 || targetWidth <= 0 || targetHeight <= 0) return null
         if (!scale.isFinite() || scale <= 0.0) return null
-        val w = (templateWidth * scale).roundToInt()
-        val h = (templateHeight * scale).roundToInt()
+        val rawW = templateWidth.toDouble() * scale
+        val rawH = templateHeight.toDouble() * scale
+        if (!rawW.isFinite() || !rawH.isFinite() || rawW > targetWidth.toDouble() + 0.5 || rawH > targetHeight.toDouble() + 0.5) {
+            return null
+        }
+        val w = rawW.roundToInt()
+        val h = rawH.roundToInt()
         if (w < MIN_TEMPLATE_SIDE_PX || h < MIN_TEMPLATE_SIDE_PX) return null
         if (w > targetWidth || h > targetHeight) return null
         return w to h

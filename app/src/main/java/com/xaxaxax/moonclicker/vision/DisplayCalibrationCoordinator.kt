@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import timber.log.Timber
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -273,7 +274,9 @@ class DisplayCalibrationCoordinator(
         val file = historyFile ?: return emptyList()
         synchronized(lock) {
             if (!file.isFile) return emptyList()
-            val lines = runCatching { file.readLines(Charsets.UTF_8) }.getOrElse { emptyList() }
+            val lines = runCatching { file.readLines(Charsets.UTF_8) }
+                .onFailure { Timber.w(it, "Failed to read calibration history from %s", file.name) }
+                .getOrElse { emptyList() }
             return lines.asReversed()
                 .mapNotNull { line ->
                     if (line.isBlank()) null
@@ -283,12 +286,26 @@ class DisplayCalibrationCoordinator(
         }
     }
 
-    /** 对称清空落盘的坐标校准历史。 */
+    /** 对称清空落盘的坐标校准历史（同步清理遗留 .tmp 临时文件）。 */
     fun clearHistory(): Boolean {
         val file = historyFile ?: return true
         synchronized(lock) {
+            cleanupOrphanTempsLocked(file)
             return !file.exists() || file.delete()
         }
+    }
+
+    /** 回收异常中断遗留的校准历史临时文件。 */
+    fun cleanupOrphanTemps(): Int {
+        val file = historyFile ?: return 0
+        synchronized(lock) {
+            return cleanupOrphanTempsLocked(file)
+        }
+    }
+
+    private fun cleanupOrphanTempsLocked(file: File): Int {
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        return if (tmp.exists() && tmp.delete()) 1 else 0
     }
 
     private fun notifyRunningScripts(event: DisplayCalibrationEvent) {
@@ -300,17 +317,27 @@ class DisplayCalibrationCoordinator(
             "${event.currentLogicalWidth}x${event.currentLogicalHeight}(rot=${event.currentRotation}, Δ=${deg}°)"
         event.notifiedScriptIds.forEach { scriptId ->
             runCatching { store.appendSystem(scriptId, "CALIBRATION", msg) }
+                .onFailure { Timber.w(it, "Failed to log calibration event for script=%s", scriptId) }
         }
     }
 
     private fun persistEventLocked(event: DisplayCalibrationEvent) {
         val file = historyFile ?: return
+        val tmp = File(file.parentFile, "${file.name}.tmp")
         runCatching {
             file.parentFile?.mkdirs()
             val existing = if (file.isFile) file.readLines(Charsets.UTF_8).filter { it.isNotBlank() } else emptyList()
             val encoded = json.encodeToString(DisplayCalibrationEvent.serializer(), event)
             val trimmed = (existing + encoded).takeLast(MAX_HISTORY_ENTRIES)
-            file.writeText(trimmed.joinToString("\n", postfix = "\n"), Charsets.UTF_8)
+            val payload = trimmed.joinToString("\n", postfix = "\n")
+            tmp.writeText(payload, Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(payload, Charsets.UTF_8)
+                tmp.delete()
+            }
+        }.onFailure { err ->
+            runCatching { tmp.delete() }
+            Timber.w(err, "Failed to persist display calibration event to %s", file.name)
         }
     }
 
@@ -322,7 +349,8 @@ class DisplayCalibrationCoordinator(
             val file = runCatching {
                 val path = context.filesDir?.path
                 if (path.isNullOrBlank()) null else File(path, HISTORY_FILENAME)
-            }.getOrNull()
+            }.onFailure { Timber.w(it, "Failed to resolve calibration history file from context") }
+                .getOrNull()
             return DisplayCalibrationCoordinator(historyFile = file, logStore = logStore)
         }
 

@@ -53,6 +53,10 @@ data class MultiColorVerifyResult(
  */
 object MultiColorVerifier {
 
+    const val MAX_PNG_BYTES: Int = 32 * 1024 * 1024
+    const val MAX_IMAGE_DIMENSION: Int = 16_384
+    const val MAX_DECODED_PIXELS: Long = 16_777_216L
+
     fun verifyPng(
         pngBytes: ByteArray,
         firstColorRaw: String,
@@ -64,6 +68,9 @@ object MultiColorVerifier {
     ): Result<MultiColorVerifyResult> {
         if (pngBytes.isEmpty()) {
             return Result.failure(IllegalArgumentException("PNG image bytes are empty"))
+        }
+        if (pngBytes.size > MAX_PNG_BYTES) {
+            return Result.failure(IllegalArgumentException("PNG image exceeds max size limit (${MAX_PNG_BYTES} bytes)"))
         }
         val baseSpec = ColorSyntaxHelper.parseColorSpec(firstColorRaw)
             ?: return Result.failure(IllegalArgumentException("Invalid firstColor syntax: $firstColorRaw"))
@@ -100,7 +107,7 @@ object MultiColorVerifier {
             Triple(pt, sdx, sdy)
         }
 
-        val startTime = System.currentTimeMillis()
+        val startNs = System.nanoTime()
         var matchedPxX: Int? = null
         var matchedPxY: Int? = null
         var matchedSamples: List<VerifiedColorSample> = emptyList()
@@ -163,7 +170,7 @@ object MultiColorVerifier {
             }
         }
 
-        val elapsed = (System.currentTimeMillis() - startTime).coerceAtLeast(0L)
+        val elapsed = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
         val logicalMatchX = matchedPxX?.let { (it / scaleX).roundToInt().coerceIn(0, logW - 1) }
         val logicalMatchY = matchedPxY?.let { (it / scaleY).roundToInt().coerceIn(0, logH - 1) }
 
@@ -214,19 +221,43 @@ object MultiColorVerifier {
     }
 
     fun decodePng(pngBytes: ByteArray): Result<DecodedRgbImage> {
+        if (pngBytes.isEmpty()) {
+            return Result.failure(IllegalArgumentException("PNG image bytes are empty"))
+        }
+        if (pngBytes.size > MAX_PNG_BYTES) {
+            return Result.failure(IllegalArgumentException("PNG image exceeds max size limit (${MAX_PNG_BYTES} bytes)"))
+        }
         val androidAttempt = runCatching { decodeWithAndroidBitmap(pngBytes) }
         if (androidAttempt.isSuccess && androidAttempt.getOrNull() != null) {
             return Result.success(androidAttempt.getOrThrow()!!)
         }
+        if (androidAttempt.exceptionOrNull() is IllegalArgumentException) {
+            return Result.failure(androidAttempt.exceptionOrNull()!!)
+        }
         return runCatching { decodeWithJvmImageIo(pngBytes) }
     }
 
+    internal fun validateDecodedDimensions(width: Int, height: Int) {
+        if (width !in 1..MAX_IMAGE_DIMENSION || height !in 1..MAX_IMAGE_DIMENSION) {
+            throw IllegalArgumentException("Invalid decoded PNG dimensions: ${width}x${height}")
+        }
+        val pixels = width.toLong() * height.toLong()
+        if (pixels <= 0L || pixels > MAX_DECODED_PIXELS) {
+            throw IllegalArgumentException("Decoded PNG pixel count ($pixels) exceeds safety limit ($MAX_DECODED_PIXELS)")
+        }
+    }
+
     private fun decodeWithAndroidBitmap(pngBytes: ByteArray): DecodedRgbImage? {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size, boundsOpts)
+        if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+            validateDecodedDimensions(boundsOpts.outWidth, boundsOpts.outHeight)
+        }
         val bmp = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size) ?: return null
         try {
             val w = bmp.width
             val h = bmp.height
-            if (w <= 0 || h <= 0) return null
+            validateDecodedDimensions(w, h)
             val pixels = IntArray(w * h)
             bmp.getPixels(pixels, 0, w, 0, 0, w, h)
             return DecodedRgbImage(w, h, pixels)
@@ -243,7 +274,7 @@ object MultiColorVerifier {
         val imgClass = img.javaClass
         val w = imgClass.getMethod("getWidth").invoke(img) as Int
         val h = imgClass.getMethod("getHeight").invoke(img) as Int
-        if (w <= 0 || h <= 0) throw IllegalArgumentException("Invalid decoded PNG dimensions: ${w}x${h}")
+        validateDecodedDimensions(w, h)
         val pixels = IntArray(w * h)
         imgClass.getMethod(
             "getRGB",
