@@ -32,8 +32,16 @@ sealed interface LuaSyntaxResult {
 object LuaSyntaxChecker {
 
     private const val MAX_NESTING_DEPTH = 200
+    internal const val MAX_SOURCE_CHARS = 8 * 1024 * 1024
+    internal const val MAX_LUA_FILE_BYTES = 8L * 1024L * 1024L
+    internal const val MAX_DIRECTORY_FILES = 500
 
     fun checkSource(source: String, fileName: String = Script.MAIN_FILE): LuaSyntaxResult {
+        if (source.length > MAX_SOURCE_CHARS) {
+            return LuaSyntaxResult.Invalid(
+                listOf(LuaSyntaxError(fileName, 1, 1, "Lua 源码体积超过安全上限（${MAX_SOURCE_CHARS} 字符）")),
+            )
+        }
         val lexer = Lexer(source, fileName)
         val tokens = try {
             lexer.tokenize()
@@ -54,6 +62,12 @@ object LuaSyntaxChecker {
                 listOf(LuaSyntaxError(displayName, 1, 1, "文件不存在")),
             )
         }
+        val size = file.length()
+        if (size > MAX_LUA_FILE_BYTES) {
+            return LuaSyntaxResult.Invalid(
+                listOf(LuaSyntaxError(displayName, 1, 1, "Lua 文件体积超过安全上限（${MAX_LUA_FILE_BYTES} 字节）")),
+            )
+        }
         val text = runCatching { file.readText(Charsets.UTF_8) }.getOrElse { err ->
             return LuaSyntaxResult.Invalid(
                 listOf(LuaSyntaxError(displayName, 1, 1, "读取文件失败: ${err.message ?: err.javaClass.simpleName}")),
@@ -63,7 +77,7 @@ object LuaSyntaxChecker {
     }
 
     /**
-     * 递归预检目录下所有 `.lua` 文件（优先检查 `main.lua`，其余按相对路径排序）。
+     * 递归预检目录下所有 `.lua` 文件（优先检查 `main.lua`，其余按相对路径排序，自动拦截越界符号链接与过量文件）。
      */
     fun checkDirectory(dir: File): LuaSyntaxResult {
         if (!dir.isDirectory) {
@@ -72,12 +86,19 @@ object LuaSyntaxChecker {
             )
         }
         val luaFiles = dir.walkTopDown()
-            .filter { it.isFile && it.name.endsWith(".lua", ignoreCase = true) }
+            .filter { it.isFile && it.name.endsWith(".lua", ignoreCase = true) && SafePath.isStrictlyInside(dir, it) }
             .sortedWith(
                 compareBy<File> { it.relativeTo(dir).invariantSeparatorsPath != Script.MAIN_FILE }
                     .thenBy { it.relativeTo(dir).invariantSeparatorsPath },
             )
+            .take(MAX_DIRECTORY_FILES + 1)
             .toList()
+
+        if (luaFiles.size > MAX_DIRECTORY_FILES) {
+            return LuaSyntaxResult.Invalid(
+                listOf(LuaSyntaxError(dir.name, 1, 1, "脚本目录内 .lua 文件数量超过安全上限（${MAX_DIRECTORY_FILES} 个）")),
+            )
+        }
 
         val errors = mutableListOf<LuaSyntaxError>()
         for (file in luaFiles) {

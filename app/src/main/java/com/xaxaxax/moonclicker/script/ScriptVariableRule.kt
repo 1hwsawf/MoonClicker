@@ -44,6 +44,11 @@ data class ScriptVariable(
 object ScriptVariableRule {
 
     private val IDENT_REGEX = Regex("""^[A-Za-z_][A-Za-z0-9_]*$""")
+    private val LUA_KEYWORDS = setOf(
+        "and", "break", "do", "else", "elseif", "end", "false", "for",
+        "function", "goto", "if", "in", "local", "nil", "not", "or",
+        "repeat", "return", "then", "true", "until", "while",
+    )
     private val RULE_COMMENT_REGEX = Regex("""^\s*--\s*@var\s+([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z]+)(.*)$""")
     private val ASSIGN_REGEX = Regex("""^(\s*(?:local\s+)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)(.+?)(\s*(?:--.*)?)$""")
     private val ATTR_REGEX = Regex("""([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"]*)"|(\S+))""")
@@ -74,9 +79,9 @@ object ScriptVariableRule {
                                 type = type,
                                 value = cleanVal,
                                 label = attrs["label"].orEmpty(),
-                                min = attrs["min"]?.toDoubleOrNull(),
-                                max = attrs["max"]?.toDoubleOrNull(),
-                                step = attrs["step"]?.toDoubleOrNull(),
+                                min = attrs["min"]?.toDoubleOrNull()?.takeIf { it.isFinite() },
+                                max = attrs["max"]?.toDoubleOrNull()?.takeIf { it.isFinite() },
+                                step = attrs["step"]?.toDoubleOrNull()?.takeIf { it.isFinite() },
                                 options = attrs["options"]
                                     ?.split(",")
                                     ?.map { it.trim() }
@@ -98,7 +103,7 @@ object ScriptVariableRule {
                     val name = assignMatch.groupValues[2]
                     val rawVal = assignMatch.groupValues[4].trim()
                     val inferred = inferSimpleLiteral(rawVal)
-                    if (inferred != null && seen.add(name)) {
+                    if (inferred != null && name !in LUA_KEYWORDS && seen.add(name)) {
                         result.add(
                             ScriptVariable(
                                 name = name,
@@ -180,7 +185,7 @@ object ScriptVariableRule {
         val name = extractQuotedField(entryBody, "name")
             ?: extractQuotedField(entryBody, "key")
             ?: return null
-        if (!IDENT_REGEX.matches(name)) return null
+        if (!IDENT_REGEX.matches(name) || name in LUA_KEYWORDS) return null
         val typeToken = extractQuotedField(entryBody, "type") ?: "string"
         val type = VarRuleType.fromToken(typeToken)
         val label = extractQuotedField(entryBody, "label").orEmpty()
@@ -191,7 +196,8 @@ object ScriptVariableRule {
         val rawDefault = extractDefaultField(entryBody)
         val value = when (type) {
             VarRuleType.BOOLEAN -> if (rawDefault.equals("true", ignoreCase = true)) "true" else "false"
-            VarRuleType.NUMBER -> rawDefault.toDoubleOrNull()?.let { formatNumber(it) } ?: (min?.let { formatNumber(it) } ?: "0")
+            VarRuleType.NUMBER -> rawDefault.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { formatNumber(it) }
+                ?: (min?.let { formatNumber(it) } ?: "0")
             VarRuleType.SELECT -> {
                 val unquoted = unquoteLuaValue(rawDefault, VarRuleType.SELECT)
                 if (unquoted.isNotEmpty()) unquoted else options.firstOrNull().orEmpty()
@@ -219,7 +225,7 @@ object ScriptVariableRule {
 
     private fun extractNumberField(text: String, key: String): Double? {
         val r = Regex("""\b$key\s*=\s*(-?\d+(?:\.\d+)?)""")
-        return r.find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+        return r.find(text)?.groupValues?.get(1)?.toDoubleOrNull()?.takeIf { it.isFinite() }
     }
 
     private fun extractDefaultField(text: String): String {
@@ -242,14 +248,20 @@ object ScriptVariableRule {
         if (!IDENT_REGEX.matches(v.name)) {
             return "变量名「${v.name}」不合法，仅允许字母、数字和下划线且不能以数字开头"
         }
+        if (v.name in LUA_KEYWORDS) {
+            return "变量名「${v.name}」是 Lua 保留关键字，不能作为变量名"
+        }
         return when (v.type) {
             VarRuleType.NUMBER -> {
                 val num = v.value.toDoubleOrNull()
                     ?: return "变量「${v.name}」必须为有效数字"
-                if (v.min != null && num < v.min) {
+                if (!num.isFinite()) {
+                    return "变量「${v.name}」必须为有限数字（不支持 NaN 或 Infinity）"
+                }
+                if (v.min != null && v.min.isFinite() && num < v.min) {
                     return "变量「${v.name}」不能小于 ${formatNumber(v.min)}"
                 }
-                if (v.max != null && num > v.max) {
+                if (v.max != null && v.max.isFinite() && num > v.max) {
                     return "变量「${v.name}」不能大于 ${formatNumber(v.max)}"
                 }
                 null
@@ -401,37 +413,51 @@ object ScriptVariableRule {
         return null
     }
 
+    private fun sanitizeCommentAttr(raw: String): String =
+        raw.replace('\r', ' ')
+            .replace('\n', ' ')
+            .replace("\"", "'")
+            .filter { it.code >= 0x20 && it.code != 0x7F }
+
     fun formatRuleComment(v: ScriptVariable): String = buildString {
         append("-- @var ").append(v.name).append(' ').append(v.type.token)
         if (v.type == VarRuleType.NUMBER) {
-            v.min?.let { append(" min=").append(formatNumber(it)) }
-            v.max?.let { append(" max=").append(formatNumber(it)) }
-            v.step?.let { append(" step=").append(formatNumber(it)) }
+            v.min?.takeIf { it.isFinite() }?.let { append(" min=").append(formatNumber(it)) }
+            v.max?.takeIf { it.isFinite() }?.let { append(" max=").append(formatNumber(it)) }
+            v.step?.takeIf { it.isFinite() }?.let { append(" step=").append(formatNumber(it)) }
         }
         if (v.type == VarRuleType.SELECT && v.options.isNotEmpty()) {
-            append(" options=\"").append(v.options.joinToString(",")).append('"')
+            val safeOptions = v.options.map { sanitizeCommentAttr(it).replace(",", " ") }
+                .filter { it.isNotBlank() }
+            if (safeOptions.isNotEmpty()) {
+                append(" options=\"").append(safeOptions.joinToString(",")).append('"')
+            }
         }
-        if (v.label.isNotBlank()) {
-            append(" label=\"").append(v.label.replace("\"", "'")).append('"')
+        val safeLabel = sanitizeCommentAttr(v.label)
+        if (safeLabel.isNotBlank()) {
+            append(" label=\"").append(safeLabel).append('"')
         }
     }
 
     fun formatLuaLiteral(v: ScriptVariable): String = when (v.type) {
         VarRuleType.NUMBER -> {
             val d = v.value.toDoubleOrNull()
-            if (d != null) formatNumber(d) else "0"
+            if (d != null && d.isFinite()) formatNumber(d) else "0"
         }
         VarRuleType.BOOLEAN -> if (v.value == "true") "true" else "false"
         VarRuleType.STRING, VarRuleType.SELECT -> {
             val escaped = v.value
                 .replace("\\", "\\\\")
                 .replace("\"", "\\\"")
+                .replace("\r", "\\r")
                 .replace("\n", "\\n")
+                .replace("\u0000", "\\0")
             "\"$escaped\""
         }
     }
 
     fun formatNumber(d: Double): String {
+        if (!d.isFinite()) return "0"
         val asLong = d.toLong()
         return if (d == asLong.toDouble()) asLong.toString() else d.toString()
     }
@@ -449,7 +475,8 @@ object ScriptVariableRule {
 
     private fun inferSimpleLiteral(raw: String): Pair<VarRuleType, String>? {
         if (raw == "true" || raw == "false") return VarRuleType.BOOLEAN to raw
-        if (raw.toDoubleOrNull() != null) return VarRuleType.NUMBER to raw
+        val parsedNum = raw.toDoubleOrNull()
+        if (parsedNum != null && parsedNum.isFinite()) return VarRuleType.NUMBER to raw
         if ((raw.startsWith("\"") && raw.endsWith("\"") && raw.length >= 2) ||
             (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2)
         ) {
@@ -461,10 +488,31 @@ object ScriptVariableRule {
     private fun unquoteLuaValue(raw: String, type: VarRuleType): String {
         if (type == VarRuleType.NUMBER || type == VarRuleType.BOOLEAN) return raw
         if (raw.length >= 2 && ((raw.startsWith("\"") && raw.endsWith("\"")) || (raw.startsWith("'") && raw.endsWith("'")))) {
-            return raw.substring(1, raw.length - 1)
-                .replace("\\n", "\n")
-                .replace("\\\"", "\"")
-                .replace("\\\\", "\\")
+            val inner = raw.substring(1, raw.length - 1)
+            val sb = StringBuilder(inner.length)
+            var idx = 0
+            while (idx < inner.length) {
+                val ch = inner[idx]
+                if (ch == '\\' && idx + 1 < inner.length) {
+                    when (val next = inner[idx + 1]) {
+                        'n' -> sb.append('\n')
+                        'r' -> sb.append('\r')
+                        't' -> sb.append('\t')
+                        '0' -> sb.append('\u0000')
+                        '"' -> sb.append('"')
+                        '\'' -> sb.append('\'')
+                        '\\' -> sb.append('\\')
+                        else -> {
+                            sb.append('\\').append(next)
+                        }
+                    }
+                    idx += 2
+                } else {
+                    sb.append(ch)
+                    idx++
+                }
+            }
+            return sb.toString()
         }
         return raw
     }

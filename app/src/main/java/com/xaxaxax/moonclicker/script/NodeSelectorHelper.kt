@@ -1,7 +1,14 @@
 package com.xaxaxax.moonclicker.script
 
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import timber.log.Timber
 
 /**
  * 与 Lua `node.*` 模块同构的 Kotlin 节点树解析与链式查询器：
@@ -33,9 +40,11 @@ data class UiNodeSnapshot(
 ) {
     fun clickableParent(): UiNodeSnapshot? {
         var cur: UiNodeSnapshot? = this
-        while (cur != null) {
+        var steps = 0
+        while (cur != null && steps < NodeSelectorHelper.MAX_PARSE_DEPTH + 2) {
             if (cur.clickable) return cur
             cur = cur.parent
+            steps++
         }
         return null
     }
@@ -57,38 +66,71 @@ data class NodeQuery(
 
 object NodeSelectorHelper {
 
+    internal const val MAX_PARSE_DEPTH = 128
+    internal const val MAX_TOTAL_NODES = 10_000
+
+    private val jsonParser = Json { isLenient = true }
+
+    private class ParseBudget(var remaining: Int = MAX_TOTAL_NODES)
+
     fun parseWindowsJson(json: String): List<UiNodeSnapshot> {
         val trimmed = json.trim()
         if (trimmed.isEmpty() || trimmed == "[]") return emptyList()
-        val arr = JSONArray(trimmed)
+        val arr = runCatching { jsonParser.parseToJsonElement(trimmed) as? JsonArray }.getOrElse { err ->
+            Timber.w(err, "Failed to parse accessibility windows JSON (length=%d)", trimmed.length)
+            return emptyList()
+        } ?: return emptyList()
+        val budget = ParseBudget()
         val roots = mutableListOf<UiNodeSnapshot>()
-        for (i in 0 until arr.length()) {
-            val win = arr.optJSONObject(i) ?: continue
-            val pkg = win.optString("package", "").ifEmpty { null }
-            val rootObj = win.optJSONObject("root") ?: continue
-            roots += parseNode(rootObj, pkg, parent = null, depth = 0, indexInParent = 1)
+        for (element in arr) {
+            if (budget.remaining <= 0) break
+            val win = element as? JsonObject ?: continue
+            val pkg = win.optStringOrNull("package")?.ifEmpty { null }
+            val rootObj = win["root"] as? JsonObject ?: continue
+            parseNode(rootObj, pkg, parent = null, depth = 0, indexInParent = 1, budget = budget)?.let {
+                roots += it
+            }
         }
         return roots
     }
 
+    private fun JsonObject.optStringOrNull(key: String): String? {
+        val el = this[key] ?: return null
+        if (el is JsonNull) return null
+        return (el as? JsonPrimitive)?.contentOrNull
+    }
+
+    private fun JsonObject.optInt(key: String, defaultValue: Int): Int {
+        val el = this[key] as? JsonPrimitive ?: return defaultValue
+        return el.intOrNull ?: defaultValue
+    }
+
+    private fun JsonObject.optBoolean(key: String, defaultValue: Boolean): Boolean {
+        val el = this[key] as? JsonPrimitive ?: return defaultValue
+        return el.booleanOrNull ?: defaultValue
+    }
+
     private fun parseNode(
-        obj: JSONObject,
+        obj: JsonObject,
         pkg: String?,
         parent: UiNodeSnapshot?,
         depth: Int,
         indexInParent: Int,
-    ): UiNodeSnapshot {
+        budget: ParseBudget,
+    ): UiNodeSnapshot? {
+        if (depth > MAX_PARSE_DEPTH || budget.remaining <= 0) return null
+        budget.remaining--
         val x = obj.optInt("x", 0)
         val y = obj.optInt("y", 0)
         val w = obj.optInt("w", 0)
         val h = obj.optInt("h", 0)
-        val childrenArr = obj.optJSONArray("children")
+        val childrenArr = obj["children"] as? JsonArray
         val childList = mutableListOf<UiNodeSnapshot>()
         val node = UiNodeSnapshot(
-            text = if (obj.has("text") && !obj.isNull("text")) obj.optString("text") else null,
-            desc = if (obj.has("desc") && !obj.isNull("desc")) obj.optString("desc") else null,
-            id = if (obj.has("id") && !obj.isNull("id")) obj.optString("id") else null,
-            className = if (obj.has("class") && !obj.isNull("class")) obj.optString("class") else null,
+            text = obj.optStringOrNull("text"),
+            desc = obj.optStringOrNull("desc"),
+            id = obj.optStringOrNull("id"),
+            className = obj.optStringOrNull("class"),
             packageName = pkg,
             x = x,
             y = y,
@@ -108,10 +150,18 @@ object NodeSelectorHelper {
             children = childList,
             parent = parent,
         )
-        if (childrenArr != null) {
-            for (i in 0 until childrenArr.length()) {
-                val childObj = childrenArr.optJSONObject(i) ?: continue
-                childList += parseNode(childObj, pkg, parent = node, depth = depth + 1, indexInParent = i + 1)
+        if (childrenArr != null && depth < MAX_PARSE_DEPTH) {
+            for (i in childrenArr.indices) {
+                if (budget.remaining <= 0) break
+                val childObj = childrenArr[i] as? JsonObject ?: continue
+                parseNode(
+                    obj = childObj,
+                    pkg = pkg,
+                    parent = node,
+                    depth = depth + 1,
+                    indexInParent = i + 1,
+                    budget = budget,
+                )?.let { childList += it }
             }
         }
         return node
@@ -136,11 +186,15 @@ object NodeSelectorHelper {
         if (query.visible != null && node.visible != query.visible) return false
         val bounds = query.boundsInside
         if (bounds != null && bounds.size == 4) {
-            val bx = bounds[0]
-            val by = bounds[1]
-            val bw = bounds[2]
-            val bh = bounds[3]
-            if (node.x < bx || node.y < by || node.x + node.w > bx + bw || node.y + node.h > by + bh) {
+            val bx = bounds[0].toLong()
+            val by = bounds[1].toLong()
+            val bw = bounds[2].toLong()
+            val bh = bounds[3].toLong()
+            if (node.x.toLong() < bx ||
+                node.y.toLong() < by ||
+                node.x.toLong() + node.w.toLong() > bx + bw ||
+                node.y.toLong() + node.h.toLong() > by + bh
+            ) {
                 return false
             }
         }
@@ -149,26 +203,35 @@ object NodeSelectorHelper {
 
     fun findAll(roots: List<UiNodeSnapshot>, query: NodeQuery): List<UiNodeSnapshot> {
         val out = mutableListOf<UiNodeSnapshot>()
-        fun walk(n: UiNodeSnapshot) {
-            if (matches(n, query)) out += n
-            n.children.forEach(::walk)
+        val stack = ArrayDeque<UiNodeSnapshot>()
+        for (i in roots.indices.reversed()) {
+            stack.addLast(roots[i])
         }
-        roots.forEach(::walk)
+        var visited = 0
+        while (stack.isNotEmpty() && visited < MAX_TOTAL_NODES) {
+            val n = stack.removeLast()
+            visited++
+            if (matches(n, query)) out += n
+            for (i in n.children.indices.reversed()) {
+                stack.addLast(n.children[i])
+            }
+        }
         return out
     }
 
     fun findOne(roots: List<UiNodeSnapshot>, query: NodeQuery): UiNodeSnapshot? {
-        fun walk(n: UiNodeSnapshot): UiNodeSnapshot? {
-            if (matches(n, query)) return n
-            for (c in n.children) {
-                val hit = walk(c)
-                if (hit != null) return hit
-            }
-            return null
+        val stack = ArrayDeque<UiNodeSnapshot>()
+        for (i in roots.indices.reversed()) {
+            stack.addLast(roots[i])
         }
-        for (r in roots) {
-            val hit = walk(r)
-            if (hit != null) return hit
+        var visited = 0
+        while (stack.isNotEmpty() && visited < MAX_TOTAL_NODES) {
+            val n = stack.removeLast()
+            visited++
+            if (matches(n, query)) return n
+            for (i in n.children.indices.reversed()) {
+                stack.addLast(n.children[i])
+            }
         }
         return null
     }

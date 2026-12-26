@@ -1389,3 +1389,8 @@
 - **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B44）
 - **【改动摘要】** 加固 `ScriptRunHistoryStore`（规范化锁键消除读写与恢复/回收竞态、钳制 `maxRecordsPerScript >= 1`、`4MB` 读盘上限防 OOM、`AtomicLong` 原子修订号、`SafePath.resolve`）、`ScriptOrganizationStore`（`addTag`/`removeTag` 锁内原子化防并发丢标签、控制字符清洗、`2MB` 读盘上限、`cleanupOrphanTemps()`）、`PersistentLogStore`（规范化锁键、非正数参数钳制、CRLF 与 `8192` 字符单行截断、`RandomAccessFile` 尾部有界读防 OOM）、`ScriptLogExporter`（`maxFiles >= 1` 钳制、失败清理 `.tmp` 与 `Timber.w` 观测、头部 CRLF 清洗）及 `PngCropper`（`Long` 防 ROI 整数溢出、`32MB` 上限与 PNG IHDR/`inJustDecodeBounds` `16M` 像素炸弹前置阻断），新增 `ScriptStoresAndCropperHardeningTest` 契约单测。版本递增至 `1.1.130` (`VERSION_CODE=132`)。
 - **【修改文件】** `ScriptRunHistoryStore.kt`、`ScriptOrganizationStore.kt`、`PersistentLogStore.kt`、`ScriptLogExporter.kt`、`PngCropper.kt`、`ScriptStoresAndCropperHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.131 (2026-12-26) — AUD-B45：变量规则防代码注入、节点选择器防栈溢出与语法预检安全边界加固
+- **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B45）
+- **【改动摘要】** 加固 `ScriptVariableRule`（拦截 Lua 保留关键字与 `NaN`/`Infinity`、清洗 `-- @var` 规则注释 `label`/`options` 换行与控制字符防代码注入、补齐 `\r`/`\u0000` 转义并修复 `unquoteLuaValue` 单趟反转义顺序缺陷）、`NodeSelectorHelper`（损坏 JSON 安全降级与 `Timber.w`、`MAX_PARSE_DEPTH=128`/`MAX_TOTAL_NODES=10000` 预算、迭代式 DFS `findAll`/`findOne`、`clickableParent` 防环及 `boundsInside` `Long` 防溢出）及 `LuaSyntaxChecker`（`8MB` 源码/文件上限、`500` 文件上限与 `SafePath.isStrictlyInside` 越界符号链接过滤），新增 `ScriptParsingAndSelectorHardeningTest` 契约单测。版本递增至 `1.1.131` (`VERSION_CODE=133`)。
+- **【修改文件】** `ScriptVariableRule.kt`、`NodeSelectorHelper.kt`、`LuaSyntaxChecker.kt`、`ScriptParsingAndSelectorHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`
