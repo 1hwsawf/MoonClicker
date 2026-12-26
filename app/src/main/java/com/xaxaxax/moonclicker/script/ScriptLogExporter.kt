@@ -1,6 +1,7 @@
 package com.xaxaxax.moonclicker.script
 
 import android.content.Context
+import timber.log.Timber
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -12,36 +13,58 @@ import java.util.Locale
  */
 class ScriptLogExporter(
     private val logsDir: File,
-    private val maxFiles: Int = DEFAULT_MAX_FILES,
+    maxFiles: Int = DEFAULT_MAX_FILES,
 ) {
+    private val safeMaxFiles: Int = maxFiles.coerceAtLeast(1)
+
     fun exportToFile(
         scriptName: String,
         scriptId: String,
         lines: List<String>,
         nowMs: Long = System.currentTimeMillis(),
-    ): File? = runCatching {
-        if (!logsDir.exists()) logsDir.mkdirs()
-        val safeName = sanitizeName(scriptName.ifBlank { scriptId })
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
-        val outFile = File(logsDir, "${safeName}_${stamp}.log")
-        val content = formatExportText(scriptName, scriptId, lines, nowMs)
-        val tmp = File(logsDir, "${outFile.name}.tmp")
-        tmp.writeText(content, Charsets.UTF_8)
-        if (!tmp.renameTo(outFile)) {
-            outFile.writeText(content, Charsets.UTF_8)
-            tmp.delete()
-        }
-        outFile.setLastModified(nowMs)
-        pruneOldFiles()
-        outFile
-    }.getOrNull()
+    ): File? {
+        var tmp: File? = null
+        return runCatching {
+            if (!logsDir.exists()) logsDir.mkdirs()
+            val safeName = sanitizeName(scriptName.ifBlank { scriptId })
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
+            val outFile = SafePath.resolve(logsDir, "${safeName}_${stamp}.log") ?: throw IllegalArgumentException("Invalid export path")
+            val content = formatExportText(scriptName, scriptId, lines, nowMs)
+            val tmpFile = File(logsDir, "${outFile.name}.tmp")
+            tmp = tmpFile
+            tmpFile.writeText(content, Charsets.UTF_8)
+            if (!tmpFile.renameTo(outFile)) {
+                outFile.writeText(content, Charsets.UTF_8)
+                tmpFile.delete()
+            }
+            outFile.setLastModified(nowMs)
+            pruneOldFiles()
+            outFile
+        }.onFailure { err ->
+            tmp?.delete()
+            Timber.w(err, "Failed to export script log for %s", scriptId)
+        }.getOrNull()
+    }
+
+    /** 清理导出中断遗留的 `*.tmp` 临时文件，返回清理个数。 */
+    fun cleanupOrphanTemps(): Int {
+        if (!logsDir.isDirectory) return 0
+        var removed = 0
+        logsDir.listFiles { f -> f.isFile && f.name.endsWith(".tmp") }
+            .orEmpty()
+            .forEach { tmp ->
+                if (tmp.delete()) removed++
+            }
+        return removed
+    }
 
     private fun pruneOldFiles() {
+        cleanupOrphanTemps()
         val files = logsDir.listFiles { f -> f.isFile && f.name.endsWith(".log") }
             ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
             ?: return
-        if (files.size > maxFiles) {
-            files.drop(maxFiles).forEach { it.delete() }
+        if (files.size > safeMaxFiles) {
+            files.drop(safeMaxFiles).forEach { it.delete() }
         }
     }
 
@@ -67,8 +90,10 @@ class ScriptLogExporter(
             nowMs: Long = System.currentTimeMillis(),
         ): String = buildString {
             val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(nowMs))
+            val safeHeaderName = scriptName.ifBlank { scriptId }.replace('\r', ' ').replace('\n', ' ')
+            val safeHeaderId = scriptId.replace('\r', ' ').replace('\n', ' ')
             appendLine("=== MoonClicker Script Log ===")
-            appendLine("Script: ${scriptName.ifBlank { scriptId }} ($scriptId)")
+            appendLine("Script: $safeHeaderName ($safeHeaderId)")
             appendLine("ExportedAt: $ts")
             appendLine("Lines: ${lines.size}")
             appendLine("==============================")

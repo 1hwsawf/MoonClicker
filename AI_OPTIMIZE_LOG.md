@@ -1384,3 +1384,8 @@
 - **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B43）
 - **【改动摘要】** 加固 `KeepAliveHealthChecker`（新增 `HealthFixAction.CONNECT_SHIZUKU`，区分 6 种 `ShizukuConnectionStatus` 消除按需待命 `DISCONNECTED` 误报缺失、小米/HyperOS 指引补充「USB 调试（安全设置）」与 Shizuku 自启动提示、`collectSnapshot` 系统查询 `runCatching` + `Timber.w` 防 OEM 异常、`launchFixAction` 失败日志）、`HealthCheckViewModel`（响应 `CONNECT_SHIZUKU` 主动拉起服务、修复 `initialValue` 工作模式硬编码、`refresh()` 透传 `CancellationException`）、`PermissionManager`（系统设置与权限查询异常防护）及 `SystemHealthEvaluator`（按状态输出精准 Shizuku 阻塞原因），补齐 `PermissionHealthHardeningTest` 契约单测。版本递增至 `1.1.129` (`VERSION_CODE=131`)。
 - **【修改文件】** `KeepAliveHealthChecker.kt`、`HealthCheckViewModel.kt`、`PermissionManager.kt`、`SystemHealthService.kt`、`PermissionHealthHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.130 (2026-12-26) — AUD-B44：运行历史/分组标签/持久化日志/日志导出与 PNG 裁图并发、有界读与防像素炸弹加固
+- **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B44）
+- **【改动摘要】** 加固 `ScriptRunHistoryStore`（规范化锁键消除读写与恢复/回收竞态、钳制 `maxRecordsPerScript >= 1`、`4MB` 读盘上限防 OOM、`AtomicLong` 原子修订号、`SafePath.resolve`）、`ScriptOrganizationStore`（`addTag`/`removeTag` 锁内原子化防并发丢标签、控制字符清洗、`2MB` 读盘上限、`cleanupOrphanTemps()`）、`PersistentLogStore`（规范化锁键、非正数参数钳制、CRLF 与 `8192` 字符单行截断、`RandomAccessFile` 尾部有界读防 OOM）、`ScriptLogExporter`（`maxFiles >= 1` 钳制、失败清理 `.tmp` 与 `Timber.w` 观测、头部 CRLF 清洗）及 `PngCropper`（`Long` 防 ROI 整数溢出、`32MB` 上限与 PNG IHDR/`inJustDecodeBounds` `16M` 像素炸弹前置阻断），新增 `ScriptStoresAndCropperHardeningTest` 契约单测。版本递增至 `1.1.130` (`VERSION_CODE=132`)。
+- **【修改文件】** `ScriptRunHistoryStore.kt`、`ScriptOrganizationStore.kt`、`PersistentLogStore.kt`、`ScriptLogExporter.kt`、`PngCropper.kt`、`ScriptStoresAndCropperHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`

@@ -50,11 +50,22 @@ class ScriptOrganizationStore private constructor(
     private val _entries = MutableStateFlow(loadLocked())
     val entries: StateFlow<Map<String, ScriptOrganizationEntry>> = _entries.asStateFlow()
 
-    /** 从磁盘重新加载分组与置顶数据（用于整机备份恢复后立即刷新内存态）。 */
+    /** 从磁盘重新加载分组与置顶数据（用于整机备份恢复后立即刷新内存态），同时回收遗留临时文件。 */
     fun reload() {
         synchronized(lock) {
+            cleanupOrphanTempsLocked()
             _entries.value = loadLocked()
         }
+    }
+
+    /** 清理异常中断遗留的 `script_organization.json.tmp` 临时文件，返回清理个数。 */
+    fun cleanupOrphanTemps(): Int = synchronized(lock) {
+        cleanupOrphanTempsLocked()
+    }
+
+    private fun cleanupOrphanTempsLocked(): Int {
+        val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
+        return if (tmp.isFile && tmp.delete()) 1 else 0
     }
 
     fun getEntry(scriptId: String): ScriptOrganizationEntry =
@@ -93,15 +104,30 @@ class ScriptOrganizationStore private constructor(
         return normalized
     }
 
+    /** 在互斥锁内原子追加标签，消除并发 addTag 读改写丢标签竞态。 */
     fun addTag(scriptId: String, rawTag: String): List<String> {
-        val current = getEntry(scriptId).tags
-        return setTags(scriptId, current + rawTag)
+        if (scriptId.isBlank()) return emptyList()
+        var result = emptyList<String>()
+        mutate(scriptId) { current ->
+            val normalized = normalizeTags(current.tags + rawTag)
+            result = normalized
+            current.copy(tags = normalized)
+        }
+        return result
     }
 
+    /** 在互斥锁内原子移除标签，消除并发 removeTag 读改写竞态。 */
     fun removeTag(scriptId: String, rawTag: String): List<String> {
-        val target = rawTag.trim()
-        val current = getEntry(scriptId).tags
-        return setTags(scriptId, current.filterNot { it.equals(target, ignoreCase = true) })
+        if (scriptId.isBlank()) return emptyList()
+        val target = stripControlChars(rawTag).trim()
+        var result = emptyList<String>()
+        mutate(scriptId) { current ->
+            val filtered = current.tags.filterNot { it.equals(target, ignoreCase = true) }
+            val normalized = normalizeTags(filtered)
+            result = normalized
+            current.copy(tags = normalized)
+        }
+        return result
     }
 
     fun removeScript(scriptId: String): Boolean {
@@ -149,6 +175,15 @@ class ScriptOrganizationStore private constructor(
 
     private fun loadLocked(): Map<String, ScriptOrganizationEntry> {
         if (!storageFile.isFile) return emptyMap()
+        val length = storageFile.length()
+        if (length > MAX_STORAGE_FILE_BYTES) {
+            Timber.w(
+                "script_organization.json exceeds %d bytes (%d bytes); falling back to empty",
+                MAX_STORAGE_FILE_BYTES,
+                length,
+            )
+            return emptyMap()
+        }
         return runCatching {
             val text = storageFile.readText(Charsets.UTF_8)
             if (text.isBlank()) return emptyMap()
@@ -179,14 +214,18 @@ class ScriptOrganizationStore private constructor(
         const val FILE_NAME = "script_organization.json"
         const val MAX_TAGS_PER_SCRIPT = 10
         const val MAX_TAG_LENGTH = 24
+        internal const val MAX_STORAGE_FILE_BYTES = 2L * 1024L * 1024L
 
         fun forFile(file: File): ScriptOrganizationStore = ScriptOrganizationStore(file)
+
+        private fun stripControlChars(raw: String): String =
+            raw.filter { ch -> ch == '\t' || ch == '\n' || ch == '\r' || (ch.code >= 0x20 && ch.code != 0x7F) }
 
         fun normalizeTags(rawTags: List<String>): List<String> {
             val seen = HashSet<String>()
             val out = ArrayList<String>()
             for (raw in rawTags) {
-                val cleaned = raw.trim().replace(Regex("\\s+"), " ").take(MAX_TAG_LENGTH)
+                val cleaned = stripControlChars(raw).trim().replace(Regex("\\s+"), " ").take(MAX_TAG_LENGTH)
                 if (cleaned.isEmpty()) continue
                 val key = cleaned.lowercase()
                 if (seen.add(key)) {

@@ -15,6 +15,20 @@ import kotlin.math.roundToInt
  */
 object PngCropper {
 
+    internal const val MAX_PNG_BYTES: Int = 32 * 1024 * 1024
+    internal const val MAX_DECODED_PIXELS: Long = 16_777_216L // 4096 x 4096
+
+    private val PNG_SIGNATURE = byteArrayOf(
+        0x89.toByte(),
+        0x50,
+        0x4E,
+        0x47,
+        0x0D,
+        0x0A,
+        0x1A,
+        0x0A,
+    )
+
     fun cropLogicalRoi(
         fullPng: ByteArray,
         logicalWidth: Int,
@@ -24,13 +38,20 @@ object PngCropper {
         if (fullPng.isEmpty()) {
             return Result.failure(IllegalArgumentException("Screenshot PNG is empty"))
         }
+        if (fullPng.size > MAX_PNG_BYTES) {
+            return Result.failure(
+                IllegalArgumentException("Screenshot PNG exceeds max allowed size ($MAX_PNG_BYTES bytes): ${fullPng.size}"),
+            )
+        }
         if (logicalWidth <= 0 || logicalHeight <= 0) {
             return Result.failure(IllegalArgumentException("Invalid logical display size: ${logicalWidth}x${logicalHeight}"))
         }
         if (roi.x < 0 || roi.y < 0 || roi.w <= 0 || roi.h <= 0) {
             return Result.failure(IllegalArgumentException("Invalid ROI: $roi"))
         }
-        if (roi.x + roi.w > logicalWidth || roi.y + roi.h > logicalHeight) {
+        if (roi.x.toLong() + roi.w.toLong() > logicalWidth.toLong() ||
+            roi.y.toLong() + roi.h.toLong() > logicalHeight.toLong()
+        ) {
             return Result.failure(
                 IllegalArgumentException(
                     "ROI (${roi.x},${roi.y},${roi.w}x${roi.h}) exceeds display bounds (${logicalWidth}x${logicalHeight})",
@@ -38,13 +59,55 @@ object PngCropper {
             )
         }
 
+        val headerCheck = checkPngIhdrPixelBudget(fullPng)
+        if (headerCheck != null) {
+            return Result.failure(headerCheck)
+        }
+
         val androidAttempt = runCatching { cropWithAndroidBitmap(fullPng, logicalWidth, logicalHeight, roi) }
         if (androidAttempt.isSuccess && androidAttempt.getOrNull() != null) {
             return Result.success(androidAttempt.getOrThrow()!!)
         }
+        val androidError = androidAttempt.exceptionOrNull()
+        if (androidError is IllegalArgumentException) {
+            return Result.failure(androidError)
+        }
 
         return runCatching { cropWithJvmImageIo(fullPng, logicalWidth, logicalHeight, roi) }
     }
+
+    /** 若输入为标准 PNG，在真正分配像素缓冲前校验 IHDR 声明的像素总数，防止像素炸弹 OOM。 */
+    internal fun checkPngIhdrPixelBudget(bytes: ByteArray): IllegalArgumentException? {
+        if (bytes.size < 24) return null
+        for (i in PNG_SIGNATURE.indices) {
+            if (bytes[i] != PNG_SIGNATURE[i]) return null
+        }
+        if (bytes[12] != 'I'.code.toByte() ||
+            bytes[13] != 'H'.code.toByte() ||
+            bytes[14] != 'D'.code.toByte() ||
+            bytes[15] != 'R'.code.toByte()
+        ) {
+            return null
+        }
+        val width = readBigEndianInt(bytes, 16)
+        val height = readBigEndianInt(bytes, 20)
+        if (width <= 0 || height <= 0) {
+            return IllegalArgumentException("Invalid PNG IHDR dimensions: ${width}x${height}")
+        }
+        val pixels = width.toLong() * height.toLong()
+        if (pixels > MAX_DECODED_PIXELS) {
+            return IllegalArgumentException(
+                "PNG dimensions ${width}x${height} ($pixels pixels) exceed safety budget ($MAX_DECODED_PIXELS)",
+            )
+        }
+        return null
+    }
+
+    private fun readBigEndianInt(bytes: ByteArray, offset: Int): Int =
+        ((bytes[offset].toInt() and 0xFF) shl 24) or
+            ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
+            ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
+            (bytes[offset + 3].toInt() and 0xFF)
 
     private fun cropWithAndroidBitmap(
         fullPng: ByteArray,
@@ -52,6 +115,16 @@ object PngCropper {
         logicalHeight: Int,
         roi: TemplateRoi,
     ): ByteArray? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(fullPng, 0, fullPng.size, bounds)
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            val pixels = bounds.outWidth.toLong() * bounds.outHeight.toLong()
+            if (pixels > MAX_DECODED_PIXELS) {
+                throw IllegalArgumentException(
+                    "Decoded image ${bounds.outWidth}x${bounds.outHeight} exceeds safety budget ($MAX_DECODED_PIXELS)",
+                )
+            }
+        }
         val src = BitmapFactory.decodeByteArray(fullPng, 0, fullPng.size) ?: return null
         try {
             val (px, py, pw, ph) = mapRoiToPixels(src.width, src.height, logicalWidth, logicalHeight, roi)
@@ -83,6 +156,10 @@ object PngCropper {
         val imgClass = bufferedImage.javaClass
         val imgW = imgClass.getMethod("getWidth").invoke(bufferedImage) as Int
         val imgH = imgClass.getMethod("getHeight").invoke(bufferedImage) as Int
+        val pixels = imgW.toLong() * imgH.toLong()
+        if (imgW <= 0 || imgH <= 0 || pixels > MAX_DECODED_PIXELS) {
+            throw IllegalArgumentException("Decoded image ${imgW}x${imgH} exceeds safety budget ($MAX_DECODED_PIXELS)")
+        }
         val (px, py, pw, ph) = mapRoiToPixels(imgW, imgH, logicalWidth, logicalHeight, roi)
         val subImage = imgClass.getMethod(
             "getSubimage",

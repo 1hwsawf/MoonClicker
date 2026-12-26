@@ -87,13 +87,15 @@ data class ScriptRunStats(
 @Singleton
 class ScriptRunHistoryStore private constructor(
     private val historyDir: File,
-    private val maxRecordsPerScript: Int,
+    maxRecordsPerScript: Int,
 ) {
     @Inject
     constructor(@ApplicationContext context: Context) : this(
         historyDir = File(context.getExternalFilesDir(null) ?: context.filesDir, HISTORY_DIR),
         maxRecordsPerScript = DEFAULT_MAX_RECORDS,
     )
+
+    private val safeMaxRecords: Int = maxRecordsPerScript.coerceAtLeast(1)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -102,17 +104,22 @@ class ScriptRunHistoryStore private constructor(
 
     private val locks = ConcurrentHashMap<String, Any>()
     private val runSeq = AtomicLong(0L)
+    private val revisionSeq = AtomicLong(0L)
     private val revision = MutableStateFlow(0L)
 
-    private fun lockFor(scriptId: String): Any = locks.computeIfAbsent(scriptId) { Any() }
+    /** 按规范化后的磁盘文件名键控锁，确保按原始 scriptId 与按文件名扫描的路径共享同一互斥锁。 */
+    private fun lockFor(scriptIdOrSafeName: String): Any {
+        val normalizedKey = ScriptLogExporter.sanitizeName(scriptIdOrSafeName)
+        return locks.computeIfAbsent(normalizedKey) { Any() }
+    }
 
     private fun fileFor(scriptId: String): File {
         val safe = ScriptLogExporter.sanitizeName(scriptId)
-        return File(historyDir, "$safe.json")
+        return SafePath.resolve(historyDir, "$safe.json") ?: File(historyDir, "script.json")
     }
 
     private fun notifyChanged() {
-        revision.value = revision.value + 1L
+        revision.value = revisionSeq.incrementAndGet()
     }
 
     /** 记录脚本启动（初始状态为 [RunExitReason.RUNNING]）。 */
@@ -139,7 +146,7 @@ class ScriptRunHistoryStore private constructor(
         synchronized(lockFor(scriptId)) {
             val current = readRecordsLocked(scriptId).toMutableList()
             current.add(record)
-            writeRecordsLocked(scriptId, current.takeLast(maxRecordsPerScript))
+            writeRecordsLocked(scriptId, current.takeLast(safeMaxRecords))
         }
         notifyChanged()
         return record
@@ -168,7 +175,7 @@ class ScriptRunHistoryStore private constructor(
                 errorSummary = errorSummary?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_ERROR_SUMMARY_CHARS),
             )
             current[idx] = finished
-            writeRecordsLocked(scriptId, current.takeLast(maxRecordsPerScript))
+            writeRecordsLocked(scriptId, current.takeLast(safeMaxRecords))
             updatedRecord = finished
         }
         notifyChanged()
@@ -200,7 +207,7 @@ class ScriptRunHistoryStore private constructor(
         synchronized(lockFor(scriptId)) {
             val current = readRecordsLocked(scriptId).toMutableList()
             current.add(record)
-            writeRecordsLocked(scriptId, current.takeLast(maxRecordsPerScript))
+            writeRecordsLocked(scriptId, current.takeLast(safeMaxRecords))
         }
         notifyChanged()
         return record
@@ -234,7 +241,7 @@ class ScriptRunHistoryStore private constructor(
                     }
                 }
                 if (changed) {
-                    writeFileLocked(file, records.takeLast(maxRecordsPerScript))
+                    writeFileLocked(file, records.takeLast(safeMaxRecords))
                 }
             }
         }
@@ -288,7 +295,7 @@ class ScriptRunHistoryStore private constructor(
         exitReasonFilter: RunExitReason? = null,
     ): List<ScriptRunRecord> {
         if (scriptId.isBlank()) return emptyList()
-        val safeLimit = limit.coerceIn(1, maxRecordsPerScript)
+        val safeLimit = limit.coerceIn(1, safeMaxRecords)
         val all = synchronized(lockFor(scriptId)) { readRecordsLocked(scriptId) }
         val filtered = if (exitReasonFilter == null) all else all.filter { it.exitReason == exitReasonFilter }
         return filtered.asReversed().take(safeLimit)
@@ -350,6 +357,16 @@ class ScriptRunHistoryStore private constructor(
 
     private fun readFileLocked(file: File): List<ScriptRunRecord> {
         if (!file.isFile) return emptyList()
+        val length = file.length()
+        if (length > MAX_HISTORY_FILE_BYTES) {
+            Timber.w(
+                "Script run history file exceeds %d bytes (%d bytes), ignoring to prevent OOM: %s",
+                MAX_HISTORY_FILE_BYTES,
+                length,
+                file.absolutePath,
+            )
+            return emptyList()
+        }
         return runCatching {
             val raw = file.readText(Charsets.UTF_8)
             if (raw.isBlank()) emptyList() else json.decodeFromString<List<ScriptRunRecord>>(raw)
@@ -383,6 +400,7 @@ class ScriptRunHistoryStore private constructor(
         const val DEFAULT_MAX_RECORDS = 200
         const val DEFAULT_READ_LIMIT = 50
         private const val MAX_ERROR_SUMMARY_CHARS = 300
+        internal const val MAX_HISTORY_FILE_BYTES = 4L * 1024L * 1024L
 
         fun forDirectory(
             historyDir: File,
