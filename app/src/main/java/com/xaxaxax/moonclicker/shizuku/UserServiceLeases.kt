@@ -3,6 +3,8 @@ package com.xaxaxax.moonclicker.shizuku
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.Closeable
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 「現在有人要用 UserService」的計數。持有租約期間服務不會被自動停止（見 [UserServiceAutoStopper]）。
@@ -31,6 +33,24 @@ class UserServiceLeases {
         synchronized(lock) {
             check(_count.value > 0) { "release() without a matching acquire()" }
             _count.value--
+        }
+    }
+
+    /** 容錯釋放：若目前已有租約則遞減並回傳 true，否則回傳 false（不拋例外）。 */
+    fun tryRelease(): Boolean = synchronized(lock) {
+        if (_count.value <= 0) return false
+        _count.value--
+        true
+    }
+
+    /** 取得冪等可關閉的租約句柄，重複呼叫 `close()` 不會觸發雙重釋放例外。 */
+    fun acquireHandle(): Closeable {
+        acquire()
+        val released = AtomicBoolean(false)
+        return Closeable {
+            if (released.compareAndSet(false, true)) {
+                release()
+            }
         }
     }
 

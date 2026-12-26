@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.io.Closeable
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -33,8 +35,10 @@ class UserServiceAutoStopper(
     private val stop: () -> Unit,
     grace: Duration = USER_SERVICE_IDLE_GRACE,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
-) {
-    /** 與 App 生命週期等長，不需要取消。dispatcher 只為了測試能控制時間。 */
+) : Closeable {
+    private val effectiveGrace: Duration = if (grace.isNegative()) Duration.ZERO else grace
+
+    /** 支援對稱 [close] 取消觀察協程，避免測試或重建場景協程洩漏。 */
     private val scope = CoroutineScope(dispatcher + SupervisorJob())
 
     init {
@@ -45,10 +49,15 @@ class UserServiceAutoStopper(
                 .distinctUntilChanged()
                 .collectLatest { service ->
                     if (service == null) return@collectLatest
-                    delay(grace)
+                    delay(effectiveGrace)
                     tryStop(service)
                 }
         }
+    }
+
+    /** 對稱停止閒置自動關閉觀察協程（冪等）。 */
+    override fun close() {
+        scope.cancel()
     }
 
     private fun tryStop(service: IMoonClickerService) {
@@ -59,7 +68,11 @@ class UserServiceAutoStopper(
         if (busy) return
 
         // 查詢期間若有人取過租約（可能剛建立了 VD），這次查詢的結果就不算數。
-        val stopped = leases.runIfIdleSince(since, stop)
+        // 隔離 stop() 回呼異常，避免單次停止失敗導致自動停止協程永久死亡。
+        val stopped = leases.runIfIdleSince(since) {
+            runCatching { stop() }
+                .onFailure { Timber.w(it, "UserServiceAutoStopper: stop callback failed") }
+        }
         if (stopped) Timber.d("UserService idle, stopped")
     }
 }

@@ -13,6 +13,20 @@ import com.xaxaxax.moonclicker.Workaround
 import dev.rikka.tools.refine.Refine
 import timber.log.Timber
 
+/**
+ * 纯 JVM 可测的包名与 `startActivity` 返回码校验工具：
+ * - 拦截空白、含空白/控制字符或非法的 Android 包名；
+ * - 统一兼容 `START_SUCCESS(0)` 及正数非错误返回码与负数框架错误码。
+ */
+object ActivityLaunchValidator {
+    private val PACKAGE_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
+
+    fun isValidPackageName(packageName: String?): Boolean =
+        !packageName.isNullOrEmpty() && packageName.length <= 256 && PACKAGE_REGEX.matches(packageName)
+
+    fun isStartResultSuccess(result: Int): Boolean = result >= 0
+}
+
 /** 在指定的虛擬顯示上啟動（或搬移）一個已安裝 app。 */
 internal class ActivityLauncher(
     private val packageManager: PackageManager,
@@ -30,6 +44,10 @@ internal class ActivityLauncher(
      *   讀這個 flag：app 已經有 task（例如開在主螢幕）時沿用那個 task，最近使用畫面照舊列出它。
      */
     fun launchInDisplay(packageName: String, displayId: Int, excludeFromRecents: Boolean): Boolean {
+        if (!ActivityLaunchValidator.isValidPackageName(packageName)) {
+            Timber.w("launchInDisplay: rejected invalid packageName='%s'", packageName)
+            return false
+        }
         if (displayId != Display.DEFAULT_DISPLAY &&
             !packageManager.hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS)
         ) {
@@ -127,18 +145,18 @@ internal class ActivityLauncher(
         }
 
     private fun checkStartActivityResult(result: Int, intent: Intent) {
-        if (result >= 1) return  // ActivityManager.START_SUCCESS and other non-error codes
+        if (ActivityLaunchValidator.isStartResultSuccess(result)) return
         when (result) {
-            -1, -2 -> throw ActivityNotFoundException(
+            -1, -2, -91, -92 -> throw ActivityNotFoundException(
                 "No Activity found to handle $intent"
             )
 
-            -4 -> throw SecurityException(
+            -4, -96 -> throw SecurityException(
                 "Not allowed to start activity $intent"
             )
 
-            -5 -> throw IllegalArgumentException(
-                "PendingIntent is not an activity"
+            -5, -95 -> throw IllegalArgumentException(
+                "Target is not an activity: $intent"
             )
 
             -6 -> throw RuntimeException(
@@ -149,7 +167,7 @@ internal class ActivityLauncher(
                 "Starting under voice control not allowed for: $intent"
             )
 
-            else -> if (result < 0) throw RuntimeException(
+            else -> throw RuntimeException(
                 "Unknown error code $result when starting $intent"
             )
         }
