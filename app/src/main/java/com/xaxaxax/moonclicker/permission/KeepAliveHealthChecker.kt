@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.shizuku.ShizukuConnectionStatus
+import timber.log.Timber
 
 enum class HealthStatus {
     OK,
@@ -19,6 +20,7 @@ enum class HealthStatus {
 
 enum class HealthFixAction {
     OPEN_SHIZUKU_GUIDE,
+    CONNECT_SHIZUKU,
     REQUEST_ROOT,
     OPEN_ACCESSIBILITY_SETTINGS,
     OPEN_OVERLAY_SETTINGS,
@@ -72,15 +74,31 @@ object KeepAliveHealthChecker {
         accessibilityConnected: Boolean,
         hasNotificationPermission: Boolean,
     ): HealthSnapshot {
-        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val ignoringBattery = powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
-        val notifEnabled = hasNotificationPermission && NotificationManagerCompat.from(context).areNotificationsEnabled()
+        val ignoringBattery = runCatching {
+            val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
+        }.onFailure { err ->
+            Timber.w(err, "Failed to query battery optimization whitelist status")
+        }.getOrDefault(false)
+
+        val notifEnabled = hasNotificationPermission && runCatching {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }.onFailure { err ->
+            Timber.w(err, "Failed to query NotificationManagerCompat.areNotificationsEnabled")
+        }.getOrDefault(false)
+
+        val overlayGranted = runCatching {
+            Settings.canDrawOverlays(context)
+        }.onFailure { err ->
+            Timber.w(err, "Failed to query Settings.canDrawOverlays")
+        }.getOrDefault(false)
+
         return HealthSnapshot(
             workMode = workMode,
             shizukuStatus = shizukuStatus,
             rootAvailable = rootAvailable,
             accessibilityConnected = accessibilityConnected,
-            hasOverlayPermission = Settings.canDrawOverlays(context),
+            hasOverlayPermission = overlayGranted,
             hasNotificationPermission = notifEnabled,
             isIgnoringBatteryOptimizations = ignoringBattery,
             manufacturer = Build.MANUFACTURER.orEmpty(),
@@ -93,20 +111,7 @@ object KeepAliveHealthChecker {
         // 1. 当前工作模式对应的核心执行通道（必选，权重最高）
         when (snapshot.workMode) {
             WorkMode.SHIZUKU -> {
-                val ok = snapshot.shizukuStatus == ShizukuConnectionStatus.CONNECTED
-                items += HealthCheckItem(
-                    id = "channel_shizuku",
-                    title = "Shizuku 核心通道",
-                    subtitle = if (ok) {
-                        "Shizuku 已连接，支持虚拟屏与静默触控注入"
-                    } else {
-                        "当前模式为 Shizuku，但服务未连接或未授权"
-                    },
-                    status = if (ok) HealthStatus.OK else HealthStatus.MISSING,
-                    required = true,
-                    actionLabel = if (ok) null else "去配置",
-                    fixAction = if (ok) null else HealthFixAction.OPEN_SHIZUKU_GUIDE,
-                )
+                items += evaluateShizukuChannel(snapshot.shizukuStatus)
             }
             WorkMode.ROOT -> {
                 val ok = snapshot.rootAvailable
@@ -204,7 +209,7 @@ object KeepAliveHealthChecker {
             )
         }
 
-        // 计算加权健康分：必选项各占 30 分，可选项按剩余权重均分
+        // 计算加权健康分：必选项共占 60 分，可选项按剩余 40 分均分
         val requiredItems = items.filter { it.required }
         val optionalItems = items.filterNot { it.required }
         val requiredWeight = 60.0
@@ -240,12 +245,70 @@ object KeepAliveHealthChecker {
         )
     }
 
+    private fun evaluateShizukuChannel(status: ShizukuConnectionStatus): HealthCheckItem =
+        when (status) {
+            ShizukuConnectionStatus.CONNECTED -> HealthCheckItem(
+                id = "channel_shizuku",
+                title = "Shizuku 核心通道",
+                subtitle = "Shizuku 已连接，支持虚拟屏与静默触控注入",
+                status = HealthStatus.OK,
+                required = true,
+                actionLabel = null,
+                fixAction = null,
+            )
+            ShizukuConnectionStatus.CONNECTING -> HealthCheckItem(
+                id = "channel_shizuku",
+                title = "Shizuku 核心通道",
+                subtitle = "正在拉起并连接 Shizuku 后台服务，请稍候...",
+                status = HealthStatus.WARNING,
+                required = true,
+                actionLabel = null,
+                fixAction = null,
+            )
+            ShizukuConnectionStatus.DISCONNECTED -> HealthCheckItem(
+                id = "channel_shizuku",
+                title = "Shizuku 核心通道",
+                subtitle = "Shizuku 已授权待命（按需启动），可点此立即拉起后台服务",
+                status = HealthStatus.WARNING,
+                required = true,
+                actionLabel = "立即连接",
+                fixAction = HealthFixAction.CONNECT_SHIZUKU,
+            )
+            ShizukuConnectionStatus.NEED_PERMISSION -> HealthCheckItem(
+                id = "channel_shizuku",
+                title = "Shizuku 核心通道",
+                subtitle = "Shizuku 运行中但尚未对本应用授权",
+                status = HealthStatus.MISSING,
+                required = true,
+                actionLabel = "去授权",
+                fixAction = HealthFixAction.OPEN_SHIZUKU_GUIDE,
+            )
+            ShizukuConnectionStatus.NOT_RUNNING -> HealthCheckItem(
+                id = "channel_shizuku",
+                title = "Shizuku 核心通道",
+                subtitle = "已安装 Shizuku，但服务尚未启动（请通过无线调试或 ADB 启动）",
+                status = HealthStatus.MISSING,
+                required = true,
+                actionLabel = "去启动",
+                fixAction = HealthFixAction.OPEN_SHIZUKU_GUIDE,
+            )
+            ShizukuConnectionStatus.NOT_INSTALLED -> HealthCheckItem(
+                id = "channel_shizuku",
+                title = "Shizuku 核心通道",
+                subtitle = "当前模式为 Shizuku，但设备尚未安装 Shizuku",
+                status = HealthStatus.MISSING,
+                required = true,
+                actionLabel = "去配置",
+                fixAction = HealthFixAction.OPEN_SHIZUKU_GUIDE,
+            )
+        }
+
     fun resolveOemKeepAliveGuide(manufacturer: String): Pair<String, String> {
         val brand = manufacturer.trim().lowercase()
         return when {
             brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco") ->
                 "小米 / HyperOS 保活建议" to
-                    "1. 应用详情 -> 省电策略设为「无限制」；2. 开启「自启动」；3. 最近任务界面下拉锁定本应用卡片。"
+                    "1. 开发者选项开启「USB 调试（安全设置）」；2. 本应用与 Shizuku 省电策略均设为「无限制」并开启「自启动」；3. 最近任务界面下拉锁定卡片。"
             brand.contains("huawei") || brand.contains("honor") ->
                 "华为 / 荣耀 保活建议" to
                     "1. 应用启动管理中关闭「自动管理」，手动开启允许自启动、关联启动与后台活动；2. 电池优化设为不允许。"
@@ -293,13 +356,19 @@ object KeepAliveHealthChecker {
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")),
             )
             HealthFixAction.OPEN_SHIZUKU_GUIDE,
+            HealthFixAction.CONNECT_SHIZUKU,
             HealthFixAction.REQUEST_ROOT -> emptyList()
         }
 
         for (intent in candidates) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val ok = runCatching { context.startActivity(intent) }.isSuccess
+            val ok = runCatching { context.startActivity(intent) }
+                .onFailure { err -> Timber.d(err, "Candidate fix intent failed for %s", action.name) }
+                .isSuccess
             if (ok) return true
+        }
+        if (candidates.isNotEmpty()) {
+            Timber.w("All %d candidate intents failed for HealthFixAction.%s", candidates.size, action.name)
         }
         return false
     }

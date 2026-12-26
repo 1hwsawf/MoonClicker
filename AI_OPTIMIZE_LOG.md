@@ -1379,3 +1379,8 @@
   3. `ScriptArchive.kt` & `AtomicScriptTransaction.kt`：`sanitizeId` 剥离 Unix/Windows 路径与大小写 `.zip`、`readMeta`/`verifyStagingScriptDir`/`recoverInterruptedTransactions` 体积上限保护及 `moveOrCopyDir` 失败清理。
   4. 新增 `ScriptArchiveAndSnapshotHardeningTest.kt` 覆盖符号链接隔离、分块对比、调度回调异常隔离、控制字符拦截与超大元数据/日志防护。
 - **验证**：`scripts/verify_gates.sh` 四道质量门禁（含 Gate 4 `.so` 完整性校验）全通过。
+
+## v1.1.129 (2026-12-26) — AUD-B43：Shizuku 体检状态精细化诊断、一键直连与权限系统查询异常防护
+- **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B43）
+- **【改动摘要】** 加固 `KeepAliveHealthChecker`（新增 `HealthFixAction.CONNECT_SHIZUKU`，区分 6 种 `ShizukuConnectionStatus` 消除按需待命 `DISCONNECTED` 误报缺失、小米/HyperOS 指引补充「USB 调试（安全设置）」与 Shizuku 自启动提示、`collectSnapshot` 系统查询 `runCatching` + `Timber.w` 防 OEM 异常、`launchFixAction` 失败日志）、`HealthCheckViewModel`（响应 `CONNECT_SHIZUKU` 主动拉起服务、修复 `initialValue` 工作模式硬编码、`refresh()` 透传 `CancellationException`）、`PermissionManager`（系统设置与权限查询异常防护）及 `SystemHealthEvaluator`（按状态输出精准 Shizuku 阻塞原因），补齐 `PermissionHealthHardeningTest` 契约单测。版本递增至 `1.1.129` (`VERSION_CODE=131`)。
+- **【修改文件】** `KeepAliveHealthChecker.kt`、`HealthCheckViewModel.kt`、`PermissionManager.kt`、`SystemHealthService.kt`、`PermissionHealthHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`

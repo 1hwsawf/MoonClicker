@@ -13,6 +13,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -38,8 +39,8 @@ class PermissionManager @Inject constructor(
         _hasLocalNetworkPermission.value = getHasLocalNetworkPermission()
     }
 
-    fun getHasNotificationPermission(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    fun getHasNotificationPermission(): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS,
@@ -47,24 +48,29 @@ class PermissionManager @Inject constructor(
         } else {
             NotificationManagerCompat.from(context).areNotificationsEnabled()
         }
-    }
+    }.onFailure { err ->
+        Timber.w(err, "Failed to query notification permission state")
+    }.getOrDefault(false)
 
-    fun getHasLocalNetworkPermission(): Boolean {
-        return if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.BAKLAVA) {
+    fun getHasLocalNetworkPermission(): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.BAKLAVA) {
             true
-        }
-        else {
+        } else {
             context.checkSelfPermission(
                 PERMISSION_ACCESS_LOCAL_NETWORK,
             ) == PackageManager.PERMISSION_GRANTED
         }
-    }
+    }.onFailure { err ->
+        Timber.w(err, "Failed to query ACCESS_LOCAL_NETWORK permission state")
+    }.getOrDefault(false)
 
-    private fun getOsAllowSecondaryDisplays(): Boolean {
-        return context.packageManager.hasSystemFeature(
+    private fun getOsAllowSecondaryDisplays(): Boolean = runCatching {
+        context.packageManager.hasSystemFeature(
             PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS,
         )
-    }
+    }.onFailure { err ->
+        Timber.w(err, "Failed to query FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS")
+    }.getOrDefault(false)
 
     fun getNotificationSettingsIntent(): Intent {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

@@ -105,7 +105,7 @@ object SystemHealthEvaluator {
         val blockers = mutableListOf<String>()
         if (!activeChannelReady) {
             blockers += when (activeMode) {
-                WorkMode.SHIZUKU -> "Shizuku 通道未就绪（status=${perm.shizukuStatus.name}）"
+                WorkMode.SHIZUKU -> formatShizukuBlocker(perm.shizukuStatus)
                 WorkMode.ROOT -> "Root (su) 通道未就绪或未授权"
                 WorkMode.ACCESSIBILITY -> when (input.accessibilityState) {
                     AccessibilityHealthState.DISCONNECTED_ZOMBIE ->
@@ -142,6 +142,21 @@ object SystemHealthEvaluator {
             blockingIssues = blockers,
             collectedAtMs = input.collectedAtMs,
         )
+    }
+
+    private fun formatShizukuBlocker(status: ShizukuConnectionStatus): String = when (status) {
+        ShizukuConnectionStatus.DISCONNECTED ->
+            "Shizuku 已授权待命但后台服务尚未连接（status=DISCONNECTED，运行脚本或点击立即连接将自动拉起）"
+        ShizukuConnectionStatus.CONNECTING ->
+            "Shizuku 后台服务正在连接中（status=CONNECTING）"
+        ShizukuConnectionStatus.NEED_PERMISSION ->
+            "Shizuku 尚未对本应用授权（status=NEED_PERMISSION）"
+        ShizukuConnectionStatus.NOT_RUNNING ->
+            "Shizuku 服务尚未启动（status=NOT_RUNNING）"
+        ShizukuConnectionStatus.NOT_INSTALLED ->
+            "设备尚未安装 Shizuku（status=NOT_INSTALLED）"
+        ShizukuConnectionStatus.CONNECTED ->
+            "Shizuku 通道已连接（status=CONNECTED）"
     }
 
     private fun isModeReady(

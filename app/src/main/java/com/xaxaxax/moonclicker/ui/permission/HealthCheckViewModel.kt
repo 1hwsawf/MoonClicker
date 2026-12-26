@@ -15,6 +15,7 @@ import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import jakarta.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import timber.log.Timber
 
 @HiltViewModel
 class HealthCheckViewModel @Inject constructor(
@@ -72,7 +74,7 @@ class HealthCheckViewModel @Inject constructor(
         initialValue = KeepAliveHealthChecker.evaluate(
             KeepAliveHealthChecker.collectSnapshot(
                 context = context,
-                workMode = WorkMode.SHIZUKU,
+                workMode = appSettings.workMode.value,
                 shizukuStatus = shizukuManager.statusFlow.value,
                 rootAvailable = false,
                 accessibilityConnected = MoonClickerAccessibilityService.instance != null,
@@ -92,7 +94,11 @@ class HealthCheckViewModel @Inject constructor(
                 permissionManager.refreshPermissions()
                 shizukuManager.refreshAccess()
                 val hasRoot = withContext(Dispatchers.IO) {
-                    runCatching { RootMoonClickerService.isRootAvailable() }.getOrDefault(false)
+                    runCatching { RootMoonClickerService.isRootAvailable() }.getOrElse { err ->
+                        if (err is CancellationException) throw err
+                        Timber.w(err, "Failed to probe root availability in HealthCheckViewModel")
+                        false
+                    }
                 }
                 rootAvailable.value = hasRoot
                 refreshTick.value = System.currentTimeMillis()
@@ -103,10 +109,19 @@ class HealthCheckViewModel @Inject constructor(
     }
 
     fun executeFix(action: HealthFixAction) {
-        if (action == HealthFixAction.REQUEST_ROOT) {
-            refresh()
-            _message.value = "已重新检测 Root 权限状态"
-            return
+        when (action) {
+            HealthFixAction.REQUEST_ROOT -> {
+                refresh()
+                _message.value = "已重新检测 Root 权限状态"
+                return
+            }
+            HealthFixAction.CONNECT_SHIZUKU -> {
+                shizukuManager.refreshAccess()
+                shizukuManager.startUserService()
+                _message.value = "正在拉起 Shizuku 后台服务..."
+                return
+            }
+            else -> Unit
         }
         val launched = KeepAliveHealthChecker.launchFixAction(context, action)
         if (!launched) {
