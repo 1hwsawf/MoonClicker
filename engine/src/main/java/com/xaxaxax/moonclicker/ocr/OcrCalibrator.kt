@@ -19,26 +19,51 @@ object OcrCalibrator {
 
     val CANDIDATES = listOf(1, 2, 4)
     private const val REPEATS = 3
+    private const val MAX_THREADS = 16
 
-    /** 依 [candidates] 的順序回傳每一種的結果；超過 CPU 核心數的略過。 */
+    /** 過濾非正數與超過 CPU 核心數/安全上限的候選執行緒數並保序去重。 */
+    fun selectCandidateThreads(candidates: List<Int>, availableCores: Int): List<Int> {
+        val cap = availableCores.coerceIn(1, MAX_THREADS)
+        return candidates.asSequence()
+            .filter { it in 1..cap }
+            .distinct()
+            .toList()
+    }
+
+    /** 計算有限且非負耗時樣本的中位數；若無有效樣本回傳 null。 */
+    fun medianMillisOrNull(samples: List<Double>): Double? {
+        val valid = samples.filter { it.isFinite() && it >= 0.0 }.sorted()
+        if (valid.isEmpty()) return null
+        return valid[valid.size / 2]
+    }
+
+    /** 依 [candidates] 的順序回傳每一種的結果；非正數或超過 CPU 核心數的略過。 */
     suspend fun measure(packDir: File, candidates: List<Int> = CANDIDATES): List<OcrCalibration> =
         withContext(Dispatchers.Default) {
-            val cores = Runtime.getRuntime().availableProcessors()
-            candidates.filter { it <= cores }.map { threads ->
+            val validCandidates = selectCandidateThreads(candidates, Runtime.getRuntime().availableProcessors())
+            validCandidates.mapNotNull { threads ->
                 currentCoroutineContext().ensureActive()
                 val handle = OcrNative.nativeCreate(packDir.absolutePath, threads)
+                if (handle == 0L) {
+                    throw IllegalStateException("Failed to initialize native OCR engine for threads=$threads")
+                }
                 try {
                     OcrNative.nativeTimeDummyInference(handle)
                     val times = List(REPEATS) {
                         currentCoroutineContext().ensureActive()
                         OcrNative.nativeTimeDummyInference(handle)
                     }
-                    OcrCalibration(threads, times.sorted()[REPEATS / 2])
+                    val median = medianMillisOrNull(times) ?: return@mapNotNull null
+                    OcrCalibration(threads, median)
                 } finally {
                     OcrNative.nativeDestroy(handle)
                 }
             }
         }
 
-    fun fastest(results: List<OcrCalibration>): Int? = results.minByOrNull { it.millis }?.threads
+    /** 挑選有效結果中耗時最短的執行緒數，過濾非正執行緒數與 NaN/Infinity/負耗時。 */
+    fun fastest(results: List<OcrCalibration>): Int? = results
+        .filter { it.threads in 1..MAX_THREADS && it.millis.isFinite() && it.millis >= 0.0 }
+        .minByOrNull { it.millis }
+        ?.threads
 }

@@ -26,9 +26,19 @@ class DisplaySink(
     private var service: IMoonClickerService? = null
     private var closed = false
 
-    /** 已經關掉、已經掛上、或服務端拒絕時回 false。binder 呼叫本身的例外照常拋出。 */
+    val isClosed: Boolean
+        @Synchronized get() = closed
+
+    val isAttached: Boolean
+        @Synchronized get() = !closed && service != null
+
+    /** 已經關掉、已經掛上、非法 displayId、或服務端拒絕時回 false。binder 呼叫本身的例外照常拋出。 */
     @Synchronized
     fun attach(service: IMoonClickerService): Boolean {
+        if (displayId < 0) {
+            Timber.w("DisplaySink.attach rejected invalid displayId=%d", displayId)
+            return false
+        }
         if (closed || this.service != null) return false
         if (!service.attachDisplaySink(displayId, surface, token)) return false
         this.service = service

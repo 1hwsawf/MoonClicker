@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import timber.log.Timber
 import javax.inject.Inject
 
 /** [ShizukuSetupDialog] 的狀態與動作；對話框出現在多個畫面，引導邏輯只在這裡寫一份。 */
@@ -24,15 +25,36 @@ class ShizukuSetupViewModel @Inject constructor(
         .map { it.toSetupStep() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, shizukuManager.status.toSetupStep())
 
-    fun install() = context.startActivity(shizukuManager.getInstallShizukuIntent())
+    fun install() {
+        runCatching {
+            context.startActivity(shizukuManager.getInstallShizukuIntent())
+        }.onFailure {
+            Timber.w(it, "Failed to launch Shizuku install intent")
+        }
+    }
 
     /** 找不到啟動入口代表 manager 已經不在了，重查讓引導退回安裝那一步。 */
     fun openShizuku() {
         val intent = shizukuManager.getLaunchShizukuIntent()
-        if (intent == null) shizukuManager.refreshAccess() else context.startActivity(intent)
+        if (intent == null) {
+            shizukuManager.refreshAccess()
+            return
+        }
+        runCatching {
+            context.startActivity(intent)
+        }.onFailure {
+            Timber.w(it, "Failed to launch Shizuku app; refreshing status")
+            shizukuManager.refreshAccess()
+        }
     }
 
-    fun requestPermission() = shizukuManager.requestPermission()
+    fun requestPermission() {
+        runCatching {
+            shizukuManager.requestPermission()
+        }.onFailure {
+            Timber.w(it, "Failed to request Shizuku permission")
+        }
+    }
 }
 
 internal fun ShizukuConnectionStatus.toSetupStep(): ShizukuSetupStep = when (this) {

@@ -11,6 +11,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import timber.log.Timber
 import javax.inject.Inject
 
 /**
@@ -37,13 +38,21 @@ class AboutViewModel @Inject constructor(
     }
 
     fun refreshCrashLogs() {
-        _crashLogs.value = crashLogManager.listCrashLogs()
+        _crashLogs.value = runCatching { crashLogManager.listCrashLogs() }
+            .onFailure { Timber.w(it, "AboutViewModel failed to list crash logs") }
+            .getOrDefault(emptyList())
     }
 
-    fun readCrashLog(fileName: String): String? = crashLogManager.readCrashLog(fileName)
+    fun readCrashLog(fileName: String): String? = runCatching {
+        crashLogManager.readCrashLog(fileName)
+    }.onFailure {
+        Timber.w(it, "AboutViewModel failed to read crash log %s", fileName)
+    }.getOrNull()
 
     fun clearCrashLogs() {
-        val count = crashLogManager.clearAll()
+        val count = runCatching { crashLogManager.clearAll() }
+            .onFailure { Timber.w(it, "AboutViewModel failed to clear crash logs") }
+            .getOrDefault(0)
         refreshCrashLogs()
         _message.value = if (count > 0) "已清空 $count 份崩溃日志" else "当前无崩溃日志"
     }
