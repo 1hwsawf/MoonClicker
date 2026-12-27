@@ -146,6 +146,16 @@
             />
         </service>
         <service
+            android:name=".adb.WirelessAdbPairingService"
+            android:foregroundServiceType="specialUse"
+            android:exported="false"
+        >
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="wireless-adb-notification-pairing"
+            />
+        </service>
+        <service
             android:name=".script.BootAutoStartService"
             android:foregroundServiceType="specialUse"
             android:exported="false"

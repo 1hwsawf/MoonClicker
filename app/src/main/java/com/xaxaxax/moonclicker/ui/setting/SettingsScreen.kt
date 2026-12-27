@@ -81,6 +81,7 @@ import com.xaxaxax.moonclicker.ui.component.PermissionRationaleDialog
 import com.xaxaxax.moonclicker.ui.component.PermissionRow
 import com.xaxaxax.moonclicker.ui.component.Section
 import com.xaxaxax.moonclicker.ui.component.ShizukuSetupDialog
+import com.xaxaxax.moonclicker.ui.component.WirelessAdbSetupDialog
 import com.xaxaxax.moonclicker.ui.component.SingleChoiceDialog
 import com.xaxaxax.moonclicker.ui.component.ToggleSettingItem
 import com.xaxaxax.moonclicker.ui.component.shizukuStatusAppearance
@@ -373,9 +374,17 @@ fun SettingsCategoryScreen(
 
     var activeRationale by remember { mutableStateOf<RationaleDialogType?>(null) }
     var showShizukuSetup by rememberSaveable { mutableStateOf(false) }
+    var showWirelessAdbSetup by rememberSaveable { mutableStateOf(false) }
 
     if (showShizukuSetup) {
         ShizukuSetupDialog(onDismiss = { showShizukuSetup = false })
+    }
+
+    if (showWirelessAdbSetup) {
+        WirelessAdbSetupDialog(onDismiss = {
+            showWirelessAdbSetup = false
+            viewModel.refreshPermissions()
+        })
     }
 
     when (activeRationale) {
@@ -448,7 +457,7 @@ fun SettingsCategoryScreen(
         onRequestWorkModeAuth = {
             when (uiState.workMode) {
                 WorkMode.SHIZUKU -> showShizukuSetup = true
-                WorkMode.WIRELESS_ADB -> viewModel.requestWorkModePermission()
+                WorkMode.WIRELESS_ADB -> showWirelessAdbSetup = true
                 WorkMode.ROOT -> viewModel.requestWorkModePermission()
                 WorkMode.ACCESSIBILITY -> activityResultLauncher.launch(viewModel.getAccessibilitySettingsIntent())
             }

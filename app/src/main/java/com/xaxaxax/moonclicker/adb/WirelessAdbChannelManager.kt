@@ -157,6 +157,37 @@ class WirelessAdbChannelManager(
     }
 
     /**
+     * 使用 6 位配对码完成无线调试 TLS 配对，成功后刷新持久化密钥状态并落盘审计日志。
+     */
+    suspend fun pair(
+        host: String,
+        port: Int,
+        pairingCode: String,
+    ): AdbPairingResult {
+        val result = withContext(Dispatchers.IO) {
+            AdbPairingClient(keyStore).pair(host = host, port = port, pairingCode = pairingCode)
+        }
+        refreshPairingStatus()
+        when (result) {
+            is AdbPairingResult.Success -> {
+                persistentLogStore?.appendSystem(
+                    ChannelFailoverController.CHANNEL_LOG_ID,
+                    "WIRELESS_ADB",
+                    "无线 ADB 密钥配对成功 ($host:$port)",
+                )
+            }
+            is AdbPairingResult.Failed -> {
+                persistentLogStore?.appendSystem(
+                    ChannelFailoverController.CHANNEL_LOG_ID,
+                    "WIRELESS_ADB",
+                    "无线 ADB 密钥配对失败 ($host:$port): ${result.reason}",
+                )
+            }
+        }
+        return result
+    }
+
+    /**
      * 通过本机无线 ADB 端口自举拉起 `MoonClickerService` 并等待 Binder 回传。
      */
     suspend fun connect(

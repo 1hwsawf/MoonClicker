@@ -59,6 +59,7 @@ import com.xaxaxax.moonclicker.permission.HealthCheckItem
 import com.xaxaxax.moonclicker.permission.HealthFixAction
 import com.xaxaxax.moonclicker.permission.HealthStatus
 import com.xaxaxax.moonclicker.ui.component.ShizukuSetupDialog
+import com.xaxaxax.moonclicker.ui.component.WirelessAdbSetupDialog
 import com.xaxaxax.moonclicker.ui.theme.SuccessColor
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -73,6 +74,7 @@ fun HealthCheckScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var showShizukuDialog by remember { mutableStateOf(false) }
+    var showWirelessAdbDialog by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -87,6 +89,7 @@ fun HealthCheckScreen(
     fun triggerFixAction(action: HealthFixAction) {
         when (action) {
             HealthFixAction.OPEN_SHIZUKU_GUIDE -> showShizukuDialog = true
+            HealthFixAction.OPEN_WIRELESS_ADB_GUIDE -> showWirelessAdbDialog = true
             HealthFixAction.OPEN_NOTIFICATION_SETTINGS -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -126,6 +129,13 @@ fun HealthCheckScreen(
     if (showShizukuDialog) {
         ShizukuSetupDialog(onDismiss = {
             showShizukuDialog = false
+            viewModel.refresh()
+        })
+    }
+
+    if (showWirelessAdbDialog) {
+        WirelessAdbSetupDialog(onDismiss = {
+            showWirelessAdbDialog = false
             viewModel.refresh()
         })
     }
