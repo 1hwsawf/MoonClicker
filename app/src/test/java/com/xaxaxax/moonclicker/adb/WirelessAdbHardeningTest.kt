@@ -1,7 +1,14 @@
 package com.xaxaxax.moonclicker.adb
 
 import android.os.IBinder
+import com.xaxaxax.moonclicker.IMoonClickerService
+import com.xaxaxax.moonclicker.script.PersistentLogStore
+import io.mockk.every
+import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -300,6 +307,110 @@ class WirelessAdbHardeningTest {
 
         assertNotNull(coordinator.uiState.value)
         assertEquals(WirelessAdbPairingPhase.PAIRING_READY, coordinator.uiState.value.phase)
+    }
+
+    @Test
+    fun pairingCoordinator_serializesConcurrentOperations_andIsolatesProviderAndLogFailures() = runBlocking {
+        val registry = AdbMdnsEndpointRegistry(localAddressesProvider = { setOf("127.0.0.1") })
+        registry.onServiceResolved(AdbMdnsServiceKind.PAIRING, "pair-1", "127.0.0.1", 37111)
+        registry.onServiceResolved(AdbMdnsServiceKind.CONNECT, "conn-1", "127.0.0.1", 38222)
+
+        val inFlight = AtomicInteger(0)
+        val maxConcurrent = AtomicInteger(0)
+        val pairEntered = CompletableDeferred<Unit>()
+        val releasePair = CompletableDeferred<Unit>()
+
+        val failingLogStore = mockk<PersistentLogStore>()
+        every { failingLogStore.appendSystem(any(), any(), any(), any()) } throws RuntimeException("disk full")
+
+        val coordinator = WirelessAdbPairingCoordinator(
+            endpointRegistry = registry,
+            pairAction = { host, port, _ ->
+                val active = inFlight.incrementAndGet()
+                maxConcurrent.accumulateAndGet(active, ::maxOf)
+                pairEntered.complete(Unit)
+                releasePair.await()
+                inFlight.decrementAndGet()
+                AdbPairingResult.Success(host, port, "peer-1", "fp-1")
+            },
+            connectAction = { _, _ ->
+                val active = inFlight.incrementAndGet()
+                maxConcurrent.accumulateAndGet(active, ::maxOf)
+                delay(20)
+                inFlight.decrementAndGet()
+                WirelessAdbBootstrapResult.Success("device::ok", 2000, 1234, "ok")
+            },
+            lastEndpointProvider = { throw IllegalStateException("prefs corrupted") },
+            persistentLogStore = failingLogStore,
+        )
+
+        coordinator.onServiceStarted()
+        val pairDeferred = async { coordinator.submitPairingCode("123456") }
+        pairEntered.await()
+        val reconnectDeferred = async { coordinator.reconnect() }
+        delay(30)
+        releasePair.complete(Unit)
+
+        val pairState = pairDeferred.await()
+        val reconnectState = reconnectDeferred.await()
+        assertEquals(1, maxConcurrent.get())
+        assertEquals(WirelessAdbPairingPhase.CONNECTED, pairState.phase)
+        assertEquals(WirelessAdbPairingPhase.CONNECTED, reconnectState.phase)
+
+        // When no connect endpoint is discovered and lastEndpointProvider throws, reconnect degrades cleanly
+        registry.clear()
+        val degraded = coordinator.reconnect()
+        assertEquals(WirelessAdbPairingPhase.FAILED, degraded.phase)
+    }
+
+    @Test
+    fun adbKeyStore_hasPersistedKey_rejectsEmptyAndOversizedFiles() {
+        val missing = java.io.File(tempFolder.root, "missing.p12")
+        assertFalse(AdbKeyStore(missing).hasPersistedKey())
+
+        val empty = tempFolder.newFile("empty.p12")
+        assertFalse(AdbKeyStore(empty).hasPersistedKey())
+
+        val oversized = tempFolder.newFile("too_big.p12")
+        oversized.outputStream().use { out ->
+            val chunk = ByteArray(64 * 1024) { 0x33 }
+            repeat(18) { out.write(chunk) }
+        }
+        assertTrue(oversized.length() > AdbKeyStore.MAX_KEYSTORE_FILE_BYTES)
+        assertFalse(AdbKeyStore(oversized).hasPersistedKey())
+
+        val valid = java.io.File(tempFolder.root, "valid.p12")
+        val ks = AdbKeyStore(valid)
+        ks.getOrCreate()
+        assertTrue(ks.hasPersistedKey())
+    }
+
+    @Test
+    fun wirelessAdbCommands_parsePidMarker_rejectsZeroPid_andAcceptsPositivePid() {
+        assertNull(WirelessAdbCommands.parsePidMarker("MC_PID=0"))
+        assertEquals(4321, WirelessAdbCommands.parsePidMarker("started\nMC_PID=4321\n"))
+    }
+
+    @Test
+    fun channelManager_attachServiceBinder_sanitizesHostAndPort() {
+        val ks = AdbKeyStore(tempFolder.newFile("attach.p12"))
+        ks.getOrCreate()
+        val manager = WirelessAdbChannelManager(ks)
+
+        val mockService = mockk<IMoonClickerService>(relaxed = true)
+        val mockBinder = mockk<IBinder>(relaxed = true)
+        every { mockBinder.isBinderAlive } returns true
+        every { mockBinder.queryLocalInterface(any()) } returns mockService
+        every { mockService.asBinder() } returns mockBinder
+
+        assertTrue(manager.attachServiceBinder(mockBinder, host = "127.0.0.1", port = 37555))
+        assertEquals("127.0.0.1", manager.statusFlow.value.lastHost)
+        assertEquals(37555, manager.statusFlow.value.lastPort)
+
+        // Malformed host & out-of-range port should preserve prior valid endpoint instead of overwriting
+        assertTrue(manager.attachServiceBinder(mockBinder, host = "bad\r\nhost", port = 70000))
+        assertEquals("127.0.0.1", manager.statusFlow.value.lastHost)
+        assertEquals(37555, manager.statusFlow.value.lastPort)
     }
 
     private fun fakeBinder(): IBinder = Proxy.newProxyInstance(

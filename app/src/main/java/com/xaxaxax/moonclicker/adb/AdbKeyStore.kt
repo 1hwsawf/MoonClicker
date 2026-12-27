@@ -103,7 +103,7 @@ class AdbKeyStore(
     }
 
     fun hasPersistedKey(): Boolean = synchronized(lock) {
-        keyStoreFile.isFile && keyStoreFile.length() > 0L
+        keyStoreFile.isFile && keyStoreFile.length() in 1L..MAX_KEYSTORE_FILE_BYTES
     }
 
     fun regenerate(): AdbKeyMaterial = synchronized(lock) {

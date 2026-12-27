@@ -1520,3 +1520,8 @@
 - **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B66）
 - **【改动摘要】** 加固 `Script`（新增 `isValidUniqueId` 拦截 `.`/`..` 与超长 ID、`256KB` 有界 `script.json` 解析与 `Timber.w` 观测、清洗控制字符及 `DisplayConfig.sanitized()`）、`ScriptsViewModel`（替换冲突与 `onCleared()` 对称释放 `.import-*` 暂存目录、`prepareRestoreBackup` 异常/取消必删临时 `.mcbackup`、新增 `sanitizeImportDisplayName` 并隔离刷新/置顶/标签/示例/冲突处理/删订阅异常）及 `ScriptDetailViewModel`（`newDisplayConfig` 归一化、`refreshDisplays` 并发去重、`saveSource` 语法检查迁入 IO 线程、拦截空白 `deleteVariable`、`delete()` 5 个子系统清理逐项隔离异常防孤儿残留），新增 `ScriptsAndDetailViewModelHardeningTest` 契约单测。版本递增至 `1.1.156` (`VERSION_CODE=158`)。
 - **【修改文件】** `Script.kt`、`ScriptsViewModel.kt`、`ScriptDetailViewModel.kt`、`ScriptsAndDetailViewModelHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.157 (2026-12-27) — AUD-B67：无线 ADB 配对互斥、通道异常恢复、密钥边界与 mDNS 代次防竞态加固
+- **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B67）
+- **【改动摘要】** 加固 `WirelessAdbPairingService`（`WirelessAdbPairingCoordinator` 引入 `operationMutex` 序列化并发配对/重连并隔离 `lastEndpointProvider`/日志异常；服务层校验 `EXTRA_PORT` 范围并隔离 `RemoteInput`/Shizuku/`stopForeground`/`ensureChannel` 异常）、`WirelessAdbChannelManager`（`attachServiceBinder` 清洗主机与端口、`pair()`/`connect()` 异常复位 `binderReceiver` 防卡死 `CONNECTING`、`WirelessAdbBinderProvider` 异常容错）、`AdbKeyStore`（`hasPersistedKey()` 校验有界文件大小防误判超大损坏文件）、`AdbMdnsDiscovery`（`generation` 代次校验防 `stop()` 后迟到回调回写脏端点）及 `WirelessAdbBootstrap`（`parsePidMarker` 拒绝 `PID=0`、`awaitBinder` 钳制超时上限 `60s`），扩展 `WirelessAdbHardeningTest` 契约单测。版本递增至 `1.1.157` (`VERSION_CODE=159`)。
+- **【修改文件】** `WirelessAdbPairingService.kt`、`WirelessAdbChannelManager.kt`、`AdbKeyStore.kt`、`AdbMdnsDiscovery.kt`、`WirelessAdbBootstrap.kt`、`WirelessAdbHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`

@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import javax.inject.Inject
@@ -193,16 +195,13 @@ class WirelessAdbPairingCoordinator(
     private val lastEndpointProvider: () -> Pair<String?, Int> = { null to 0 },
     private val persistentLogStore: PersistentLogStore? = null,
 ) {
+    private val operationMutex = Mutex()
     private val _uiState = MutableStateFlow(WirelessAdbPairingUiState())
     val uiState: StateFlow<WirelessAdbPairingUiState> = _uiState.asStateFlow()
 
     fun onServiceStarted() {
         refreshEndpoints(serviceActive = true)
-        persistentLogStore?.appendSystem(
-            ChannelFailoverController.CHANNEL_LOG_ID,
-            LOG_TAG,
-            "已启动无线 ADB 通知栏配对监听",
-        )
+        safeAppendLog("已启动无线 ADB 通知栏配对监听")
     }
 
     fun onServiceStopped() {
@@ -212,11 +211,7 @@ class WirelessAdbPairingCoordinator(
             isServiceActive = false,
             message = "已停止无线 ADB 配对监听",
         )
-        persistentLogStore?.appendSystem(
-            ChannelFailoverController.CHANNEL_LOG_ID,
-            LOG_TAG,
-            "已停止无线 ADB 通知栏配对监听",
-        )
+        safeAppendLog("已停止无线 ADB 通知栏配对监听")
     }
 
     fun refreshEndpoints(serviceActive: Boolean = _uiState.value.isServiceActive): WirelessAdbPairingUiState {
@@ -256,11 +251,11 @@ class WirelessAdbPairingCoordinator(
         rawInput: String,
         hostOverride: String? = null,
         portOverride: Int? = null,
-    ): WirelessAdbPairingUiState {
+    ): WirelessAdbPairingUiState = operationMutex.withLock {
         val parsed = WirelessAdbPairingCodeParser.parse(rawInput)
         if (parsed == null) {
             val msg = "配对码格式无效，请输入 6 位数字（或「配对码:端口」）"
-            return updateFailed(msg)
+            return@withLock updateFailed(msg)
         }
 
         val discoveredPair = endpointRegistry.pairingEndpoint.value
@@ -273,7 +268,7 @@ class WirelessAdbPairingCoordinator(
             ?: 0
         if (port !in 1..65535) {
             val msg = "尚未发现无线配对端口，请先在「开发者选项 → 无线调试」点击「使用配对码配对设备」，或输入「配对码:端口」"
-            return updateFailed(msg)
+            return@withLock updateFailed(msg)
         }
 
         _uiState.value = _uiState.value.copy(
@@ -282,11 +277,7 @@ class WirelessAdbPairingCoordinator(
             pairingPort = port,
             message = "正在配对 $host:$port ...",
         )
-        persistentLogStore?.appendSystem(
-            ChannelFailoverController.CHANNEL_LOG_ID,
-            LOG_TAG,
-            "开始无线 ADB 配对 ($host:$port)",
-        )
+        safeAppendLog("开始无线 ADB 配对 ($host:$port)")
 
         val pairResult = try {
             pairAction(host, port, parsed.pairingCode)
@@ -300,27 +291,19 @@ class WirelessAdbPairingCoordinator(
 
         if (pairResult !is AdbPairingResult.Success) {
             val reason = (pairResult as AdbPairingResult.Failed).reason
-            persistentLogStore?.appendSystem(
-                ChannelFailoverController.CHANNEL_LOG_ID,
-                LOG_TAG,
-                "无线 ADB 配对失败 ($host:$port): $reason",
-            )
-            return updateFailed("配对失败：$reason")
+            safeAppendLog("无线 ADB 配对失败 ($host:$port): $reason")
+            return@withLock updateFailed("配对失败：$reason")
         }
 
-        persistentLogStore?.appendSystem(
-            ChannelFailoverController.CHANNEL_LOG_ID,
-            LOG_TAG,
-            "无线 ADB 配对成功 ($host:$port)",
-        )
+        safeAppendLog("无线 ADB 配对成功 ($host:$port)")
 
         // 配对成功后若已发现 _adb-tls-connect._tcp 端口，立即自动拉起常驻服务
         val connEp = endpointRegistry.connectEndpoint.value
         if (connEp != null) {
-            return reconnect(hostOverride = connEp.host, portOverride = connEp.port)
+            return@withLock reconnectLocked(hostOverride = connEp.host, portOverride = connEp.port)
         }
 
-        return _uiState.value.copy(
+        _uiState.value.copy(
             phase = WirelessAdbPairingPhase.PAIRING_READY,
             message = "配对成功！请点击「一键免重配重连」连接无线调试服务",
         ).also { _uiState.value = it }
@@ -332,9 +315,18 @@ class WirelessAdbPairingCoordinator(
     suspend fun reconnect(
         hostOverride: String? = null,
         portOverride: Int? = null,
+    ): WirelessAdbPairingUiState = operationMutex.withLock {
+        reconnectLocked(hostOverride = hostOverride, portOverride = portOverride)
+    }
+
+    private suspend fun reconnectLocked(
+        hostOverride: String? = null,
+        portOverride: Int? = null,
     ): WirelessAdbPairingUiState {
         val discoveredConn = endpointRegistry.connectEndpoint.value
-        val (lastHost, lastPort) = lastEndpointProvider()
+        val (lastHost, lastPort) = runCatching { lastEndpointProvider() }
+            .onFailure { Timber.w(it, "WirelessAdbPairingCoordinator: lastEndpointProvider failed") }
+            .getOrDefault(null to 0)
         val host = sanitizeHostOverride(hostOverride)
             ?: discoveredConn?.host
             ?: sanitizeHostOverride(lastHost)
@@ -368,11 +360,7 @@ class WirelessAdbPairingCoordinator(
 
         return when (connectResult) {
             is WirelessAdbBootstrapResult.Success -> {
-                persistentLogStore?.appendSystem(
-                    ChannelFailoverController.CHANNEL_LOG_ID,
-                    LOG_TAG,
-                    "无线 ADB 免重配重连成功 ($host:$port)",
-                )
+                safeAppendLog("无线 ADB 免重配重连成功 ($host:$port)")
                 _uiState.value.copy(
                     phase = WirelessAdbPairingPhase.CONNECTED,
                     connectHost = host,
@@ -381,13 +369,18 @@ class WirelessAdbPairingCoordinator(
                 ).also { _uiState.value = it }
             }
             is WirelessAdbBootstrapResult.Failed -> {
-                persistentLogStore?.appendSystem(
-                    ChannelFailoverController.CHANNEL_LOG_ID,
-                    LOG_TAG,
-                    "无线 ADB 重连失败 ($host:$port): ${connectResult.reason}",
-                )
+                safeAppendLog("无线 ADB 重连失败 ($host:$port): ${connectResult.reason}")
                 updateFailed("连接失败：${connectResult.reason}")
             }
+        }
+    }
+
+    private fun safeAppendLog(message: String) {
+        val store = persistentLogStore ?: return
+        runCatching {
+            store.appendSystem(ChannelFailoverController.CHANNEL_LOG_ID, LOG_TAG, message)
+        }.onFailure { err ->
+            Timber.w(err, "WirelessAdbPairingCoordinator: failed to append log")
         }
     }
 
@@ -493,12 +486,14 @@ class WirelessAdbPairingService : Service() {
             }
             ACTION_SUBMIT_CODE -> {
                 ensureForeground()
-                val remoteInput = RemoteInput.getResultsFromIntent(intent)
+                val remoteInput = runCatching { RemoteInput.getResultsFromIntent(intent) }
+                    .onFailure { Timber.w(it, "WirelessAdbPairingService: RemoteInput parse failed") }
+                    .getOrNull()
                 val rawCode = remoteInput?.getCharSequence(KEY_PAIRING_CODE)?.toString()
                     ?: intent.getStringExtra(KEY_PAIRING_CODE)
                     ?: ""
                 val hostOverride = intent.getStringExtra(EXTRA_HOST)
-                val portOverride = intent.getIntExtra(EXTRA_PORT, 0).takeIf { it > 0 }
+                val portOverride = intent.getIntExtra(EXTRA_PORT, 0).takeIf { it in 1..65535 }
                 launchSubmitCode(rawCode, hostOverride, portOverride)
                 return START_STICKY
             }
@@ -559,7 +554,8 @@ class WirelessAdbPairingService : Service() {
                 coord.submitPairingCode(rawCode, hostOverride, portOverride)
             }
             if (state.phase == WirelessAdbPairingPhase.CONNECTED) {
-                shizukuManager.refreshAccess()
+                runCatching { shizukuManager.refreshAccess() }
+                    .onFailure { Timber.w(it, "WirelessAdbPairingService: refreshAccess failed after pair") }
                 stopPairingAndSelf()
             }
         }
@@ -574,7 +570,8 @@ class WirelessAdbPairingService : Service() {
                 coord.reconnect(hostOverride, portOverride)
             }
             if (state.phase == WirelessAdbPairingPhase.CONNECTED) {
-                shizukuManager.refreshAccess()
+                runCatching { shizukuManager.refreshAccess() }
+                    .onFailure { Timber.w(it, "WirelessAdbPairingService: refreshAccess failed after reconnect") }
                 stopPairingAndSelf()
             }
         }
@@ -582,12 +579,15 @@ class WirelessAdbPairingService : Service() {
 
     private fun stopPairingAndSelf() {
         actionJob?.cancel()
+        actionJob = null
         endpointObserveJob?.cancel()
         endpointObserveJob = null
         discovery?.stop()
         coordinator?.onServiceStopped()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            .onFailure { Timber.w(it, "WirelessAdbPairingService: stopForeground failed") }
+        runCatching { stopSelf() }
+            .onFailure { Timber.w(it, "WirelessAdbPairingService: stopSelf failed") }
     }
 
     override fun onDestroy() {
@@ -602,17 +602,19 @@ class WirelessAdbPairingService : Service() {
     }
 
     private fun ensureChannel() {
-        val nm = getSystemService(NotificationManager::class.java) ?: return
-        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "无线 ADB 配对引导",
-                NotificationManager.IMPORTANCE_HIGH,
-            ).apply {
-                description = "用于在开发者选项无线调试界面直接通过通知栏输入 6 位配对码"
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "无线 ADB 配对引导",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "用于在开发者选项无线调试界面直接通过通知栏输入 6 位配对码"
+                }
+                nm.createNotificationChannel(channel)
             }
-            nm.createNotificationChannel(channel)
-        }
+        }.onFailure { Timber.w(it, "WirelessAdbPairingService: ensureChannel failed") }
     }
 
     private fun updateNotification(state: WirelessAdbPairingUiState) {

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import timber.log.Timber
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class AdbMdnsServiceKind(val serviceType: String) {
     PAIRING("_adb-tls-pairing._tcp."),
@@ -173,6 +174,7 @@ class AdbMdnsDiscovery(
     private val nsdManager: NsdManager? =
         context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private val lock = Any()
+    private val generation = AtomicInteger(0)
     private val activeListeners = LinkedHashMap<AdbMdnsServiceKind, NsdManager.DiscoveryListener>()
 
     private val _isDiscovering = MutableStateFlow(false)
@@ -187,9 +189,10 @@ class AdbMdnsDiscovery(
             return
         }
         synchronized(lock) {
+            val currentGen = generation.incrementAndGet()
             for (kind in kinds) {
                 if (activeListeners.containsKey(kind)) continue
-                val listener = createDiscoveryListener(manager, kind)
+                val listener = createDiscoveryListener(manager, kind, currentGen)
                 runCatching {
                     manager.discoverServices(kind.serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
                     activeListeners[kind] = listener
@@ -205,6 +208,7 @@ class AdbMdnsDiscovery(
     fun stop(clearEndpoints: Boolean = false) {
         val manager = nsdManager
         val listenersToStop = synchronized(lock) {
+            generation.incrementAndGet()
             val copy = activeListeners.values.toList()
             activeListeners.clear()
             _isDiscovering.value = false
@@ -228,6 +232,7 @@ class AdbMdnsDiscovery(
     private fun createDiscoveryListener(
         manager: NsdManager,
         kind: AdbMdnsServiceKind,
+        listenerGen: Int,
     ): NsdManager.DiscoveryListener = object : NsdManager.DiscoveryListener {
         override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
             Timber.w("AdbMdnsDiscovery onStartDiscoveryFailed type=%s code=%d", serviceType, errorCode)
@@ -254,6 +259,7 @@ class AdbMdnsDiscovery(
                         }
 
                         override fun onServiceResolved(info: NsdServiceInfo) {
+                            if (!_isDiscovering.value || generation.get() != listenerGen) return
                             val host = info.host?.hostAddress ?: return
                             registry.onServiceResolved(
                                 kind = kind,

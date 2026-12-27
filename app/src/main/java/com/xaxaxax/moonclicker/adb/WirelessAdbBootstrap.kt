@@ -84,7 +84,7 @@ object WirelessAdbCommands {
         Regex("uid=(\\d+)").find(idOutput)?.groupValues?.getOrNull(1)?.toIntOrNull()
 
     fun parsePidMarker(output: String, marker: String = "MC_PID="): Int? =
-        Regex("${Regex.escape(marker)}(\\d+)").find(output)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        Regex("${Regex.escape(marker)}(\\d+)").find(output)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
 }
 
 /**
@@ -136,7 +136,7 @@ class WirelessAdbBinderReceiver {
         val deferred = synchronized(lock) { waiter } ?: return activeBinder.get()
         var received: IBinder? = null
         try {
-            received = withTimeoutOrNull(timeoutMs.coerceAtLeast(100L)) {
+            received = withTimeoutOrNull(timeoutMs.coerceIn(100L, MAX_HANDSHAKE_TIMEOUT_MS)) {
                 deferred.await()
             }
             return received
@@ -163,6 +163,10 @@ class WirelessAdbBinderReceiver {
             waiter?.complete(null)
             waiter = null
         }
+    }
+
+    companion object {
+        const val MAX_HANDSHAKE_TIMEOUT_MS = 60_000L
     }
 }
 

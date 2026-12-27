@@ -141,8 +141,8 @@ class WirelessAdbChannelManager(
             activeDeathRecipient = deathRecipient
             _serviceFlow.value = service
             val prev = _statusFlow.value
-            val resolvedHost = host?.takeIf { it.isNotBlank() } ?: prev.lastHost
-            val resolvedPort = if (port > 0) port else prev.lastPort
+            val resolvedHost = host?.trim()?.takeIf { it.isNotEmpty() && !it.any { ch -> ch.code < 0x20 || ch.isWhitespace() } } ?: prev.lastHost
+            val resolvedPort = if (port in 1..65535) port else prev.lastPort
             _statusFlow.value = WirelessAdbStatusSnapshot(
                 status = WirelessAdbConnectionStatus.CONNECTED,
                 paired = true,
@@ -164,8 +164,16 @@ class WirelessAdbChannelManager(
         port: Int,
         pairingCode: String,
     ): AdbPairingResult {
-        val result = withContext(Dispatchers.IO) {
-            AdbPairingClient(keyStore).pair(host = host, port = port, pairingCode = pairingCode)
+        val result = try {
+            withContext(Dispatchers.IO) {
+                AdbPairingClient(keyStore).pair(host = host, port = port, pairingCode = pairingCode)
+            }
+        } catch (ce: CancellationException) {
+            refreshPairingStatus()
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w(t, "WirelessAdbChannelManager.pair(%s:%d) failed", host, port)
+            AdbPairingResult.Failed(t.message ?: t.javaClass.simpleName)
         }
         refreshPairingStatus()
         when (result) {
@@ -246,6 +254,13 @@ class WirelessAdbChannelManager(
             binderReceiver.reset()
             updateErrorStatus("无线 ADB 连接已取消", cleanHost, port, paired = true)
             throw e
+        } catch (t: Throwable) {
+            val reason = t.message ?: t.javaClass.simpleName
+            Timber.w(t, "WirelessAdbChannelManager.connect(%s:%d) failed unexpectedly", cleanHost, port)
+            binderReceiver.reset()
+            updateErrorStatus(reason, cleanHost, port, paired = true)
+            appendChannelLog("无线 ADB 连接异常 ($cleanHost:$port): $reason")
+            return@withLock WirelessAdbBootstrapResult.Failed(reason)
         }
     }
 
@@ -390,9 +405,13 @@ class WirelessAdbBinderProvider : ContentProvider() {
             result.putBoolean("accepted", false)
             return result
         }
-        val token = extras.getString(WirelessAdbServerMain.EXTRA_TOKEN)
-        val binder = extras.getBinder(WirelessAdbServerMain.EXTRA_BINDER)
-        val accepted = WirelessAdbChannelManager.deliverIncomingBinder(token, binder)
+        val accepted = runCatching {
+            val token = extras.getString(WirelessAdbServerMain.EXTRA_TOKEN)
+            val binder = extras.getBinder(WirelessAdbServerMain.EXTRA_BINDER)
+            WirelessAdbChannelManager.deliverIncomingBinder(token, binder)
+        }.onFailure { err ->
+            Timber.w(err, "WirelessAdbBinderProvider.call failed")
+        }.getOrDefault(false)
         result.putBoolean("accepted", accepted)
         return result
     }
