@@ -5,9 +5,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import timber.log.Timber
 import javax.inject.Inject
 
 /**
@@ -24,11 +27,33 @@ class UpdateDownloadReceiver : BroadcastReceiver() {
         val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
         if (id < 0) return
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            handleDownloadCompleteSafely(
+                id = id,
+                onComplete = { downloader.onDownloadComplete(it) },
+                onFinish = {
+                    runCatching { pending.finish() }
+                        .onFailure { Timber.w(it, "UpdateDownloadReceiver pending.finish() failed") }
+                },
+            )
+        }
+    }
+
+    internal companion object {
+        suspend fun handleDownloadCompleteSafely(
+            id: Long,
+            onComplete: suspend (Long) -> Unit,
+            onFinish: () -> Unit,
+        ) {
             try {
-                downloader.onDownloadComplete(id)
+                if (id < 0L) return
+                onComplete(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "UpdateDownloadReceiver failed handling downloadId=%d", id)
             } finally {
-                pending.finish()
+                onFinish()
             }
         }
     }

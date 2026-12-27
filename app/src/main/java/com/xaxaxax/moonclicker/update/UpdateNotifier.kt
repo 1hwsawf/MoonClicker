@@ -30,13 +30,15 @@ class UpdateNotifier @Inject constructor(
     private val manager = NotificationManagerCompat.from(context)
 
     init {
-        context.getSystemService(NotificationManager::class.java)?.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                context.getString(R.string.update_channel_label),
-                NotificationManager.IMPORTANCE_DEFAULT,
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    context.getString(R.string.update_channel_label),
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                )
             )
-        )
+        }.onFailure { Timber.w(it, "Failed to create update notification channel") }
     }
 
     override fun notifyReady(version: Version) {
@@ -60,11 +62,14 @@ class UpdateNotifier @Inject constructor(
             manager.notify(NOTIFICATION_ID, notification)
         } catch (e: SecurityException) {
             Timber.w(e, "Update notification not posted; permission missing")
+        } catch (e: RuntimeException) {
+            Timber.w(e, "Update notification failed to post")
         }
     }
 
     override fun cancelReady() {
-        manager.cancel(NOTIFICATION_ID)
+        runCatching { manager.cancel(NOTIFICATION_ID) }
+            .onFailure { Timber.w(it, "Failed to cancel update notification") }
     }
 
     private companion object {

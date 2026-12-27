@@ -8,6 +8,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -49,10 +50,14 @@ class UpdateInstaller internal constructor(
     }
 
     fun onVerified(version: Version) {
-        if (settingsVisible.value && !isScriptRunning()) {
+        val running = runCatching { isScriptRunning() }
+            .onFailure { Timber.w(it, "Failed to query script running state; falling back to notification") }
+            .getOrDefault(true)
+        if (settingsVisible.value && !running) {
             _installRequested.value = true
         } else {
-            notifier.notifyReady(version)
+            runCatching { notifier.notifyReady(version) }
+                .onFailure { Timber.w(it, "Failed to post update ready notification for %s", version) }
         }
     }
 
@@ -66,16 +71,33 @@ class UpdateInstaller internal constructor(
     }
 
     /** 使用者是否已允許本 App「安裝不明應用程式」。 */
-    fun canInstall(): Boolean = canRequestInstalls()
+    fun canInstall(): Boolean = runCatching { canRequestInstalls() }
+        .onFailure { Timber.w(it, "Failed to query canRequestPackageInstalls") }
+        .getOrDefault(false)
 
     fun install(downloadId: Long) {
-        notifier.cancelReady()
-        launchInstaller(downloadId)
+        if (downloadId < 0L) {
+            Timber.w("Ignored update install with invalid downloadId=%d", downloadId)
+            return
+        }
+        runCatching { notifier.cancelReady() }
+            .onFailure { Timber.w(it, "Failed to cancel update ready notification") }
+        runCatching { launchInstaller(downloadId) }
+            .onFailure { Timber.w(it, "Failed to launch APK installer for downloadId=%d", downloadId) }
     }
 
     private companion object {
         fun launch(context: Context, downloadId: Long) {
-            val uri = context.getSystemService(DownloadManager::class.java).getUriForDownloadedFile(downloadId) ?: return
+            val dm = context.getSystemService(DownloadManager::class.java)
+            if (dm == null) {
+                Timber.w("DownloadManager unavailable; cannot install downloadId=%d", downloadId)
+                return
+            }
+            val uri = dm.getUriForDownloadedFile(downloadId)
+            if (uri == null) {
+                Timber.w("Downloaded APK URI missing for downloadId=%d", downloadId)
+                return
+            }
             context.startActivity(
                 Intent(Intent.ACTION_VIEW)
                     .setDataAndType(uri, APK_MIME_TYPE)

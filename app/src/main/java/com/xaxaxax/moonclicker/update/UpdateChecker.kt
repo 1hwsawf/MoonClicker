@@ -78,10 +78,24 @@ class UpdateChecker internal constructor(
 
     /** 不看間隔，也不看略過的版本。 */
     suspend fun check(): CheckOutcome = mutex.withLock {
+        checkLocked()
+    }
+
+    /** App 進前景時呼叫。距上次成功檢查不到 [CHECK_INTERVAL] 就不查；並發呼叫在鎖內二次校驗防重複請求。 */
+    suspend fun checkIfDue() {
+        if (!appSettings.autoCheckUpdates.value || isRecent()) return
+        mutex.withLock {
+            if (!appSettings.autoCheckUpdates.value || isRecent()) return
+            checkLocked()
+        }
+    }
+
+    private suspend fun checkLocked(): CheckOutcome {
         _isChecking.value = true
-        try {
+        return try {
             val update = releases.newest(appSettings.includePrereleases.value)?.toUpdateFor(installed, abis)
-            store.lastCheckedAtMs = now()
+            val checkedAt = now().coerceAtLeast(1L)
+            store.lastCheckedAtMs = checkedAt
             store.lastAvailable = update
             _lastResult.value = storedResult()
             refreshPending()
@@ -96,18 +110,26 @@ class UpdateChecker internal constructor(
         }
     }
 
-    /** App 進前景時呼叫。距上次成功檢查不到 [CHECK_INTERVAL] 就不查。 */
-    suspend fun checkIfDue() {
-        if (!appSettings.autoCheckUpdates.value || isRecent()) return
-        check()
+    /**
+     * 上次成功檢查在 [CHECK_INTERVAL] 之內。
+     * 同時防護壁鐘回撥（elapsed < 0）與未檢查/異常負時間戳（last <= 0），避免永久阻斷自動檢查。
+     */
+    fun isRecent(): Boolean {
+        val last = store.lastCheckedAtMs
+        if (last <= 0L) return false
+        val elapsed = now() - last
+        return elapsed in 0L until CHECK_INTERVAL.inWholeMilliseconds
     }
-
-    /** 上次成功檢查在 [CHECK_INTERVAL] 之內。 */
-    fun isRecent(): Boolean = now() - store.lastCheckedAtMs < CHECK_INTERVAL.inWholeMilliseconds
 
     /** 小紅點不再為這個版本亮；更新的版本照樣亮。 */
     fun skip(version: Version) {
         store.skippedVersion = version.toString()
+        refreshPending()
+    }
+
+    /** 對稱清除已略過版本標記，讓既有可用版本重新顯示提醒。 */
+    fun clearSkip() {
+        store.skippedVersion = null
         refreshPending()
     }
 
@@ -122,7 +144,7 @@ class UpdateChecker internal constructor(
     /** 已裝上的版本不算新版，即使紀錄是在舊版 App 裡存的。 */
     private fun storedResult(): CheckResult {
         val checkedAt = store.lastCheckedAtMs
-        if (checkedAt == 0L) return CheckResult.NeverChecked
+        if (checkedAt <= 0L) return CheckResult.NeverChecked
         val available = store.lastAvailable?.takeIf { installed == null || it.version > installed }
         return available?.let { CheckResult.Available(it, checkedAt) } ?: CheckResult.UpToDate(checkedAt)
     }
