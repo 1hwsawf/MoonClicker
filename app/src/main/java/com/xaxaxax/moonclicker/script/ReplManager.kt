@@ -112,6 +112,7 @@ class ReplManager @Inject constructor(
      * 每個 REPL 是一條 Lua 執行緒，有影格來源時還各掛一個 sink。
      */
     suspend fun open(displayId: Int, scriptId: String?): Result<ReplInfo> = lifecycle.withLock {
+        if (displayId < 0) return@withLock Result.failure(IllegalArgumentException("Invalid displayId: $displayId"))
         if (entries.value.size >= MAX_REPLS) return@withLock Result.failure(ReplLimitException())
         openLocked(ReplInfo((nextId++).toString(), displayId, scriptId))
     }
@@ -198,19 +199,31 @@ class ReplManager @Inject constructor(
         }
 
         return opened.map { repl ->
-            val logJob = scope.launch {
-                repl.logLines.collect { line ->
-                    logStore.append(LOG_CHANNEL_ID, formatReplLog(info.id, line))
-                    _logLines.emit(ReplLogLine(info.id, line))
+            var logJob: Job? = null
+            try {
+                logJob = scope.launch {
+                    repl.logLines.collect { line ->
+                        logStore.append(LOG_CHANNEL_ID, formatReplLog(info.id, line))
+                        _logLines.emit(ReplLogLine(info.id, line))
+                    }
                 }
+                entries.update { it + (info.id to Entry(info, repl, logJob)) }
+                logStore.appendSystem(
+                    LOG_CHANNEL_ID,
+                    "REPL_OPEN",
+                    "已開啟 REPL #${info.id} (display=${info.displayId}, script=${info.scriptId ?: "*"})",
+                )
+                info
+            } catch (t: Throwable) {
+                entries.update { it - info.id }
+                safeCloseResources(
+                    closeSession = { repl.close() },
+                    cancelLogJob = { logJob?.cancel() },
+                    releaseLease = { shizukuManager.leases.release() },
+                    onError = { Timber.w(it, "Failed to rollback REPL #%s after open failure", info.id) },
+                )
+                throw t
             }
-            entries.update { it + (info.id to Entry(info, repl, logJob)) }
-            logStore.appendSystem(
-                LOG_CHANNEL_ID,
-                "REPL_OPEN",
-                "已開啟 REPL #${info.id} (display=${info.displayId}, script=${info.scriptId ?: "*"})",
-            )
-            info
         }
     }
 
@@ -243,7 +256,7 @@ class ReplManager @Inject constructor(
         fun resolveReplBaseDir(scriptsRoot: File, scriptId: String?): Result<File> {
             if (scriptId == null) return Result.success(scriptsRoot)
             val trimmed = scriptId.trim()
-            if (trimmed.isEmpty() || '/' in trimmed || '\\' in trimmed || trimmed.contains("..")) {
+            if (trimmed.isEmpty() || '/' in trimmed || '\\' in trimmed || trimmed.contains("..") || trimmed.any { it.code < 0x20 }) {
                 return Result.failure(SecurityException("Invalid scriptId: $scriptId"))
             }
             val dir = SafePath.resolve(scriptsRoot, trimmed)

@@ -16,12 +16,17 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import timber.log.Timber
+
+internal const val MAX_REPL_CODE_CHARS: Int = 1024 * 1024
+internal const val MAX_REPL_CLIENT_CHARS: Int = 128
 
 /** REPL 需要的最小介面，理由同 [ScriptRunner]。真正實作轉呼叫 [com.xaxaxax.moonclicker.script.ReplManager]。 */
 interface ReplRunner {
@@ -38,7 +43,13 @@ interface ReplRunner {
         val ids = state.value.map { it.info.id }
         var closed = 0
         for (id in ids) {
-            if (close(id)) closed++
+            try {
+                if (close(id)) closed++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Failed to close REPL %s during closeAll", id)
+            }
         }
         return closed
     }
@@ -102,12 +113,19 @@ fun Route.replRoutes(repl: ReplRunner) {
 
     post("/repl/open") {
         val body = runCatching { Json.decodeFromString<ReplOpenRequest>(call.receiveText()) }.getOrNull()
-        if (body == null) {
+        if (body == null || body.displayId < 0) {
             call.respondText("Invalid request body", status = HttpStatusCode.BadRequest)
             return@post
         }
         val scriptId = body.scriptId
-        if (scriptId != null && (scriptId.isBlank() || scriptId.contains('/') || scriptId.contains('\\') || scriptId.contains(".."))) {
+        if (scriptId != null && (
+                scriptId.isBlank() ||
+                    scriptId.contains('/') ||
+                    scriptId.contains('\\') ||
+                    scriptId.contains("..") ||
+                    scriptId.any { it.code < 0x20 }
+                )
+        ) {
             call.respondText("Invalid scriptId", status = HttpStatusCode.BadRequest)
             return@post
         }
@@ -125,12 +143,14 @@ fun Route.replRoutes(repl: ReplRunner) {
     }
 
     post("/repl/{id}/reset") {
-        val result = repl.reset(call.parameters["id"]!!)
+        val id = call.parameters["id"] ?: return@post call.respondNotOpen()
+        val result = repl.reset(id)
         if (result == null) call.respondNotOpen() else call.respondOpened(result, repl)
     }
 
     post("/repl/{id}/close") {
-        if (repl.close(call.parameters["id"]!!)) call.respondText("Closed") else call.respondNotOpen()
+        val id = call.parameters["id"] ?: return@post call.respondNotOpen()
+        if (repl.close(id)) call.respondText("Closed") else call.respondNotOpen()
     }
 
     // 回應等到這段跑完才送出；要中斷就另外送 /repl/{id}/interrupt。
@@ -140,17 +160,26 @@ fun Route.replRoutes(repl: ReplRunner) {
             call.respondText("Invalid request body", status = HttpStatusCode.BadRequest)
             return@post
         }
-        val id = call.parameters["id"]!!
-        if (repl.state.value.none { it.info.id == id }) {
+        if (body.code.length > MAX_REPL_CODE_CHARS) {
+            call.respondText(
+                "REPL code exceeds maximum size ($MAX_REPL_CODE_CHARS chars)",
+                status = HttpStatusCode.PayloadTooLarge,
+            )
+            return@post
+        }
+        val id = call.parameters["id"]
+        if (id.isNullOrBlank() || repl.state.value.none { it.info.id == id }) {
             call.respondNotOpen()
             return@post
         }
-        val result = repl.eval(id, body.code, body.client)
+        val safeClient = body.client.filter { it.code >= 0x20 }.take(MAX_REPL_CLIENT_CHARS)
+        val result = repl.eval(id, body.code, safeClient)
         call.respondJson(Json.encodeToString(ReplEvalResponse(result.status.toResponse(), result.output)))
     }
 
     post("/repl/{id}/interrupt") {
-        if (repl.interrupt(call.parameters["id"]!!)) call.respondText("Interrupted") else call.respondNotOpen()
+        val id = call.parameters["id"] ?: return@post call.respondNotOpen()
+        if (repl.interrupt(id)) call.respondText("Interrupted") else call.respondNotOpen()
     }
 }
 

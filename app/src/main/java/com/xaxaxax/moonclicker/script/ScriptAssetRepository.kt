@@ -1,6 +1,8 @@
 package com.xaxaxax.moonclicker.script
 
+import java.io.ByteArrayOutputStream
 import java.io.File
+import timber.log.Timber
 
 /** 脚本内图片/模板资源的元数据描述，统一供 UI、Lua 与 MCP 三端消费。 */
 data class ScriptAssetInfo(
@@ -53,6 +55,7 @@ object ScriptAssetRepository {
         val scriptId = rest.substring(0, slash)
         val relativePath = rest.substring(slash + 1)
         if (scriptId.isBlank() || relativePath.isBlank()) return null
+        if (scriptId.any { it.code < 0x20 } || relativePath.any { it.code < 0x20 }) return null
         return scriptId to relativePath
     }
 
@@ -70,19 +73,23 @@ object ScriptAssetRepository {
         val assets = scriptDir.walkTopDown()
             .filter { it.isFile }
             .mapNotNull { file ->
-                val mime = mimeTypeFor(file.name) ?: return@mapNotNull null
-                val canonicalPath = file.canonicalFile.toPath()
-                if (!canonicalPath.startsWith(rootPath)) return@mapNotNull null
-                val rel = rootPath.relativize(canonicalPath).toString().replace('\\', '/')
-                val roi = templates[rel]?.roi ?: templates[file.name]?.roi
-                ScriptAssetInfo(
-                    scriptId = scriptId,
-                    relativePath = rel,
-                    uri = buildUri(scriptId, rel),
-                    mimeType = mime,
-                    sizeBytes = file.length(),
-                    roi = roi,
-                )
+                runCatching {
+                    val mime = mimeTypeFor(file.name) ?: return@runCatching null
+                    val canonicalPath = file.canonicalFile.toPath()
+                    if (!canonicalPath.startsWith(rootPath)) return@runCatching null
+                    val rel = rootPath.relativize(canonicalPath).toString().replace('\\', '/')
+                    val roi = templates[rel]?.roi ?: templates[file.name]?.roi
+                    ScriptAssetInfo(
+                        scriptId = scriptId,
+                        relativePath = rel,
+                        uri = buildUri(scriptId, rel),
+                        mimeType = mime,
+                        sizeBytes = file.length(),
+                        roi = roi,
+                    )
+                }.onFailure { err ->
+                    Timber.w(err, "Skipping unreadable asset %s in script %s", file.name, scriptId)
+                }.getOrNull()
             }
             .sortedBy { it.relativePath }
             .toList()
@@ -118,7 +125,13 @@ object ScriptAssetRepository {
             sizeBytes = size,
             roi = roi,
         )
-        return runCatching { ScriptAssetData(info = info, bytes = target.readBytes()) }
+        return runCatching {
+            val bytes = readFileBounded(target, MAX_ASSET_BYTES)
+                ?: throw IllegalStateException("Asset exceeds ${MAX_ASSET_BYTES / (1024 * 1024)}MB limit: $normalized")
+            ScriptAssetData(info = info.copy(sizeBytes = bytes.size.toLong()), bytes = bytes)
+        }.onFailure { err ->
+            Timber.w(err, "Failed to read script asset %s/%s", scriptId, normalized)
+        }
     }
 
     /** 通过 `script://<scriptId>/<relativePath>` URI 直接读取脚本内图片资源。 */
@@ -217,7 +230,7 @@ object ScriptAssetRepository {
 
     private fun validateTemplateName(scriptDir: File, rawName: String): Result<String> {
         val cleanName = rawName.trim()
-        if (cleanName.isBlank() || '/' in cleanName || '\\' in cleanName || cleanName.contains("..")) {
+        if (cleanName.isBlank() || '/' in cleanName || '\\' in cleanName || cleanName.contains("..") || cleanName.any { it.code < 0x20 }) {
             return Result.failure(SecurityException("Invalid template name: $rawName"))
         }
         if (!cleanName.endsWith(".png", ignoreCase = true)) {
@@ -230,8 +243,25 @@ object ScriptAssetRepository {
     }
 
     private fun resolveScriptDir(scriptsRoot: File, scriptId: String): File? {
-        if (scriptId.isBlank() || '/' in scriptId || '\\' in scriptId) return null
+        if (scriptId.isBlank() || '/' in scriptId || '\\' in scriptId || scriptId.any { it.code < 0x20 }) return null
         val scriptDir = SafePath.resolve(scriptsRoot, scriptId) ?: return null
         return scriptDir.takeIf { it.isDirectory }
+    }
+
+    private fun readFileBounded(file: File, maxBytes: Long): ByteArray? {
+        if (maxBytes <= 0L) return null
+        file.inputStream().use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) return null
+                out.write(buf, 0, read)
+            }
+            return out.toByteArray()
+        }
     }
 }

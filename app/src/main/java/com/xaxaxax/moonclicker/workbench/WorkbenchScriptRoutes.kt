@@ -35,6 +35,7 @@ internal const val MAX_FILE_UPLOAD_BYTES: Long = 32L * 1024 * 1024
  * 有界读取上传流，超过 [maxBytes] 时返回 null，避免恶意/超大上传撑爆 JVM 堆内存。
  */
 internal fun InputStream.readBytesBounded(maxBytes: Long): ByteArray? {
+    if (maxBytes <= 0L) return null
     val buffer = ByteArray(8192)
     val out = ByteArrayOutputStream()
     var total = 0L
@@ -63,7 +64,9 @@ internal fun writeBytesAtomically(target: File, bytes: ByteArray) {
         tmp.writeBytes(bytes)
         if (!tmp.renameTo(target)) {
             target.writeBytes(bytes)
-            tmp.delete()
+            if (!tmp.delete()) {
+                Timber.w("Failed to delete fallback temp file %s", tmp.name)
+            }
         }
     } catch (e: IOException) {
         runCatching { tmp.delete() }
@@ -163,16 +166,20 @@ fun Route.scriptRoutes(
                     !file.name.endsWith(".tmp") &&
                     SafePath.isStrictlyInside(script.dir, file)
             }
-            .map { file ->
-                ScriptTreeEntry(
-                    path = file.relativeTo(script.dir).invariantSeparatorsPath,
-                    size = if (file.isFile) file.length() else 0L,
-                    mtimeMs = file.lastModified(),
-                    isDirectory = file.isDirectory,
-                    // VS Code 端拿這個判斷 self-echo（自己剛推上去的改動不用重新下載）
-                    // 跟要不要跳過某個檔案的 pull，見 vscode-local-mirror-plan Q2。
-                    sha256 = if (file.isFile) file.sha256Hex() else "",
-                )
+            .mapNotNull { file ->
+                runCatching {
+                    ScriptTreeEntry(
+                        path = file.relativeTo(script.dir).invariantSeparatorsPath,
+                        size = if (file.isFile) file.length() else 0L,
+                        mtimeMs = file.lastModified(),
+                        isDirectory = file.isDirectory,
+                        // VS Code 端拿這個判斷 self-echo（自己剛推上去的改動不用重新下載）
+                        // 跟要不要跳過某個檔案的 pull，見 vscode-local-mirror-plan Q2。
+                        sha256 = if (file.isFile) file.sha256Hex() else "",
+                    )
+                }.onFailure { err ->
+                    Timber.w(err, "Skipping unreadable tree entry %s/%s", script.id, file.name)
+                }.getOrNull()
             }
             .toList()
         call.respondText(Json.encodeToString(entries), ContentType.Application.Json)
@@ -185,12 +192,37 @@ fun Route.scriptRoutes(
             return@get
         }
         val relativePath = call.filePathParam()
+        if (relativePath.any { it.code < 0x20 }) {
+            call.respondText("Invalid path", status = HttpStatusCode.BadRequest)
+            return@get
+        }
         val target = SafePath.resolve(script.dir, relativePath)
         if (target == null || !SafePath.isStrictlyInside(script.dir, target) || !target.isFile) {
             call.respondText("File not found", status = HttpStatusCode.NotFound)
             return@get
         }
-        call.respondBytes(target.readBytes())
+        if (target.length() > maxUploadBytes) {
+            call.respondText(
+                "File exceeds maximum download size ($maxUploadBytes bytes)",
+                status = HttpStatusCode.PayloadTooLarge,
+            )
+            return@get
+        }
+        val bytes = try {
+            target.inputStream().use { it.readBytesBounded(maxUploadBytes) }
+        } catch (e: IOException) {
+            Timber.w(e, "Failed to read script file %s/%s", script.id, relativePath)
+            call.respondText(e.message ?: "Failed to read file", status = HttpStatusCode.InternalServerError)
+            return@get
+        }
+        if (bytes == null) {
+            call.respondText(
+                "File exceeds maximum download size ($maxUploadBytes bytes)",
+                status = HttpStatusCode.PayloadTooLarge,
+            )
+            return@get
+        }
+        call.respondBytes(bytes)
     }
 
     put("/scripts/{id}/files/{path...}") {
@@ -201,7 +233,7 @@ fun Route.scriptRoutes(
         }
         val relativePath = call.filePathParam()
         val target = SafePath.resolve(script.dir, relativePath)
-        if (target == null || relativePath.isBlank() || !SafePath.isStrictlyInside(script.dir, target)) {
+        if (target == null || relativePath.isBlank() || relativePath.any { it.code < 0x20 } || !SafePath.isStrictlyInside(script.dir, target)) {
             call.respondText("Invalid path", status = HttpStatusCode.BadRequest)
             return@put
         }
@@ -239,7 +271,7 @@ fun Route.scriptRoutes(
         }
         val relativePath = call.filePathParam()
         val target = SafePath.resolve(script.dir, relativePath)
-        if (target == null || relativePath.isBlank() || !SafePath.isStrictlyInside(script.dir, target)) {
+        if (target == null || relativePath.isBlank() || relativePath.any { it.code < 0x20 } || !SafePath.isStrictlyInside(script.dir, target)) {
             call.respondText("Invalid path", status = HttpStatusCode.BadRequest)
             return@delete
         }
@@ -264,7 +296,7 @@ fun Route.scriptRoutes(
         }
         val relativePath = call.filePathParam()
         val target = SafePath.resolve(script.dir, relativePath)
-        if (target == null || relativePath.isBlank() || !SafePath.isStrictlyInside(script.dir, target)) {
+        if (target == null || relativePath.isBlank() || relativePath.any { it.code < 0x20 } || !SafePath.isStrictlyInside(script.dir, target)) {
             call.respondText("Invalid path", status = HttpStatusCode.BadRequest)
             return@post
         }
@@ -293,7 +325,12 @@ fun Route.scriptRoutes(
             return@post
         }
         val body = runCatching { Json.decodeFromString<RenameRequest>(call.receiveText()) }.getOrNull()
-        if (body == null || body.from.isBlank() || body.to.isBlank()) {
+        if (body == null ||
+            body.from.isBlank() ||
+            body.to.isBlank() ||
+            body.from.any { it.code < 0x20 } ||
+            body.to.any { it.code < 0x20 }
+        ) {
             call.respondText("Invalid request body", status = HttpStatusCode.BadRequest)
             return@post
         }
@@ -323,11 +360,30 @@ fun Route.scriptRoutes(
             return@post
         }
         destination.parentFile?.mkdirs()
-        if (destination.exists()) destination.deleteRecursively()
+        var backup: File? = null
+        if (destination.exists()) {
+            val candidate = File(
+                destination.parentFile ?: script.dir,
+                ".${destination.name}.${UUID.randomUUID().toString().take(8)}.bak.tmp",
+            )
+            if (destination.renameTo(candidate)) {
+                backup = candidate
+            } else if (!destination.deleteRecursively()) {
+                Timber.w("Failed to clear existing destination before rename %s/%s", script.id, body.to)
+                call.respondText("Failed to rename", status = HttpStatusCode.InternalServerError)
+                return@post
+            }
+        }
         if (!source.renameTo(destination)) {
+            if (backup != null && !backup.renameTo(destination)) {
+                Timber.w("Failed to restore backup %s after rename failure", backup.name)
+            }
             Timber.w("Failed to rename %s/%s -> %s", script.id, body.from, body.to)
             call.respondText("Failed to rename", status = HttpStatusCode.InternalServerError)
             return@post
+        }
+        if (backup != null && !backup.deleteRecursively()) {
+            Timber.w("Failed to cleanup rename backup %s", backup.name)
         }
         fileChanges.tryEmit(ScriptFileChange(script.id, body.from, ScriptFileChangeKind.DELETED))
         fileChanges.tryEmit(ScriptFileChange(script.id, body.to, ScriptFileChangeKind.CREATED))

@@ -36,7 +36,7 @@ fun Route.displayRoutes(displaySource: DisplaySource, shizukuManager: ShizukuMan
 
     get("/displays/{id}/screenshot") {
         val id = call.parameters["id"]?.toIntOrNull()
-        if (id == null) {
+        if (id == null || id < 0) {
             call.respondText("Invalid display id", status = HttpStatusCode.BadRequest)
             return@get
         }
@@ -62,7 +62,7 @@ fun Route.displayRoutes(displaySource: DisplaySource, shizukuManager: ShizukuMan
 
     post("/displays/{id}/mirror") {
         val id = call.parameters["id"]?.toIntOrNull()
-        if (id == null) {
+        if (id == null || id < 0) {
             call.respondText("Invalid display id", status = HttpStatusCode.BadRequest)
             return@post
         }
@@ -80,7 +80,7 @@ fun Route.displayRoutes(displaySource: DisplaySource, shizukuManager: ShizukuMan
     post("/displays/{id}/input") {
         val id = call.parameters["id"]?.toIntOrNull()
         val gesture = runCatching { Json.decodeFromString<MirrorGesture>(call.receiveText()) }.getOrNull()
-        if (id == null || gesture == null || !gesture.isValid) {
+        if (id == null || id < 0 || gesture == null || !gesture.isValid) {
             call.respondText("Invalid input request", status = HttpStatusCode.BadRequest)
             return@post
         }
@@ -94,7 +94,7 @@ fun Route.displayRoutes(displaySource: DisplaySource, shizukuManager: ShizukuMan
     // Realtime mirror (H.264) via WebSocket
     webSocket("/mirror/h264/{displayId}") {
         val displayId = call.parameters["displayId"]?.toIntOrNull()
-        if (displayId == null) {
+        if (displayId == null || displayId < 0) {
             close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Unknown displayId"))
             return@webSocket
         }
@@ -113,7 +113,7 @@ fun Route.displayRoutes(displaySource: DisplaySource, shizukuManager: ShizukuMan
             }
 
             val size = service.getDisplaySurfaceSize(displayId)
-            if (size == null || size[0] == 0) {
+            if (size == null || size.size < 2 || size[0] <= 0 || size[1] <= 0) {
                 close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Invalid displayId"))
                 return@webSocket
             }
@@ -141,11 +141,12 @@ fun Route.displayRoutes(displaySource: DisplaySource, shizukuManager: ShizukuMan
 data class MirrorGesture(val points: List<List<Double>>, val durationMs: Long) {
     val isValid: Boolean
         get() = points.isNotEmpty() && points.size <= MAX_POINTS && durationMs in 1..MAX_DURATION_MS &&
-            points.all { it.size == 2 && it.all { v -> v in 0.0..1.0 } }
+            points.all { it.size == 2 && it.all { v -> v.isFinite() && v in 0.0..1.0 } }
 
     /** 攤平成 multiTouchSwipe 要的 [x1, y1, x2, y2, ...]；tap 補成同一點的兩次。 */
     fun toLogical(width: Int, height: Int): IntArray {
-        if (width <= 0 || height <= 0) return IntArray(0)
+        if (width <= 0 || height <= 0 || points.isEmpty()) return IntArray(0)
+        if (points.any { it.size != 2 || !it[0].isFinite() || !it[1].isFinite() }) return IntArray(0)
         val pixels = points.flatMap { (x, y) ->
             listOf((x * width).toInt().coerceIn(0, width - 1), (y * height).toInt().coerceIn(0, height - 1))
         }

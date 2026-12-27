@@ -1,5 +1,6 @@
 package com.xaxaxax.moonclicker.script
 
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import timber.log.Timber
@@ -13,6 +14,7 @@ import timber.log.Timber
  * - 每次变量新增、修改或删除均记录至 [PersistentLogStore]，保证跨重启可观测。
  */
 object ScriptVariableRepository {
+    const val MAX_MAIN_LUA_BYTES: Long = 8L * 1024 * 1024
     private const val TMP_SUFFIX = ".tmp"
     private val ioLock = Any()
 
@@ -20,8 +22,12 @@ object ScriptVariableRepository {
     fun listVariables(scriptsRoot: File, scriptId: String): Result<List<ScriptVariable>> = synchronized(ioLock) {
         val mainFile = resolveMainFile(scriptsRoot, scriptId)
             ?: return Result.failure(IllegalArgumentException("Script not found: $scriptId"))
+        val source = readMainLuaBounded(mainFile).getOrElse { err ->
+            Timber.w(err, "Failed to read main.lua for script %s", scriptId)
+            return Result.failure(err)
+        }
         return runCatching {
-            ScriptVariableRule.parse(mainFile.readText(Charsets.UTF_8))
+            ScriptVariableRule.parse(source)
         }.onFailure { err ->
             Timber.w(err, "Failed to list variables for script %s", scriptId)
         }
@@ -53,7 +59,7 @@ object ScriptVariableRepository {
             return Result.failure(IllegalArgumentException("Variable name is blank"))
         }
 
-        val source = runCatching { mainFile.readText(Charsets.UTF_8) }
+        val source = readMainLuaBounded(mainFile)
             .getOrElse {
                 Timber.w(it, "Failed to read main.lua before setVariable for script %s", scriptId)
                 return Result.failure(it)
@@ -123,7 +129,7 @@ object ScriptVariableRepository {
             return Result.failure(IllegalArgumentException("Variable name is blank"))
         }
 
-        val source = runCatching { mainFile.readText(Charsets.UTF_8) }
+        val source = readMainLuaBounded(mainFile)
             .getOrElse {
                 Timber.w(it, "Failed to read main.lua before removeVariable for script %s", scriptId)
                 return Result.failure(it)
@@ -159,7 +165,7 @@ object ScriptVariableRepository {
             val err = ScriptVariableRule.validate(v)
             if (err != null) return Result.failure(IllegalArgumentException(err))
         }
-        val source = runCatching { mainFile.readText(Charsets.UTF_8) }
+        val source = readMainLuaBounded(mainFile)
             .getOrElse {
                 Timber.w(it, "Failed to read main.lua before saveAll for script %s", scriptId)
                 return Result.failure(it)
@@ -179,7 +185,7 @@ object ScriptVariableRepository {
 
     /** 清理指定脚本目录下可能因中断残留的 `main.lua.tmp` 临时文件，返回清理数量。 */
     fun cleanupOrphanTemps(scriptsRoot: File, scriptId: String): Result<Int> = synchronized(ioLock) {
-        if (scriptId.isBlank() || '/' in scriptId || '\\' in scriptId) {
+        if (scriptId.isBlank() || '/' in scriptId || '\\' in scriptId || scriptId.any { it.code < 0x20 }) {
             return Result.failure(IllegalArgumentException("Script not found: $scriptId"))
         }
         val scriptDir = SafePath.resolve(scriptsRoot, scriptId)
@@ -196,7 +202,7 @@ object ScriptVariableRepository {
     }
 
     private fun resolveMainFile(scriptsRoot: File, scriptId: String): File? {
-        if (scriptId.isBlank() || '/' in scriptId || '\\' in scriptId) return null
+        if (scriptId.isBlank() || '/' in scriptId || '\\' in scriptId || scriptId.any { it.code < 0x20 }) return null
         val scriptDir = SafePath.resolve(scriptsRoot, scriptId) ?: return null
         if (!scriptDir.isDirectory) return null
         val mainFile = File(scriptDir, Script.MAIN_FILE)
@@ -208,7 +214,7 @@ object ScriptVariableRepository {
         if (trimmed.equals("true", ignoreCase = true) || trimmed.equals("false", ignoreCase = true)) {
             return VarRuleType.BOOLEAN
         }
-        if (trimmed.toDoubleOrNull() != null) {
+        if (trimmed.toDoubleOrNull()?.isFinite() == true) {
             return VarRuleType.NUMBER
         }
         return VarRuleType.STRING
@@ -218,6 +224,27 @@ object ScriptVariableRepository {
         VarRuleType.BOOLEAN -> value.trim().lowercase()
         VarRuleType.NUMBER -> value.trim()
         VarRuleType.STRING, VarRuleType.SELECT -> value
+    }
+
+    private fun readMainLuaBounded(mainFile: File): Result<String> = runCatching {
+        if (mainFile.length() > MAX_MAIN_LUA_BYTES) {
+            throw IOException("main.lua exceeds ${MAX_MAIN_LUA_BYTES / (1024 * 1024)}MB limit")
+        }
+        mainFile.inputStream().use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > MAX_MAIN_LUA_BYTES) {
+                    throw IOException("main.lua exceeds ${MAX_MAIN_LUA_BYTES / (1024 * 1024)}MB limit")
+                }
+                out.write(buf, 0, read)
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
     }
 
     private fun writeUtf8Atomically(target: File, content: String) {
