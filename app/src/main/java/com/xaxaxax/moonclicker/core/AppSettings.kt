@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -62,7 +63,9 @@ class AppSettings @Inject constructor(
         _workbenchEnabled.value = enabled
     }
 
-    private val _appLanguage = MutableStateFlow(prefs.getString(KEY_APP_LANGUAGE, "") ?: "")
+    private val _appLanguage = MutableStateFlow(
+        sanitizeSingleLineSetting(prefs.getString(KEY_APP_LANGUAGE, "") ?: ""),
+    )
 
     /**
      * Android 13 以下的語言偏好；空字串代表跟隨系統。Android 13+ 直接問系統的 LocaleManager，
@@ -71,8 +74,9 @@ class AppSettings @Inject constructor(
     val appLanguage: StateFlow<String> = _appLanguage.asStateFlow()
 
     fun setAppLanguage(tag: String) {
-        prefs.edit { putString(KEY_APP_LANGUAGE, tag) }
-        _appLanguage.value = tag
+        val clean = sanitizeSingleLineSetting(tag)
+        prefs.edit { putString(KEY_APP_LANGUAGE, clean) }
+        _appLanguage.value = clean
     }
 
     private val _developerOptionsUnlocked =
@@ -107,36 +111,43 @@ class AppSettings @Inject constructor(
     val isExternalDisplaysVisible: Boolean
         get() = _developerOptionsUnlocked.value && _showExternalDisplays.value
 
-    private val _pinnedApps =
-        MutableStateFlow(prefs.getStringSet(KEY_PINNED_APPS, emptySet()) ?: emptySet())
+    private val _pinnedApps = MutableStateFlow(
+        (prefs.getStringSet(KEY_PINNED_APPS, emptySet()) ?: emptySet())
+            .mapNotNull { sanitizePackageName(it) }
+            .toSet(),
+    )
 
     /** 長按釘選的 app package name 集合，fullscreen 的 app 選擇清單用來把常用的排前面。 */
     val pinnedApps: StateFlow<Set<String>> = _pinnedApps.asStateFlow()
 
     fun setPinned(packageName: String, pinned: Boolean) {
-        val next = if (pinned) _pinnedApps.value + packageName else _pinnedApps.value - packageName
+        val clean = sanitizePackageName(packageName) ?: return
+        val next = if (pinned) _pinnedApps.value + clean else _pinnedApps.value - clean
         prefs.edit { putStringSet(KEY_PINNED_APPS, next) }
         _pinnedApps.value = next
     }
 
-    private val _ocrThreads = MutableStateFlow(prefs.getInt(KEY_OCR_THREADS, 0))
+    private val _ocrThreads = MutableStateFlow(normalizeOcrThreads(prefs.getInt(KEY_OCR_THREADS, 0)))
 
     /** OCR 的執行緒數；0 表示自動，採用 [ocrCalibratedThreads]。 */
     val ocrThreads: StateFlow<Int> = _ocrThreads.asStateFlow()
 
     fun setOcrThreads(threads: Int) {
-        prefs.edit { putInt(KEY_OCR_THREADS, threads) }
-        _ocrThreads.value = threads
+        val normalized = normalizeOcrThreads(threads)
+        prefs.edit { putInt(KEY_OCR_THREADS, normalized) }
+        _ocrThreads.value = normalized
     }
 
-    private val _ocrCalibratedThreads = MutableStateFlow(prefs.getInt(KEY_OCR_CALIBRATED_THREADS, 0))
+    private val _ocrCalibratedThreads =
+        MutableStateFlow(normalizeOcrThreads(prefs.getInt(KEY_OCR_CALIBRATED_THREADS, 0)))
 
     /** 最近一次校準量出最快的執行緒數；0 表示還沒校準過。 */
     val ocrCalibratedThreads: StateFlow<Int> = _ocrCalibratedThreads.asStateFlow()
 
     fun setOcrCalibratedThreads(threads: Int) {
-        prefs.edit { putInt(KEY_OCR_CALIBRATED_THREADS, threads) }
-        _ocrCalibratedThreads.value = threads
+        val normalized = normalizeOcrThreads(threads)
+        prefs.edit { putInt(KEY_OCR_CALIBRATED_THREADS, normalized) }
+        _ocrCalibratedThreads.value = normalized
     }
 
     private val _virtualDeviceEnabled =
@@ -316,34 +327,35 @@ class AppSettings @Inject constructor(
     }
 
     private val _ocrCustomDownloadUrl =
-        MutableStateFlow(prefs.getString(KEY_OCR_CUSTOM_DOWNLOAD_URL, "") ?: "")
+        MutableStateFlow(sanitizeSingleLineSetting(prefs.getString(KEY_OCR_CUSTOM_DOWNLOAD_URL, "") ?: ""))
     /** OCR 套件的第三方自定义下载地址（直链 ZIP）。 */
     val ocrCustomDownloadUrl: StateFlow<String> = _ocrCustomDownloadUrl.asStateFlow()
 
     fun setOcrCustomDownloadUrl(url: String) {
-        val clean = url.trim()
+        val clean = sanitizeSingleLineSetting(url)
         prefs.edit { putString(KEY_OCR_CUSTOM_DOWNLOAD_URL, clean) }
         _ocrCustomDownloadUrl.value = clean
     }
 
     private val _pikafishCustomDownloadUrl =
-        MutableStateFlow(prefs.getString(KEY_PIKAFISH_CUSTOM_DOWNLOAD_URL, "") ?: "")
+        MutableStateFlow(sanitizeSingleLineSetting(prefs.getString(KEY_PIKAFISH_CUSTOM_DOWNLOAD_URL, "") ?: ""))
     /** 皮卡鱼 NNUE 权重的第三方自定义下载地址（.nnue 或 .zip）。 */
     val pikafishCustomDownloadUrl: StateFlow<String> = _pikafishCustomDownloadUrl.asStateFlow()
 
     fun setPikafishCustomDownloadUrl(url: String) {
-        val clean = url.trim()
+        val clean = sanitizeSingleLineSetting(url)
         prefs.edit { putString(KEY_PIKAFISH_CUSTOM_DOWNLOAD_URL, clean) }
         _pikafishCustomDownloadUrl.value = clean
     }
 
     private val _pikafishExpectedSha256 =
-        MutableStateFlow(prefs.getString(KEY_PIKAFISH_EXPECTED_SHA256, "") ?: "")
+        MutableStateFlow(sanitizeSingleLineSetting(prefs.getString(KEY_PIKAFISH_EXPECTED_SHA256, "") ?: ""))
     /** 皮卡鱼 NNUE 权重的可选期望 SHA-256 校验值（留空表示不强制匹配，仅记录摘要）。 */
     val pikafishExpectedSha256: StateFlow<String> = _pikafishExpectedSha256.asStateFlow()
 
     fun setPikafishExpectedSha256(sha256: String) {
-        val clean = ResumableMirrorDownloader.normalizeSha256(sha256) ?: sha256.trim().lowercase()
+        val clean = ResumableMirrorDownloader.normalizeSha256(sha256)
+            ?: sanitizeSingleLineSetting(sha256).lowercase()
         prefs.edit { putString(KEY_PIKAFISH_EXPECTED_SHA256, clean) }
         _pikafishExpectedSha256.value = clean
     }
@@ -383,13 +395,13 @@ class AppSettings @Inject constructor(
     }
 
     private val _bootAutoStartScriptId =
-        MutableStateFlow(prefs.getString(KEY_BOOT_AUTO_START_SCRIPT_ID, "") ?: "")
+        MutableStateFlow(sanitizeBootScriptId(prefs.getString(KEY_BOOT_AUTO_START_SCRIPT_ID, "") ?: ""))
 
     /** 开机自启目标脚本 ID；留空表示自动选择脚本列表中的首个脚本。 */
     val bootAutoStartScriptId: StateFlow<String> = _bootAutoStartScriptId.asStateFlow()
 
     fun setBootAutoStartScriptId(scriptId: String) {
-        val clean = scriptId.trim()
+        val clean = sanitizeBootScriptId(scriptId)
         prefs.edit { putString(KEY_BOOT_AUTO_START_SCRIPT_ID, clean) }
         _bootAutoStartScriptId.value = clean
     }
@@ -428,13 +440,40 @@ class AppSettings @Inject constructor(
         private const val KEY_BOOT_REQUIRE_NETWORK = "boot_require_network"
         private const val KEY_BOOT_AUTO_START_SCRIPT_ID = "boot_auto_start_script_id"
 
+        internal fun normalizeOcrThreads(threads: Int): Int =
+            if (threads <= 0) 0 else threads.coerceIn(1, 16)
+
+        internal fun sanitizeSingleLineSetting(raw: String): String =
+            raw.filterNot { it.code < 0x20 || it.code == 0x7F }.trim()
+
+        internal fun sanitizePackageName(raw: String): String? {
+            val clean = sanitizeSingleLineSetting(raw)
+            if (clean.isEmpty() || clean.any { it.isWhitespace() }) return null
+            return clean
+        }
+
+        internal fun sanitizeBootScriptId(raw: String): String {
+            val clean = sanitizeSingleLineSetting(raw)
+            if (clean.isEmpty()) return ""
+            if (clean == "." || clean == ".." || clean.contains('/') || clean.contains('\\') || clean.contains("..")) {
+                return ""
+            }
+            return clean
+        }
+
         /**
          * [Activity.attachBaseContext] 跑在 Hilt 欄位注入完成之前，讀不到 [AppSettings] 實例，
          * 只能直接開同一份 SharedPreferences 讀。
          */
         fun readAppLanguageTag(context: Context): String {
-            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_APP_LANGUAGE, "") ?: ""
+            return runCatching {
+                sanitizeSingleLineSetting(
+                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .getString(KEY_APP_LANGUAGE, "") ?: "",
+                )
+            }.onFailure {
+                Timber.w(it, "Failed to read app language tag from SharedPreferences")
+            }.getOrDefault("")
         }
     }
 }

@@ -2,6 +2,7 @@ package com.xaxaxax.moonclicker.overlay
 
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.SafePath
+import com.xaxaxax.moonclicker.script.ScriptStore
 import com.xaxaxax.moonclicker.script.ScriptVariable
 import com.xaxaxax.moonclicker.script.ScriptVariableRepository
 import com.xaxaxax.moonclicker.script.ScriptVariableRule
@@ -11,6 +12,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import timber.log.Timber
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -70,18 +72,23 @@ class FloatingParamFormController(
         val idx = draftItems.indexOfFirst { it.name == name && it.type == VarRuleType.NUMBER }
         if (idx < 0) return null
         val cur = draftItems[idx]
-        val base = cur.value.toDoubleOrNull() ?: cur.min ?: 0.0
-        val step = (cur.step ?: 1.0).takeIf { it > 0.0 } ?: 1.0
-        return setNumber(name, base + step * deltaSteps)
+        val base = cur.value.toDoubleOrNull()?.takeIf { it.isFinite() }
+            ?: cur.min?.takeIf { it.isFinite() }
+            ?: 0.0
+        val step = cur.step?.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+        val next = base + step * deltaSteps
+        if (!next.isFinite()) return null
+        return setNumber(name, next)
     }
 
     fun setNumber(name: String, rawValue: Double): ScriptVariable? {
+        if (!rawValue.isFinite()) return null
         val idx = draftItems.indexOfFirst { it.name == name && it.type == VarRuleType.NUMBER }
         if (idx < 0) return null
         val cur = draftItems[idx]
         var clamped = rawValue
-        cur.min?.let { if (clamped < it) clamped = it }
-        cur.max?.let { if (clamped > it) clamped = it }
+        cur.min?.takeIf { it.isFinite() }?.let { if (clamped < it) clamped = it }
+        cur.max?.takeIf { it.isFinite() }?.let { if (clamped > it) clamped = it }
         val formatted = formatNumber(clamped)
         val updated = cur.copy(value = formatted)
         draftItems[idx] = updated
@@ -178,16 +185,23 @@ class FloatingParamFormController(
         val kvFile = File(scriptDir, KV_FILE_NAME)
         val merged = LinkedHashMap<String, JsonElement>()
         if (kvFile.isFile) {
-            runCatching {
-                val parsed = Json.parseToJsonElement(kvFile.readText(Charsets.UTF_8)).jsonObject
-                merged.putAll(parsed)
+            val raw = ScriptStore.readUtf8Bounded(kvFile, MAX_KV_BYTES)
+            if (raw != null) {
+                runCatching {
+                    val parsed = Json.parseToJsonElement(raw).jsonObject
+                    merged.putAll(parsed)
+                }.onFailure {
+                    Timber.w(it, "FloatingParamForm failed to parse existing KV file %s", kvFile.name)
+                }
+            } else {
+                Timber.w("FloatingParamForm skipped oversized/unreadable KV file %s", kvFile.name)
             }
         }
         changed.forEach { v ->
             val elem: JsonElement = when (v.type) {
                 VarRuleType.BOOLEAN -> JsonPrimitive(v.value.equals("true", ignoreCase = true))
                 VarRuleType.NUMBER -> {
-                    val d = v.value.toDoubleOrNull()
+                    val d = v.value.toDoubleOrNull()?.takeIf { it.isFinite() }
                     if (d != null && abs(d - d.roundToLong().toDouble()) < 1e-9) {
                         JsonPrimitive(d.roundToLong())
                     } else if (d != null) {
@@ -201,10 +215,15 @@ class FloatingParamFormController(
             merged["ui_param.${v.name}"] = elem
         }
         val tmp = File(scriptDir, "$KV_FILE_NAME.tmp")
-        tmp.writeText(JsonObject(merged).toString(), Charsets.UTF_8)
-        if (!tmp.renameTo(kvFile)) {
-            kvFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
+        runCatching {
+            tmp.writeText(JsonObject(merged).toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(kvFile)) {
+                kvFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }.onFailure {
             tmp.delete()
+            Timber.w(it, "FloatingParamForm failed to sync KV file %s", kvFile.name)
         }
     }
 
@@ -219,5 +238,12 @@ class FloatingParamFormController(
 
     companion object {
         const val KV_FILE_NAME = ".moonclicker_kv.json"
+        const val MAX_KV_BYTES = 2L * 1024L * 1024L
+
+        /** 对称清理遗留的 `.moonclicker_kv.json.tmp` 临时文件。 */
+        fun cleanupOrphanTemps(scriptDir: File): Boolean {
+            val tmp = File(scriptDir, "$KV_FILE_NAME.tmp")
+            return tmp.isFile && tmp.delete()
+        }
     }
 }

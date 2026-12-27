@@ -14,8 +14,10 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import timber.log.Timber
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 import kotlin.math.max
@@ -77,8 +79,10 @@ data class FloatingUiNode(
     val visible: Boolean,
     val depth: Int,
 ) {
-    val right: Int get() = x + w
-    val bottom: Int get() = y + h
+    val right: Int get() = (x.toLong() + w.toLong()).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+    val bottom: Int get() = (y.toLong() + h.toLong()).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+    val rightLong: Long get() = x.toLong() + w.toLong()
+    val bottomLong: Long get() = y.toLong() + h.toLong()
     val area: Long get() = w.toLong() * h.toLong()
     val shortClassName: String get() = className.substringAfterLast('.').ifBlank { "View" }
     val boundsText: String get() = "[$x,$y][$right,$bottom] (${w}×${h})"
@@ -91,8 +95,10 @@ data class FloatingUiNode(
  */
 class FloatingLogConsoleController(
     private val logStore: PersistentLogStore,
-    private val maxLines: Int = 120,
+    maxLines: Int = 120,
 ) {
+    private val effectiveMaxLines: Int = maxLines.coerceAtLeast(1)
+
     var filter: FloatingLogFilter = FloatingLogFilter.ALL
         private set
 
@@ -135,7 +141,7 @@ class FloatingLogConsoleController(
         if (scrollPaused) {
             return applyFilters(frozenLines)
         }
-        val raw = logStore.readLines(scriptId, limit = maxLines)
+        val raw = logStore.readLines(scriptId, limit = effectiveMaxLines)
         lastLoadedLines = raw
         return applyFilters(raw)
     }
@@ -185,8 +191,9 @@ class FloatingLogConsoleController(
  * - 复用 [ColorSyntaxHelper.formatMultiColorLuaSnippet] 生成与 Native `color.find` 100% 对齐的 Lua 代码片段。
  */
 class FloatingColorPickerController(
-    private val maxSamples: Int = 8,
+    maxSamples: Int = 8,
 ) {
+    private val effectiveMaxSamples: Int = maxSamples.coerceAtLeast(1)
     private val _samples = mutableListOf<FloatingColorSample>()
     val samples: List<FloatingColorSample> get() = _samples.toList()
 
@@ -201,7 +208,7 @@ class FloatingColorPickerController(
         )
         val sample = FloatingColorSample(x = x, y = y, rgb = rgb)
         lastSample = sample
-        if (_samples.size >= maxSamples) {
+        if (_samples.size >= effectiveMaxSamples) {
             _samples.removeAt(0)
         }
         _samples.add(sample)
@@ -230,7 +237,7 @@ class FloatingColorPickerController(
     companion object {
         /**
          * 将 `FIT_CENTER` 缩放的预览 View 局部触摸坐标 `(touchX, touchY)` 转换为真实帧像素坐标 `(frameX, frameY)`。
-         * 若点击在黑边留白区之外，自动钳位到有效画面边界，防止越界异常。
+         * 若点击在黑边留白区之外，自动钳位到有效画面边界，防止越界异常；非有限浮点直接返回 null。
          */
         fun mapFitCenterTouchToPixel(
             touchX: Float,
@@ -242,10 +249,12 @@ class FloatingColorPickerController(
             logicalFrameWidth: Int = bitmapWidth,
             logicalFrameHeight: Int = bitmapHeight,
         ): Pair<Pair<Int, Int>, Pair<Int, Int>>? {
+            if (!touchX.isFinite() || !touchY.isFinite()) return null
             if (viewWidth <= 0 || viewHeight <= 0 || bitmapWidth <= 0 || bitmapHeight <= 0) return null
             val scale = min(viewWidth.toFloat() / bitmapWidth, viewHeight.toFloat() / bitmapHeight)
             val drawnW = bitmapWidth * scale
             val drawnH = bitmapHeight * scale
+            if (!drawnW.isFinite() || !drawnH.isFinite() || drawnW <= 0f || drawnH <= 0f) return null
             val offsetX = (viewWidth - drawnW) / 2f
             val offsetY = (viewHeight - drawnH) / 2f
 
@@ -273,8 +282,10 @@ class FloatingColorPickerController(
  * - 一键生成可直接粘贴到 Lua 的 ROI 表与 `vision.find(...)` 代码片段。
  */
 class FloatingRegionCropController(
-    private val minEdgePx: Int = 4,
+    minEdgePx: Int = 4,
 ) {
+    private val effectiveMinEdgePx: Int = minEdgePx.coerceAtLeast(1)
+
     var selection: FloatingCropSelection? = null
         private set
 
@@ -293,10 +304,12 @@ class FloatingRegionCropController(
         logicalFrameWidth: Int = bitmapWidth,
         logicalFrameHeight: Int = bitmapHeight,
     ): FloatingCropSelection? {
+        if (!startX.isFinite() || !startY.isFinite() || !endX.isFinite() || !endY.isFinite()) return null
         if (viewWidth <= 0 || viewHeight <= 0 || bitmapWidth <= 0 || bitmapHeight <= 0) return null
         val scale = min(viewWidth.toFloat() / bitmapWidth, viewHeight.toFloat() / bitmapHeight)
         val drawnW = bitmapWidth * scale
         val drawnH = bitmapHeight * scale
+        if (!drawnW.isFinite() || !drawnH.isFinite() || drawnW <= 0f || drawnH <= 0f) return null
         val offsetX = (viewWidth - drawnW) / 2f
         val offsetY = (viewHeight - drawnH) / 2f
 
@@ -342,7 +355,7 @@ class FloatingRegionCropController(
         val roiW = (roiRight - roiLeft + 1).coerceAtMost(targetW - roiLeft)
         val roiH = (roiBottom - roiTop + 1).coerceAtMost(targetH - roiTop)
 
-        if (roiW < minEdgePx || roiH < minEdgePx || bmpW < 1 || bmpH < 1) {
+        if (roiW < effectiveMinEdgePx || roiH < effectiveMinEdgePx || bmpW < 1 || bmpH < 1) {
             return null
         }
 
@@ -369,14 +382,17 @@ class FloatingRegionCropController(
         return "{ x = ${r.x}, y = ${r.y}, w = ${r.w}, h = ${r.h} }"
     }
 
-    /** 生成与 Native `lua_vision_find` 100% 对齐的 Lua 找图代码片段。 */
+    /** 生成与 Native `lua_vision_find` 100% 对齐的 Lua 找图代码片段，防模板名 Lua 字符串注入与非有限阈值崩溃。 */
     fun formatFindTemplateLuaSnippet(
         templateName: String? = lastSavedTemplateName,
         threshold: Float = 0.85f,
     ): String? {
         val roiTable = formatRoiLuaTable() ?: return null
-        val safeName = templateName?.takeIf { it.isNotBlank() } ?: "template.png"
-        val formattedThreshold = String.format(Locale.US, "%.2f", threshold.coerceIn(0.1f, 0.99f))
+        val safeName = FloatingNodePickerController.escapeLuaString(
+            templateName?.takeIf { it.isNotBlank() } ?: "template.png",
+        )
+        val validThreshold = if (threshold.isFinite()) threshold.coerceIn(0.1f, 0.99f) else 0.85f
+        val formattedThreshold = String.format(Locale.US, "%.2f", validThreshold)
         return "vision.find({ image = \"$safeName\", threshold = $formattedThreshold, roi = $roiTable })"
     }
 
@@ -457,41 +473,52 @@ class FloatingNodePickerController {
     var selectedNode: FloatingUiNode? = null
         private set
 
-    /** 解析标准视窗树 JSON 并缓存所有可见有效节点，返回加载节点总数。 */
+    /** 解析标准视窗树 JSON 并缓存所有可见有效节点（迭代式 DFS + 深度/节点数/体积上限防栈溢出与 OOM），返回加载节点总数。 */
     fun loadFromViewTreeJson(treeJson: String): Int {
-        val parsed = runCatching { json.parseToJsonElement(treeJson) }.getOrNull()
+        if (treeJson.length > MAX_TREE_JSON_CHARS) {
+            Timber.w("FloatingNodePicker ignored oversized view tree JSON (%d chars)", treeJson.length)
+            resetAll()
+            return 0
+        }
+        val parsed = runCatching { json.parseToJsonElement(treeJson) }
+            .onFailure { Timber.w(it, "FloatingNodePicker failed to parse view tree JSON") }
+            .getOrNull()
         val out = mutableListOf<FloatingUiNode>()
         when (parsed) {
             is JsonArray -> {
                 for (winEl in parsed) {
+                    if (out.size >= MAX_NODES) break
                     val winObj = winEl as? JsonObject ?: continue
                     val pkg = winObj["package"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val root = winObj["root"] as? JsonObject
                     if (root != null) {
-                        collectNode(root, pkg, depth = 0, out = out)
+                        collectNodesIterative(root, pkg, out)
                     } else if (winObj.containsKey("x") && winObj.containsKey("w")) {
-                        collectNode(winObj, pkg, depth = 0, out = out)
+                        collectNodesIterative(winObj, pkg, out)
                     }
                 }
             }
             is JsonObject -> {
                 val pkg = parsed["package"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val root = parsed["root"] as? JsonObject ?: parsed
-                collectNode(root, pkg, depth = 0, out = out)
+                collectNodesIterative(root, pkg, out)
             }
             else -> {
-                nodes = emptyList()
+                resetAll()
                 return 0
             }
         }
         nodes = out
+        clear()
         return out.size
     }
 
     /** 命中指定逻辑屏幕坐标下的最精确节点，并记录从内到外的父节点栈。 */
     fun pickAt(frameX: Int, frameY: Int): FloatingUiNode? {
+        val fx = frameX.toLong()
+        val fy = frameY.toLong()
         val hits = nodes.filter { n ->
-            n.visible && frameX >= n.x && frameX < n.right && frameY >= n.y && frameY < n.bottom
+            n.visible && fx >= n.x.toLong() && fx < n.rightLong && fy >= n.y.toLong() && fy < n.bottomLong
         }.sortedWith(
             compareBy<FloatingUiNode> { it.area }
                 .thenByDescending { it.depth }
@@ -540,6 +567,7 @@ class FloatingNodePickerController {
      */
     fun buildNodeLuaSnippet(withClick: Boolean = true, timeoutMs: Int = 5000): String? {
         val n = selectedNode ?: return null
+        val safeTimeout = timeoutMs.coerceAtLeast(0)
         val chain = StringBuilder("node")
         var hasPrimarySelector = false
 
@@ -569,53 +597,78 @@ class FloatingNodePickerController {
         }
 
         return if (withClick) {
-            "local n = $chain:waitFor($timeoutMs)\nif n then n:click() end"
+            "local n = $chain:waitFor($safeTimeout)\nif n then n:click() end"
         } else {
             "$chain:find()"
         }
     }
 
-    private fun collectNode(
-        obj: JsonObject,
+    private fun collectNodesIterative(
+        root: JsonObject,
         packageName: String,
-        depth: Int,
         out: MutableList<FloatingUiNode>,
     ) {
-        val x = obj["x"]?.jsonPrimitive?.intOrNull ?: 0
-        val y = obj["y"]?.jsonPrimitive?.intOrNull ?: 0
-        val w = obj["w"]?.jsonPrimitive?.intOrNull ?: 0
-        val h = obj["h"]?.jsonPrimitive?.intOrNull ?: 0
-        val visible = obj["visible"]?.jsonPrimitive?.booleanOrNull ?: true
-        if (w > 0 && h > 0) {
-            out += FloatingUiNode(
-                id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                desc = obj["desc"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                className = obj["class"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                packageName = packageName,
-                x = x,
-                y = y,
-                w = w,
-                h = h,
-                clickable = obj["clickable"]?.jsonPrimitive?.booleanOrNull ?: false,
-                enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: true,
-                visible = visible,
-                depth = depth,
-            )
-        }
-        val children = obj["children"] as? JsonArray ?: return
-        for (child in children) {
-            val childObj = child as? JsonObject ?: continue
-            collectNode(childObj, packageName, depth + 1, out)
+        val stack = ArrayDeque<Pair<JsonObject, Int>>()
+        stack.addFirst(root to 0)
+        while (stack.isNotEmpty() && out.size < MAX_NODES) {
+            val (obj, depth) = stack.removeFirst()
+            val x = obj["x"]?.jsonPrimitive?.intOrNull ?: 0
+            val y = obj["y"]?.jsonPrimitive?.intOrNull ?: 0
+            val w = obj["w"]?.jsonPrimitive?.intOrNull ?: 0
+            val h = obj["h"]?.jsonPrimitive?.intOrNull ?: 0
+            val visible = obj["visible"]?.jsonPrimitive?.booleanOrNull ?: true
+            if (w > 0 && h > 0) {
+                out += FloatingUiNode(
+                    id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    desc = obj["desc"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    className = obj["class"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    packageName = packageName,
+                    x = x,
+                    y = y,
+                    w = w,
+                    h = h,
+                    clickable = obj["clickable"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: true,
+                    visible = visible,
+                    depth = depth,
+                )
+            }
+            if (depth >= MAX_DEPTH) continue
+            val children = obj["children"] as? JsonArray ?: continue
+            for (i in children.size - 1 downTo 0) {
+                val childObj = children[i] as? JsonObject ?: continue
+                stack.addFirst(childObj to (depth + 1))
+            }
         }
     }
 
     companion object {
-        fun escapeLuaString(raw: String): String = raw
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\r", "\\r")
-            .replace("\n", "\\n")
+        const val MAX_TREE_JSON_CHARS = 8 * 1024 * 1024
+        const val MAX_DEPTH = 128
+        const val MAX_NODES = 10_000
+
+        fun escapeLuaString(raw: String): String {
+            val sb = StringBuilder(raw.length)
+            for (ch in raw) {
+                when (ch) {
+                    '\\' -> sb.append("\\\\")
+                    '"' -> sb.append("\\\"")
+                    '\r' -> sb.append("\\r")
+                    '\n' -> sb.append("\\n")
+                    '\t' -> sb.append("\\t")
+                    else -> {
+                        val code = ch.code
+                        if (code < 0x20 || code == 0x7F) {
+                            sb.append('\\').append(code.toString().padStart(3, '0'))
+                        } else {
+                            sb.append(ch)
+                        }
+                    }
+                }
+            }
+            return sb.toString()
+        }
 
         /**
          * 将节点逻辑屏幕坐标 `(x, y, w, h)` 反向映射到 `FIT_CENTER` 预览 View 坐标 `[left, top, right, bottom]`。
