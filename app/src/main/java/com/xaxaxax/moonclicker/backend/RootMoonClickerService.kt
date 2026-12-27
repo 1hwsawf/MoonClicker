@@ -43,7 +43,10 @@ class RootMoonClickerService(
     private val logStore: PersistentLogStore? = null,
 ) : IMoonClickerService.Stub() {
 
-    private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+    private val displayManager: DisplayManager? =
+        runCatching { context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager }
+            .onFailure { Timber.w(it, "RootMoonClickerService failed to acquire DisplayManager") }
+            .getOrNull()
     @Volatile
     private var lastCaptureWidth: Int = 0
     @Volatile
@@ -55,7 +58,9 @@ class RootMoonClickerService(
         capturePngFrame = { capturePngScreenBitmap() },
         onModeTransition = { from, to, reason ->
             Timber.i("Root screencap mode transition: %s -> %s (%s)", from, to, reason)
-            logStore?.append("_system_channel", "[SCREENCAP] $from -> $to: $reason")
+            runCatching {
+                logStore?.append("_system_channel", "[SCREENCAP] $from -> $to: $reason")
+            }.onFailure { Timber.w(it, "Root screencap mode transition log failed") }
         },
     )
 
@@ -66,14 +71,18 @@ class RootMoonClickerService(
     )
 
     private fun readDisplayMetrics(): Triple<Int, Int, Int> {
-        val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+        val display = runCatching { displayManager?.getDisplay(Display.DEFAULT_DISPLAY) }
+            .onFailure { Timber.w(it, "RootMoonClickerService getDisplay(0) failed") }
+            .getOrNull()
         val size = Point()
         val metrics = DisplayMetrics()
         if (display != null) {
-            @Suppress("DEPRECATION")
-            display.getRealSize(size)
-            @Suppress("DEPRECATION")
-            display.getRealMetrics(metrics)
+            runCatching {
+                @Suppress("DEPRECATION")
+                display.getRealSize(size)
+                @Suppress("DEPRECATION")
+                display.getRealMetrics(metrics)
+            }.onFailure { Timber.w(it, "RootMoonClickerService readDisplayMetrics failed") }
         }
         val w = when {
             lastCaptureWidth > 0 -> lastCaptureWidth
@@ -158,11 +167,15 @@ class RootMoonClickerService(
         }.onFailure { Timber.w(it, "Root PNG screencap failed") }.getOrNull()
     }
 
-    override fun setOverlayAllowed(packageName: String): Boolean =
-        runSu("appops set ${shellEscape(packageName)} SYSTEM_ALERT_WINDOW allow").first == 0
+    override fun setOverlayAllowed(packageName: String): Boolean {
+        if (!isSafeShellArg(packageName)) return false
+        return runSu("appops set ${shellEscape(packageName.trim())} SYSTEM_ALERT_WINDOW allow").first == 0
+    }
 
-    override fun grantRuntimePermission(packageName: String, permissionName: String): Boolean =
-        runSu("pm grant ${shellEscape(packageName)} ${shellEscape(permissionName)}").first == 0
+    override fun grantRuntimePermission(packageName: String, permissionName: String): Boolean {
+        if (!isSafeShellArg(packageName) || !isSafeShellArg(permissionName)) return false
+        return runSu("pm grant ${shellEscape(packageName.trim())} ${shellEscape(permissionName.trim())}").first == 0
+    }
 
     override fun createVirtualDisplay(name: String?, width: Int, height: Int, densityDpi: Int, flags: Int): Int = -1
     override fun ensureVirtualDeviceAssociation(): Boolean = false
@@ -194,6 +207,7 @@ class RootMoonClickerService(
     override fun setDisplayRotation(displayId: Int, rotation: Int): Boolean = false
 
     override fun launchInDisplay(packageName: String, displayId: Int, excludeFromRecents: Boolean): Boolean {
+        if (!isSafeShellArg(packageName)) return false
         val local = runCatching {
             val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return@runCatching false
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -231,8 +245,9 @@ class RootMoonClickerService(
     }
 
     override fun setAppMuted(packageName: String, muted: Boolean): Boolean {
+        if (!isSafeShellArg(packageName)) return false
         val mode = if (muted) "deny" else "allow"
-        return runSu("appops set ${shellEscape(packageName)} PLAY_AUDIO $mode").first == 0
+        return runSu("appops set ${shellEscape(packageName.trim())} PLAY_AUDIO $mode").first == 0
     }
 
     override fun getViewTree(displayId: Int): String {
@@ -308,81 +323,115 @@ class RootMoonClickerService(
     }
 
     override fun destroy() {
-        framePump.shutdown()
-        screencapEngine.reset()
+        runCatching { framePump.shutdown() }
+            .onFailure { Timber.w(it, "RootMoonClickerService framePump.shutdown failed") }
+        runCatching { screencapEngine.reset() }
+            .onFailure { Timber.w(it, "RootMoonClickerService screencapEngine.reset failed") }
         closeSharedShell()
     }
 
-    private fun parseUiAutomatorXmlToJson(xml: String): String {
-        return runCatching {
-            val factory = XmlPullParserFactory.newInstance()
-            val parser = factory.newPullParser()
-            parser.setInput(StringReader(xml))
-            val stack = ArrayDeque<JSONObject>()
-            var rootNode: JSONObject? = null
-            var rootPackage: String? = null
-            var event = parser.eventType
-            while (event != XmlPullParser.END_DOCUMENT) {
-                if (event == XmlPullParser.START_TAG && parser.name == "node") {
-                    val boundsStr = parser.getAttributeValue(null, "bounds").orEmpty()
-                    val m = BOUNDS_REGEX.find(boundsStr)
-                    val left = m?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                    val top = m?.groupValues?.get(2)?.toIntOrNull() ?: 0
-                    val right = m?.groupValues?.get(3)?.toIntOrNull() ?: 0
-                    val bottom = m?.groupValues?.get(4)?.toIntOrNull() ?: 0
-                    val pkg = parser.getAttributeValue(null, "package")
-                    if (rootPackage == null && !pkg.isNullOrBlank()) rootPackage = pkg
-                    val obj = JSONObject().apply {
-                        parser.getAttributeValue(null, "class")?.takeIf { it.isNotEmpty() }?.let { put("class", it) }
-                        parser.getAttributeValue(null, "text")?.takeIf { it.isNotEmpty() }?.let { put("text", it) }
-                        parser.getAttributeValue(null, "resource-id")?.takeIf { it.isNotEmpty() }?.let { put("id", it) }
-                        parser.getAttributeValue(null, "content-desc")?.takeIf { it.isNotEmpty() }?.let { put("desc", it) }
-                        put("x", left)
-                        put("y", top)
-                        put("w", (right - left).coerceAtLeast(0))
-                        put("h", (bottom - top).coerceAtLeast(0))
-                        put("cx", (left + right) / 2)
-                        put("cy", (top + bottom) / 2)
-                        put("clickable", parser.getAttributeValue(null, "clickable") == "true")
-                        put("long_clickable", parser.getAttributeValue(null, "long-clickable") == "true")
-                        put("checkable", parser.getAttributeValue(null, "checkable") == "true")
-                        put("checked", parser.getAttributeValue(null, "checked") == "true")
-                        put("enabled", parser.getAttributeValue(null, "enabled") != "false")
-                        put("focusable", parser.getAttributeValue(null, "focusable") == "true")
-                        put("focused", parser.getAttributeValue(null, "focused") == "true")
-                        put("selected", parser.getAttributeValue(null, "selected") == "true")
-                        put("scrollable", parser.getAttributeValue(null, "scrollable") == "true")
-                        put("editable", false)
-                        put("visible", true)
-                        put("children", JSONArray())
-                    }
-                    if (stack.isNotEmpty()) {
-                        stack.last().getJSONArray("children").put(obj)
-                    } else {
-                        rootNode = obj
-                    }
-                    stack.addLast(obj)
-                } else if (event == XmlPullParser.END_TAG && parser.name == "node") {
-                    if (stack.isNotEmpty()) stack.removeLast()
-                }
-                event = parser.next()
-            }
-            if (rootNode == null) {
-                "[]"
-            } else {
-                val window = JSONObject().apply {
-                    put("type", "application")
-                    rootPackage?.let { put("package", it) }
-                    put("root", rootNode)
-                }
-                JSONArray().put(window).toString()
-            }
-        }.onFailure { Timber.w(it, "Failed to parse uiautomator XML view tree") }
-            .getOrDefault("[]")
-    }
+    private fun parseUiAutomatorXmlToJson(xml: String): String = Companion.parseUiAutomatorXmlToJson(xml)
 
     companion object {
-        private val BOUNDS_REGEX = Regex("""\[(\d+),(\d+)]\[(\d+),(\d+)]""")
+        private val BOUNDS_REGEX = Regex("""\[(-?\d+),(-?\d+)]\[(-?\d+),(-?\d+)]""")
+        internal const val MAX_XML_CHARS = 8 * 1024 * 1024
+        internal const val MAX_XML_NODES = 10_000
+        internal const val MAX_XML_DEPTH = 128
+
+        internal fun isSafeShellArg(value: String?): Boolean {
+            if (value == null) return false
+            val trimmed = value.trim()
+            return trimmed.isNotEmpty() && !value.any { it.code < 0x20 || it == '\u007f' }
+        }
+
+        internal fun parseUiAutomatorXmlToJson(xml: String): String {
+            if (xml.isBlank() || xml.length > MAX_XML_CHARS) {
+                if (xml.length > MAX_XML_CHARS) {
+                    Timber.w("uiautomator XML exceeded %d chars (%d); rejecting", MAX_XML_CHARS, xml.length)
+                }
+                return "[]"
+            }
+            return runCatching {
+                val factory = XmlPullParserFactory.newInstance()
+                val parser = factory.newPullParser()
+                parser.setInput(StringReader(xml))
+                val stack = ArrayDeque<JSONObject>()
+                var skippedDepth = 0
+                var nodeCount = 0
+                var rootNode: JSONObject? = null
+                var rootPackage: String? = null
+                var event = parser.eventType
+                while (event != XmlPullParser.END_DOCUMENT) {
+                    if (event == XmlPullParser.START_TAG && parser.name == "node") {
+                        if (skippedDepth > 0 || nodeCount >= MAX_XML_NODES || stack.size >= MAX_XML_DEPTH) {
+                            skippedDepth++
+                        } else {
+                            nodeCount++
+                            val boundsStr = parser.getAttributeValue(null, "bounds").orEmpty()
+                            val m = BOUNDS_REGEX.find(boundsStr)
+                            val left = m?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                            val top = m?.groupValues?.get(2)?.toIntOrNull() ?: 0
+                            val right = m?.groupValues?.get(3)?.toIntOrNull() ?: 0
+                            val bottom = m?.groupValues?.get(4)?.toIntOrNull() ?: 0
+                            val width = (right.toLong() - left.toLong()).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                            val height = (bottom.toLong() - top.toLong()).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                            val cx = ((left.toLong() + right.toLong()) / 2L).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+                            val cy = ((top.toLong() + bottom.toLong()) / 2L).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+                            val pkg = parser.getAttributeValue(null, "package")
+                            if (rootPackage == null && !pkg.isNullOrBlank()) rootPackage = pkg
+                            val obj = JSONObject().apply {
+                                parser.getAttributeValue(null, "class")?.takeIf { it.isNotEmpty() }?.let { put("class", it) }
+                                parser.getAttributeValue(null, "text")?.takeIf { it.isNotEmpty() }?.let { put("text", it) }
+                                parser.getAttributeValue(null, "resource-id")?.takeIf { it.isNotEmpty() }?.let { put("id", it) }
+                                parser.getAttributeValue(null, "content-desc")?.takeIf { it.isNotEmpty() }?.let { put("desc", it) }
+                                put("x", left)
+                                put("y", top)
+                                put("w", width)
+                                put("h", height)
+                                put("cx", cx)
+                                put("cy", cy)
+                                put("clickable", parser.getAttributeValue(null, "clickable") == "true")
+                                put("long_clickable", parser.getAttributeValue(null, "long-clickable") == "true")
+                                put("checkable", parser.getAttributeValue(null, "checkable") == "true")
+                                put("checked", parser.getAttributeValue(null, "checked") == "true")
+                                put("enabled", parser.getAttributeValue(null, "enabled") != "false")
+                                put("focusable", parser.getAttributeValue(null, "focusable") == "true")
+                                put("focused", parser.getAttributeValue(null, "focused") == "true")
+                                put("selected", parser.getAttributeValue(null, "selected") == "true")
+                                put("scrollable", parser.getAttributeValue(null, "scrollable") == "true")
+                                put("editable", false)
+                                put("visible", true)
+                                put("children", JSONArray())
+                            }
+                            if (stack.isNotEmpty()) {
+                                stack.last().getJSONArray("children").put(obj)
+                            } else {
+                                rootNode = obj
+                            }
+                            stack.addLast(obj)
+                        }
+                    } else if (event == XmlPullParser.END_TAG && parser.name == "node") {
+                        if (skippedDepth > 0) {
+                            skippedDepth--
+                        } else if (stack.isNotEmpty()) {
+                            stack.removeLast()
+                        }
+                    }
+                    event = parser.next()
+                }
+                if (rootNode == null) {
+                    "[]"
+                } else {
+                    val window = JSONObject().apply {
+                        put("type", "application")
+                        rootPackage?.let { put("package", it) }
+                        put("root", rootNode)
+                    }
+                    JSONArray().put(window).toString()
+                }
+            }.onFailure { Timber.w(it, "Failed to parse uiautomator XML view tree") }
+                .getOrDefault("[]")
+        }
 
         private const val MAX_READER_THREADS = 16
         internal const val DEFAULT_MAX_PROCESS_BYTES: Long = 64L * 1024L * 1024L
@@ -484,7 +533,10 @@ class RootMoonClickerService(
         }
 
         fun runSu(command: String, timeoutSeconds: Long = 5): Pair<Int, String> {
-            val timeoutMs = timeoutSeconds.coerceAtLeast(1L) * 1_000L
+            if (command.indexOf(' ') >= 0) {
+                return -1 to "invalid command (contains NUL)"
+            }
+            val timeoutMs = timeoutSeconds.coerceIn(1L, 300L) * 1_000L
             val persistent = sharedRootShell.exec(command, timeoutMs)
             if (persistent.first != -1 || persistent.second == "timeout") {
                 return persistent
@@ -518,7 +570,8 @@ class RootMoonClickerService(
 
         fun queryCurrentScreenSummary(context: Context): String {
             return runCatching {
-                val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                    ?: return "1080×1920 (420 dpi)"
                 val display = dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return "1080×1920 (420 dpi)"
                 val size = Point()
                 val metrics = DisplayMetrics()

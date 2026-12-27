@@ -1,6 +1,8 @@
 package com.xaxaxax.moonclicker.backend
 
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import io.mockk.every
+import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -145,5 +147,121 @@ class BackendChannelAndShellHardeningTest {
         hbController.stopHeartbeat()
         hbScope.runCurrent()
         assertFalse(hbController.currentSnapshot.heartbeatRunning)
+    }
+
+    @Test
+    fun channelFailover_isolatesFailingLogStore_andThrowingPreferredMode_andClampsThreshold() = runTest {
+        val failingLogs = mockk<PersistentLogStore>()
+        every { failingLogs.appendSystem(any(), any(), any(), any()) } throws RuntimeException("disk full")
+
+        var throwPreferred = true
+        val port = object : ChannelProbePort {
+            override fun currentPreferredMode(): WorkMode {
+                if (throwPreferred) throw IllegalStateException("prefs io error")
+                return WorkMode.SHIZUKU
+            }
+            override suspend fun isChannelHealthy(mode: WorkMode): Boolean = mode == WorkMode.ROOT
+            override suspend fun reconnectChannel(mode: WorkMode): Boolean = false
+            override suspend fun activateChannel(mode: WorkMode) {}
+        }
+
+        // Constructor & probe must survive throwing currentPreferredMode() + throwing logStore + non-positive threshold
+        val controller = ChannelFailoverController(
+            scope = this,
+            port = port,
+            logStore = failingLogs,
+            failureThreshold = 0,
+        )
+        assertEquals(WorkMode.SHIZUKU, controller.currentSnapshot.preferredMode)
+
+        controller.onPreferredModeChanged(WorkMode.WIRELESS_ADB)
+        assertEquals(WorkMode.WIRELESS_ADB, controller.currentSnapshot.preferredMode)
+
+        throwPreferred = false
+        val res = controller.probeAndRecover("heartbeat", allowFailover = false)
+        assertEquals(ChannelRecoveryAction.DEGRADED_FAILOVER, res.action)
+        assertEquals(WorkMode.ROOT, res.activeMode)
+    }
+
+    @Test
+    fun accessibilityHealthMonitor_rejectsBlankPackageOrServiceName() {
+        assertFalse(
+            AccessibilityHealthMonitor.isComponentEnabledInSettingString(
+                enabledServicesSetting = "/:com.example/.Svc",
+                packageName = "",
+                serviceClassName = "",
+            ),
+        )
+        assertFalse(
+            AccessibilityHealthMonitor.isComponentEnabledInSettingString(
+                enabledServicesSetting = "com.example/com.example.Svc",
+                packageName = "   ",
+                serviceClassName = "com.example.Svc",
+            ),
+        )
+        assertTrue(
+            AccessibilityHealthMonitor.isComponentEnabledInSettingString(
+                enabledServicesSetting = "com.example/.Svc",
+                packageName = "com.example",
+                serviceClassName = "com.example.Svc",
+            ),
+        )
+    }
+
+    @Test
+    fun rootService_rejectsNulAndUnsafeShellArgs_andParsesNegativeOrExtremeBoundsSafely() {
+        val (nulCode, nulMsg) = RootMoonClickerService.runSu("echo hi\u0000evil", timeoutSeconds = 1)
+        assertEquals(-1, nulCode)
+        assertTrue(nulMsg.contains("NUL"))
+
+        assertFalse(RootMoonClickerService.isSafeShellArg(""))
+        assertFalse(RootMoonClickerService.isSafeShellArg("   "))
+        assertFalse(RootMoonClickerService.isSafeShellArg("com.bad\n.pkg"))
+        assertFalse(RootMoonClickerService.isSafeShellArg("com.bad\u0000.pkg"))
+        assertTrue(RootMoonClickerService.isSafeShellArg("com.xaxaxax.moonclicker"))
+
+        // Blank or oversized XML returns empty array cleanly
+        assertEquals("[]", RootMoonClickerService.parseUiAutomatorXmlToJson("   "))
+        val oversized = "<hierarchy>" + "a".repeat(RootMoonClickerService.MAX_XML_CHARS + 16) + "</hierarchy>"
+        assertEquals("[]", RootMoonClickerService.parseUiAutomatorXmlToJson(oversized))
+    }
+
+    @Test
+    fun boundedFramePool_isolatesThrowingPredicateCallbacksInBorrowAndRelease() {
+        var disposed = 0
+        var shouldThrowReusable = false
+        val pool = BoundedFramePool<String>(
+            maxEntries = 2,
+            maxBytes = 1024L,
+            byteSizeOf = { 64L },
+            canReuseFor = { item, _, _ ->
+                if (item == "bad-match") throw IllegalStateException("corrupt item")
+                item == "good"
+            },
+            isReusable = { item ->
+                if (shouldThrowReusable && item == "bad-reuse") throw IllegalStateException("recycled crash")
+                true
+            },
+            disposeItem = { disposed++ },
+        )
+
+        pool.release("bad-reuse")
+        pool.release("good")
+        assertEquals(2, pool.stats().pooledCount)
+
+        // Throwing isReusable during borrow evicts the corrupt entry and still returns the healthy one
+        shouldThrowReusable = true
+        val borrowed = pool.borrow(100, 100)
+        assertEquals("good", borrowed)
+        assertEquals(0, pool.stats().pooledCount)
+
+        // Throwing isReusable during release disposes the item instead of crashing
+        pool.release("bad-reuse")
+        assertEquals(1, disposed)
+
+        // Throwing canReuseFor during borrow does not crash
+        shouldThrowReusable = false
+        pool.release("bad-match")
+        assertEquals(null, pool.borrow(100, 100))
     }
 }

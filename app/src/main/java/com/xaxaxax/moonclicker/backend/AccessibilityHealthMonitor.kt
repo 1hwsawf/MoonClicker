@@ -66,7 +66,7 @@ object AccessibilityHealthMonitor {
         packageName: String,
         serviceClassName: String,
     ): Boolean {
-        if (enabledServicesSetting.isNullOrBlank()) return false
+        if (enabledServicesSetting.isNullOrBlank() || packageName.isBlank() || serviceClassName.isBlank()) return false
         val shortName = if (serviceClassName.startsWith("$packageName.")) {
             serviceClassName.removePrefix(packageName)
         } else {

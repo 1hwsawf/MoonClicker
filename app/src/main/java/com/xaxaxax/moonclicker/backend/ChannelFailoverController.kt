@@ -87,11 +87,14 @@ class ChannelFailoverController(
     private val failureThreshold: Int = DEFAULT_FAILURE_THRESHOLD,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
+    private val safeFailureThreshold = failureThreshold.coerceAtLeast(1)
     private val probeMutex = Mutex()
     private val heartbeatGeneration = AtomicLong(0L)
     private var heartbeatJob: Job? = null
 
-    private val initialMode = port.currentPreferredMode()
+    private val initialMode = runCatching { port.currentPreferredMode() }
+        .onFailure { Timber.w(it, "ChannelFailoverController initial currentPreferredMode() failed") }
+        .getOrDefault(WorkMode.SHIZUKU)
     private val _stateFlow = MutableStateFlow(
         ChannelHealthSnapshot(
             preferredMode = initialMode,
@@ -126,7 +129,15 @@ class ChannelFailoverController(
             lastEvent = "preferred_changed:${newPreferred.name}",
             lastProbeAtMs = now,
         )
-        logStore?.appendSystem(CHANNEL_LOG_ID, "CHANNEL", "首选通道已切换为 ${newPreferred.name}", now)
+        safeAppendLog("首选通道已切换为 ${newPreferred.name}", now)
+    }
+
+    private fun safeAppendLog(message: String, nowMs: Long) {
+        runCatching {
+            logStore?.appendSystem(CHANNEL_LOG_ID, "CHANNEL", message, nowMs)
+        }.onFailure {
+            Timber.w(it, "ChannelFailoverController failed to append persistent log")
+        }
     }
 
     /** 启动周期性健康心跳探测（幂等，若已在运行则直接返回；通过代次防止旧协程退出误清状态）。 */
@@ -177,7 +188,9 @@ class ChannelFailoverController(
     ): ChannelRecoveryResult = probeMutex.withLock {
         val now = clock()
         val prev = _stateFlow.value
-        val preferred = port.currentPreferredMode()
+        val preferred = runCatching { port.currentPreferredMode() }
+            .onFailure { Timber.w(it, "ChannelFailoverController currentPreferredMode() failed; keeping %s", prev.preferredMode) }
+            .getOrDefault(prev.preferredMode)
         val activeBefore = if (prev.preferredMode != preferred) preferred else prev.activeMode
         val states = prev.channelStates.toMutableMap()
 
@@ -222,12 +235,7 @@ class ChannelFailoverController(
                 detail = "activate_failed:${t.message ?: t.javaClass.simpleName}",
                 lastCheckedAtMs = now,
             )
-            logStore?.appendSystem(
-                CHANNEL_LOG_ID,
-                "CHANNEL",
-                "切换通道 ${mode.name} 失败（phase=$phase, trigger=$trigger）：${t.message ?: t.javaClass.simpleName}",
-                now,
-            )
+            safeAppendLog("切换通道 ${mode.name} 失败（phase=$phase, trigger=$trigger）：${t.message ?: t.javaClass.simpleName}", now)
             false
         }
 
@@ -246,12 +254,7 @@ class ChannelFailoverController(
                     channelStates = states,
                 )
                 _stateFlow.value = updated
-                logStore?.appendSystem(
-                    CHANNEL_LOG_ID,
-                    "CHANNEL",
-                    "首选通道 ${preferred.name} 已恢复，自动从 ${activeBefore.name} 无感回切（trigger=$trigger）",
-                    now,
-                )
+                safeAppendLog("首选通道 ${preferred.name} 已恢复，自动从 ${activeBefore.name} 无感回切（trigger=$trigger）", now)
                 return@withLock ChannelRecoveryResult(
                     action = ChannelRecoveryAction.FAILBACK_RESTORED,
                     previousMode = activeBefore,
@@ -297,12 +300,7 @@ class ChannelFailoverController(
                 channelStates = states,
             )
             _stateFlow.value = updated
-            logStore?.appendSystem(
-                CHANNEL_LOG_ID,
-                "CHANNEL",
-                "通道 ${activeBefore.name} 原地重连成功（trigger=$trigger）",
-                now,
-            )
+            safeAppendLog("通道 ${activeBefore.name} 原地重连成功（trigger=$trigger）", now)
             return@withLock ChannelRecoveryResult(
                 action = ChannelRecoveryAction.RECONNECTED,
                 previousMode = activeBefore,
@@ -313,7 +311,7 @@ class ChannelFailoverController(
         }
 
         val nextFailures = prev.consecutiveFailures + 1
-        val shouldFailover = allowFailover || nextFailures >= failureThreshold
+        val shouldFailover = allowFailover || nextFailures >= safeFailureThreshold
 
         // 4. 按确定性回退链寻找可用替代通道；若 activateChannel 失败则跳过并尝试下一候选
         if (shouldFailover) {
@@ -334,12 +332,7 @@ class ChannelFailoverController(
                         channelStates = states,
                     )
                     _stateFlow.value = updated
-                    logStore?.appendSystem(
-                        CHANNEL_LOG_ID,
-                        "CHANNEL",
-                        "通道 ${activeBefore.name} 异常，已自动降级切换至 ${candidate.name}（trigger=$trigger）",
-                        now,
-                    )
+                    safeAppendLog("通道 ${activeBefore.name} 异常，已自动降级切换至 ${candidate.name}（trigger=$trigger）", now)
                     return@withLock ChannelRecoveryResult(
                         action = ChannelRecoveryAction.DEGRADED_FAILOVER,
                         previousMode = activeBefore,
@@ -362,12 +355,7 @@ class ChannelFailoverController(
             channelStates = states,
         )
         _stateFlow.value = updated
-        logStore?.appendSystem(
-            CHANNEL_LOG_ID,
-            "CHANNEL",
-            "通道 ${activeBefore.name} 探测失败（连续失败 $nextFailures 次，trigger=$trigger），暂无可用降级通道",
-            now,
-        )
+        safeAppendLog("通道 ${activeBefore.name} 探测失败（连续失败 $nextFailures 次，trigger=$trigger），暂无可用降级通道", now)
         ChannelRecoveryResult(
             action = ChannelRecoveryAction.ALL_UNAVAILABLE,
             previousMode = activeBefore,

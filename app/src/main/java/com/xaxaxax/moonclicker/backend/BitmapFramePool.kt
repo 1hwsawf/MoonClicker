@@ -46,12 +46,18 @@ class BoundedFramePool<T : Any>(
             val iter = pool.iterator()
             while (iter.hasNext()) {
                 val entry = iter.next()
-                if (!isReusable(entry.item)) {
+                val reusable = runCatching { isReusable(entry.item) }
+                    .onFailure { Timber.w(it, "BoundedFramePool isReusable check failed; evicting entry") }
+                    .getOrDefault(false)
+                if (!reusable) {
                     iter.remove()
                     pooledBytes = (pooledBytes - entry.bytes).coerceAtLeast(0L)
                     continue
                 }
-                if (canReuseFor(entry.item, width, height)) {
+                val matches = runCatching { canReuseFor(entry.item, width, height) }
+                    .onFailure { Timber.w(it, "BoundedFramePool canReuseFor check failed") }
+                    .getOrDefault(false)
+                if (matches) {
                     iter.remove()
                     pooledBytes = (pooledBytes - entry.bytes).coerceAtLeast(0L)
                     hits++
@@ -72,7 +78,10 @@ class BoundedFramePool<T : Any>(
         var toDispose: MutableList<T>? = null
         synchronized(lock) {
             releases++
-            if (!isReusable(item) || bytes <= 0L || bytes > safeMaxBytes || safeMaxEntries <= 0) {
+            val reusable = runCatching { isReusable(item) }
+                .onFailure { Timber.w(it, "BoundedFramePool isReusable failed on release") }
+                .getOrDefault(false)
+            if (!reusable || bytes <= 0L || bytes > safeMaxBytes || safeMaxEntries <= 0) {
                 toDispose = mutableListOf(item)
             } else {
                 // 防止同一对象重复入池导致双释放
@@ -151,6 +160,7 @@ class BitmapFramePool(
 
     /** 借出精确尺寸的可变 ARGB_8888 Bitmap，未命中时新建。 */
     fun acquire(width: Int, height: Int): Bitmap {
+        require(width > 0 && height > 0) { "Bitmap dimensions must be positive: ${width}x${height}" }
         val reused = delegate.borrow(width, height)
         if (reused != null) return reused
         return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)

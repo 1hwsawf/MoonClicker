@@ -25,22 +25,30 @@ class AccessibilityMoonClickerService(
     private val context: Context,
 ) : IMoonClickerService.Stub() {
 
-    private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+    private val displayManager: DisplayManager? =
+        runCatching { context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager }
+            .onFailure { Timber.w(it, "AccessibilityMoonClickerService failed to acquire DisplayManager") }
+            .getOrNull()
     private val framePump = LocalDisplayFramePump(
         intervalMs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) 250L else 1050L,
         captureFrame = { MoonClickerAccessibilityService.instance?.captureScreenBitmap() },
     )
 
-    private fun physicalDisplay(): Display? = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+    private fun physicalDisplay(): Display? =
+        runCatching { displayManager?.getDisplay(Display.DEFAULT_DISPLAY) }
+            .onFailure { Timber.w(it, "AccessibilityMoonClickerService getDisplay(0) failed") }
+            .getOrNull()
 
     private fun readDisplayMetrics(): Triple<Int, Int, Int> {
         val display = physicalDisplay() ?: return Triple(1080, 1920, 420)
         val size = Point()
-        @Suppress("DEPRECATION")
-        display.getRealSize(size)
         val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        display.getRealMetrics(metrics)
+        runCatching {
+            @Suppress("DEPRECATION")
+            display.getRealSize(size)
+            @Suppress("DEPRECATION")
+            display.getRealMetrics(metrics)
+        }.onFailure { Timber.w(it, "AccessibilityMoonClickerService readDisplayMetrics failed") }
         val w = if (size.x > 0) size.x else 1080
         val h = if (size.y > 0) size.y else 1920
         val dpi = if (metrics.densityDpi > 0) metrics.densityDpi else 420
@@ -91,6 +99,8 @@ class AccessibilityMoonClickerService(
     override fun setDisplayRotation(displayId: Int, rotation: Int): Boolean = false
 
     override fun launchInDisplay(packageName: String, displayId: Int, excludeFromRecents: Boolean): Boolean {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty() || packageName.any { it.code < 0x20 }) return false
         return runCatching {
             val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

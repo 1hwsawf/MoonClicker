@@ -80,7 +80,9 @@ class MoonClickerAccessibilityService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
         if (event != null && event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.action == KeyEvent.ACTION_DOWN) {
-            val handled = onVolumeDownStop?.invoke() == true
+            val handled = runCatching { onVolumeDownStop?.invoke() == true }
+                .onFailure { Timber.w(it, "MoonClickerAccessibilityService onVolumeDownStop callback failed") }
+                .getOrDefault(false)
             if (handled) return true
         }
         return super.onKeyEvent(event)
@@ -99,9 +101,11 @@ class MoonClickerAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        markDisconnected()
+        runCatching { markDisconnected() }
+            .onFailure { Timber.w(it, "MoonClickerAccessibilityService markDisconnected failed on destroy") }
         // 服务销毁时立即关闭截屏线程池，防止后台线程泄漏
-        screenshotExecutor.shutdownNow()
+        runCatching { screenshotExecutor.shutdownNow() }
+            .onFailure { Timber.w(it, "MoonClickerAccessibilityService screenshotExecutor shutdown failed") }
         Timber.i("MoonClickerAccessibilityService destroyed")
         super.onDestroy()
     }
@@ -116,7 +120,8 @@ class MoonClickerAccessibilityService : AccessibilityService() {
             lastDisconnectedAtMs = now
             disconnectCount += 1
             _lifecycleEventFlow.value = AccessibilityLifecycleEvent.Disconnected(now)
-            onServiceDisconnected?.invoke()
+            runCatching { onServiceDisconnected?.invoke() }
+                .onFailure { Timber.w(it, "MoonClickerAccessibilityService onServiceDisconnected callback failed") }
         }
     }
 
