@@ -60,6 +60,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewModelScope
 import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.core.AppSettings
+import com.xaxaxax.moonclicker.ui.common.runCatchingNonCancellation
 import com.xaxaxax.moonclicker.ui.component.PermissionRationaleDialog
 import com.xaxaxax.moonclicker.ui.component.ToggleSettingItem
 import com.xaxaxax.moonclicker.update.AvailableUpdate
@@ -80,6 +81,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import timber.log.Timber
 import javax.inject.Inject
 
 data class UpdateUiState(
@@ -148,7 +150,10 @@ class UpdateSettingsViewModel @Inject constructor(
         resumed = true
         installer.setSettingsVisible(true)
         viewModelScope.launch {
-            if (downloader.refresh() is DownloadState.Running) trackProgress()
+            val state = runCatchingNonCancellation { downloader.refresh() }
+                .onFailure { Timber.w(it, "UpdateSettingsViewModel.onResume refresh failed") }
+                .getOrNull()
+            if (state is DownloadState.Running) trackProgress()
         }
     }
 
@@ -156,6 +161,12 @@ class UpdateSettingsViewModel @Inject constructor(
         resumed = false
         installer.setSettingsVisible(false)
         progressJob?.cancel()
+        progressJob = null
+    }
+
+    override fun onCleared() {
+        onPause()
+        super.onCleared()
     }
 
     /**
@@ -170,7 +181,10 @@ class UpdateSettingsViewModel @Inject constructor(
             return
         }
         viewModelScope.launch {
-            when (val outcome = checker.check()) {
+            val outcome = runCatchingNonCancellation { checker.check() }
+                .onFailure { Timber.w(it, "UpdateSettingsViewModel.onRowClick check failed") }
+                .getOrElse { CheckOutcome.Failed(it.message ?: it.javaClass.simpleName) }
+            when (outcome) {
                 is CheckOutcome.Available -> _showUpdateDialog.value = true
                 CheckOutcome.UpToDate -> _toast.value = UpdateToast.UpToDate
                 is CheckOutcome.Failed -> _toast.value = UpdateToast.Failed(outcome.reason)
@@ -184,13 +198,23 @@ class UpdateSettingsViewModel @Inject constructor(
 
     fun download(update: AvailableUpdate) {
         viewModelScope.launch {
-            downloader.start(update)
-            trackProgress()
+            runCatchingNonCancellation {
+                downloader.start(update)
+                trackProgress()
+            }.onFailure { err ->
+                Timber.w(err, "UpdateSettingsViewModel.download failed")
+                _toast.value = UpdateToast.Failed(err.message ?: err.javaClass.simpleName)
+            }
         }
     }
 
     fun cancelDownload() {
-        viewModelScope.launch { downloader.cancel() }
+        progressJob?.cancel()
+        progressJob = null
+        viewModelScope.launch {
+            runCatchingNonCancellation { downloader.cancel() }
+                .onFailure { Timber.w(it, "UpdateSettingsViewModel.cancelDownload failed") }
+        }
     }
 
     fun skip(update: AvailableUpdate) {
@@ -200,11 +224,16 @@ class UpdateSettingsViewModel @Inject constructor(
 
     fun install() {
         viewModelScope.launch {
-            val ready = downloader.refresh() as? DownloadState.Ready ?: return@launch
-            if (installer.canInstall()) {
-                installer.install(ready.downloadId)
-            } else {
-                _showInstallRationale.value = true
+            runCatchingNonCancellation {
+                val ready = downloader.refresh() as? DownloadState.Ready ?: return@runCatchingNonCancellation
+                if (installer.canInstall()) {
+                    installer.install(ready.downloadId)
+                } else {
+                    _showInstallRationale.value = true
+                }
+            }.onFailure { err ->
+                Timber.w(err, "UpdateSettingsViewModel.install failed")
+                _toast.value = UpdateToast.Failed(err.message ?: err.javaClass.simpleName)
             }
         }
     }
@@ -228,7 +257,10 @@ class UpdateSettingsViewModel @Inject constructor(
     fun setIncludePrereleases(enabled: Boolean) {
         appSettings.setIncludePrereleases(enabled)
         checker.invalidate()
-        viewModelScope.launch { checker.check() }
+        viewModelScope.launch {
+            runCatchingNonCancellation { checker.check() }
+                .onFailure { Timber.w(it, "UpdateSettingsViewModel.setIncludePrereleases check failed") }
+        }
     }
 
     fun consumeToast() {
@@ -237,7 +269,10 @@ class UpdateSettingsViewModel @Inject constructor(
 
     private fun trackProgress() {
         if (!resumed || progressJob?.isActive == true) return
-        progressJob = viewModelScope.launch { downloader.trackProgress() }
+        progressJob = viewModelScope.launch {
+            runCatchingNonCancellation { downloader.trackProgress() }
+                .onFailure { Timber.w(it, "UpdateSettingsViewModel.trackProgress failed") }
+        }
     }
 }
 

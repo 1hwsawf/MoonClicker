@@ -14,12 +14,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.xaxaxax.moonclicker.core.AppLocale
 import com.xaxaxax.moonclicker.core.AppSettings
+import com.xaxaxax.moonclicker.ui.common.runCatchingNonCancellation
 import com.xaxaxax.moonclicker.ui.theme.MoonClickerTheme
 import com.xaxaxax.moonclicker.update.UpdateChecker
 import com.xaxaxax.moonclicker.update.UpdateInstaller
 import com.xaxaxax.moonclicker.workbench.WorkbenchService
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
+import timber.log.Timber
 import javax.inject.Inject
 
 
@@ -85,7 +87,10 @@ class MoonClickerActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        lifecycleScope.launch { updateChecker.checkIfDue() }
+        lifecycleScope.launch {
+            runCatchingNonCancellation { updateChecker.checkIfDue() }
+                .onFailure { Timber.w(it, "Automatic update check failed in onStart") }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -100,13 +105,28 @@ class MoonClickerActivity : ComponentActivity() {
      */
     private fun reconcileWorkbenchState() {
         if (!appSettings.workbenchEnabled.value) return
-        ContextCompat.startForegroundService(this, Intent(this, WorkbenchService::class.java))
+        runCatching {
+            ContextCompat.startForegroundService(this, Intent(this, WorkbenchService::class.java))
+        }.onFailure { err ->
+            Timber.w(err, "Failed to reconcile WorkbenchService foreground state on startup")
+        }
     }
 
     private fun consumeNavTarget(intent: Intent?) {
-        intent?.getStringExtra(EXTRA_NAV_TARGET)?.let { navTarget.value = it }
-        if (intent?.getBooleanExtra(EXTRA_INSTALL_UPDATE, false) == true) updateInstaller.requestInstall()
+        normalizeNavTarget(intent?.getStringExtra(EXTRA_NAV_TARGET))?.let { navTarget.value = it }
+        if (intent?.getBooleanExtra(EXTRA_INSTALL_UPDATE, false) == true) {
+            runCatching { updateInstaller.requestInstall() }
+                .onFailure { Timber.w(it, "Failed to dispatch update install request from notification intent") }
+        }
         intent?.removeExtra(EXTRA_NAV_TARGET)
         intent?.removeExtra(EXTRA_INSTALL_UPDATE)
+    }
+}
+
+internal fun normalizeNavTarget(raw: String?): String? {
+    val trimmed = raw?.trim().orEmpty()
+    return when (trimmed) {
+        NAV_TARGET_SCRIPTS, NAV_TARGET_SETTINGS -> trimmed
+        else -> null
     }
 }

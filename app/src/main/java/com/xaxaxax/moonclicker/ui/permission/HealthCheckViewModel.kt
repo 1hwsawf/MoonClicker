@@ -16,8 +16,10 @@ import com.xaxaxax.moonclicker.shizuku.ShizukuManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import jakarta.inject.Inject
+import com.xaxaxax.moonclicker.ui.common.runCatchingNonCancellation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -45,6 +47,8 @@ class HealthCheckViewModel @Inject constructor(
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
+
+    private var refreshJob: Job? = null
 
     private val baseStatus = combine(
         appSettings.workMode,
@@ -92,11 +96,15 @@ class HealthCheckViewModel @Inject constructor(
     }
 
     fun refresh() {
-        viewModelScope.launch {
-            _isChecking.value = true
+        refreshJob?.cancel()
+        _isChecking.value = true
+        lateinit var currentJob: Job
+        currentJob = viewModelScope.launch {
             try {
-                permissionManager.refreshPermissions()
-                shizukuManager.refreshAccess()
+                runCatchingNonCancellation { permissionManager.refreshPermissions() }
+                    .onFailure { Timber.w(it, "Failed to refresh permissions in HealthCheckViewModel") }
+                runCatchingNonCancellation { shizukuManager.refreshAccess() }
+                    .onFailure { Timber.w(it, "Failed to refresh Shizuku access in HealthCheckViewModel") }
                 val hasRoot = withContext(Dispatchers.IO) {
                     runCatching { RootMoonClickerService.isRootAvailable() }.getOrElse { err ->
                         if (err is CancellationException) throw err
@@ -107,9 +115,12 @@ class HealthCheckViewModel @Inject constructor(
                 rootAvailable.value = hasRoot
                 refreshTick.value = System.currentTimeMillis()
             } finally {
-                _isChecking.value = false
+                if (refreshJob === currentJob) {
+                    _isChecking.value = false
+                }
             }
         }
+        refreshJob = currentJob
     }
 
     fun executeFix(action: HealthFixAction) {
@@ -120,20 +131,28 @@ class HealthCheckViewModel @Inject constructor(
                 return
             }
             HealthFixAction.CONNECT_SHIZUKU -> {
-                shizukuManager.refreshAccess()
-                shizukuManager.startUserService()
-                _message.value = "正在拉起 Shizuku 后台服务..."
+                val ok = runCatching {
+                    shizukuManager.refreshAccess()
+                    shizukuManager.startUserService()
+                }.onFailure { Timber.w(it, "Failed to connect Shizuku in HealthCheckViewModel") }.isSuccess
+                _message.value = if (ok) "正在拉起 Shizuku 后台服务..." else "拉起 Shizuku 服务失败，请检查 Shizuku 状态"
                 return
             }
             HealthFixAction.CONNECT_WIRELESS_ADB -> {
-                shizukuManager.refreshAccess()
-                shizukuManager.startUserService()
-                _message.value = "正在通过内置无线 ADB 重连后台引擎..."
+                val ok = runCatching {
+                    shizukuManager.refreshAccess()
+                    shizukuManager.startUserService()
+                }.onFailure { Timber.w(it, "Failed to connect wireless ADB in HealthCheckViewModel") }.isSuccess
+                _message.value = if (ok) "正在通过内置无线 ADB 重连后台引擎..." else "触发无线 ADB 重连失败，请检查无线调试状态"
                 return
             }
             else -> Unit
         }
-        val launched = KeepAliveHealthChecker.launchFixAction(context, action)
+        val launched = runCatching {
+            KeepAliveHealthChecker.launchFixAction(context, action)
+        }.onFailure {
+            Timber.w(it, "Failed to launch health fix action=%s", action)
+        }.getOrDefault(false)
         if (!launched) {
             _message.value = "未能直接打开该系统页面，请在系统设置中手动配置"
         }

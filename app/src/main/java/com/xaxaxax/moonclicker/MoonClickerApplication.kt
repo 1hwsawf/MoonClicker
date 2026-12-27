@@ -40,6 +40,7 @@ import com.xaxaxax.moonclicker.shizuku.UserServiceAutoStopper
 import com.xaxaxax.moonclicker.shizuku.UserServiceForegroundLease
 import dagger.hilt.android.HiltAndroidApp
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -134,66 +135,58 @@ class MoonClickerApplication : Application() {
         val volumeReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action != VolumeKeyEmergencyStopper.ACTION_VOLUME_CHANGED) return
-                val prev = intent.getIntExtra(VolumeKeyEmergencyStopper.EXTRA_PREV_VOLUME_STREAM_VALUE, -1)
-                val now = intent.getIntExtra(VolumeKeyEmergencyStopper.EXTRA_VOLUME_STREAM_VALUE, -1)
-                if (VolumeKeyEmergencyStopper.isVolumeDecreased(prev, now)) {
-                    handleVolumeDownShortcut()
-                }
+                runCatching {
+                    val prev = intent.getIntExtra(VolumeKeyEmergencyStopper.EXTRA_PREV_VOLUME_STREAM_VALUE, -1)
+                    val now = intent.getIntExtra(VolumeKeyEmergencyStopper.EXTRA_VOLUME_STREAM_VALUE, -1)
+                    if (VolumeKeyEmergencyStopper.isVolumeDecreased(prev, now)) {
+                        handleVolumeDownShortcut()
+                    }
+                }.onFailure { Timber.w(it, "Volume shortcut broadcast handling failed") }
             }
         }
-        val volumeFilter = IntentFilter(VolumeKeyEmergencyStopper.ACTION_VOLUME_CHANGED)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(volumeReceiver, volumeFilter, Context.RECEIVER_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(volumeReceiver, volumeFilter)
-        }
+        safeRegisterReceiver(volumeReceiver, IntentFilter(VolumeKeyEmergencyStopper.ACTION_VOLUME_CHANGED), "volume")
         // 低电量/过热保护监听：根据系统电池广播自动暂停并在恢复安全范围后自动继续
         val batteryReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
-                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-                val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-                val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                    status == BatteryManager.BATTERY_STATUS_FULL
-                val tempTenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)
-                val config = GuardConfig(
-                    enabled = appSettings.deviceProtectionEnabled.value,
-                    lowBatteryPercent = appSettings.lowBatteryPausePercent.value,
-                    overheatTempC = appSettings.overheatPauseTempC.value,
-                )
-                when (
-                    val decision = batteryThermalGuard.evaluate(
-                        config = config,
-                        sample = BatteryThermalSample.fromRawExtras(level, scale, charging, tempTenths),
-                        isAnyScriptRunning = scriptSession.isAnyRunning.value,
-                        isAnyScriptPaused = scriptSession.isAnyPaused.value,
+                runCatching {
+                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                    val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                    val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                        status == BatteryManager.BATTERY_STATUS_FULL
+                    val tempTenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)
+                    val config = GuardConfig(
+                        enabled = appSettings.deviceProtectionEnabled.value,
+                        lowBatteryPercent = appSettings.lowBatteryPausePercent.value,
+                        overheatTempC = appSettings.overheatPauseTempC.value,
                     )
-                ) {
-                    GuardDecision.None -> Unit
-                    is GuardDecision.AutoPause -> {
-                        Timber.w("Device protection auto-pause: %s", decision.summary)
-                        persistentLogStore.appendSystem(SystemHealthService.HEALTH_LOG_ID, "THERMAL", decision.summary)
-                        scriptSession.pause()
-                        scriptStatusNotifier.showProtectionAlert("设备保护已自动暂停脚本", decision.summary)
+                    when (
+                        val decision = batteryThermalGuard.evaluate(
+                            config = config,
+                            sample = BatteryThermalSample.fromRawExtras(level, scale, charging, tempTenths),
+                            isAnyScriptRunning = scriptSession.isAnyRunning.value,
+                            isAnyScriptPaused = scriptSession.isAnyPaused.value,
+                        )
+                    ) {
+                        GuardDecision.None -> Unit
+                        is GuardDecision.AutoPause -> {
+                            Timber.w("Device protection auto-pause: %s", decision.summary)
+                            persistentLogStore.appendSystem(SystemHealthService.HEALTH_LOG_ID, "THERMAL", decision.summary)
+                            scriptSession.pause()
+                            scriptStatusNotifier.showProtectionAlert("设备保护已自动暂停脚本", decision.summary)
+                        }
+                        is GuardDecision.AutoResume -> {
+                            Timber.i("Device protection auto-resume: %s", decision.summary)
+                            persistentLogStore.appendSystem(SystemHealthService.HEALTH_LOG_ID, "THERMAL", decision.summary)
+                            scriptSession.resume()
+                            scriptStatusNotifier.showProtectionAlert("设备状态恢复，脚本已继续", decision.summary)
+                        }
                     }
-                    is GuardDecision.AutoResume -> {
-                        Timber.i("Device protection auto-resume: %s", decision.summary)
-                        persistentLogStore.appendSystem(SystemHealthService.HEALTH_LOG_ID, "THERMAL", decision.summary)
-                        scriptSession.resume()
-                        scriptStatusNotifier.showProtectionAlert("设备状态恢复，脚本已继续", decision.summary)
-                    }
-                }
+                }.onFailure { Timber.w(it, "Battery thermal broadcast handling failed") }
             }
         }
-        val batteryFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(batteryReceiver, batteryFilter, Context.RECEIVER_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(batteryReceiver, batteryFilter)
-        }
+        safeRegisterReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), "battery")
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(foregroundLease)
         // 使用者去 Play 商店或瀏覽器裝完 Shizuku 回來時，Shizuku 不會送任何事件，只能在回到前景時重查。
@@ -204,27 +197,35 @@ class MoonClickerApplication : Application() {
     }
 
     /** 注册事件触发自启动监听（连接 WiFi / 连接蓝牙 / 开始充电）。 */
+    private fun safeRegisterReceiver(receiver: BroadcastReceiver, filter: IntentFilter, label: String) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(receiver, filter)
+            }
+        }.onFailure { Timber.w(it, "Failed to register %s receiver", label) }
+    }
+
     private fun registerAutoStartEventListeners() {
         val eventReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                when (intent?.action) {
-                    Intent.ACTION_POWER_CONNECTED ->
-                        scriptScheduler.onSystemEvent(ScheduleSystemEvent.POWER_CONNECTED)
-                    BluetoothDevice.ACTION_ACL_CONNECTED ->
-                        scriptScheduler.onSystemEvent(ScheduleSystemEvent.BLUETOOTH_CONNECTED)
-                }
+                runCatching {
+                    when (intent?.action) {
+                        Intent.ACTION_POWER_CONNECTED ->
+                            scriptScheduler.onSystemEvent(ScheduleSystemEvent.POWER_CONNECTED)
+                        BluetoothDevice.ACTION_ACL_CONNECTED ->
+                            scriptScheduler.onSystemEvent(ScheduleSystemEvent.BLUETOOTH_CONNECTED)
+                    }
+                }.onFailure { Timber.w(it, "Auto-start event broadcast handling failed") }
             }
         }
         val eventFilter = IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(eventReceiver, eventFilter, Context.RECEIVER_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(eventReceiver, eventFilter)
-        }
+        safeRegisterReceiver(eventReceiver, eventFilter, "auto_start_event")
 
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         val initiallyHasWifi = runCatching {
@@ -232,7 +233,7 @@ class MoonClickerApplication : Application() {
             val caps = active?.let(cm::getNetworkCapabilities)
             caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         }.getOrDefault(false)
-        var skipInitialWifiCallback = initiallyHasWifi
+        val skipInitialWifiCallback = AtomicBoolean(initiallyHasWifi)
         val wifiRequest = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .build()
@@ -241,11 +242,12 @@ class MoonClickerApplication : Application() {
                 wifiRequest,
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
-                        if (skipInitialWifiCallback) {
-                            skipInitialWifiCallback = false
+                        if (skipInitialWifiCallback.compareAndSet(true, false)) {
                             return
                         }
-                        scriptScheduler.onSystemEvent(ScheduleSystemEvent.WIFI_CONNECTED)
+                        runCatching {
+                            scriptScheduler.onSystemEvent(ScheduleSystemEvent.WIFI_CONNECTED)
+                        }.onFailure { Timber.w(it, "WiFi auto-start callback failed") }
                     }
                 },
             )

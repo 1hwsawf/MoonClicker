@@ -96,7 +96,7 @@ class DisplaysViewModel @Inject constructor(
             // SIZE_COMPAT_MODE，letterbox 再也不會跟著 VD 之後真正的轉向重算。見
             // docs/research/vd-fullscreen-letterbox-root-cause.md 的真機 dumpsys 佐證。
             flags = DisplayManagerHidden.VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS,
-        )
+        ).sanitized()
     }
 
     private val baseUiState = combine(
@@ -226,6 +226,10 @@ class DisplaysViewModel @Inject constructor(
     }
 
     fun toggleMirror(displayId: Int, enable: Boolean) {
+        if (displayId < 0) {
+            Timber.w("toggleMirror ignored invalid displayId=%d", displayId)
+            return
+        }
         viewModelScope.launch {
             shizukuManager.withService { service -> service.toggleDisplayMirror(displayId, enable) }
                 .onFailure { Timber.w(it, "toggleMirror(%d, %s) failed", displayId, enable) }
@@ -240,21 +244,29 @@ class DisplaysViewModel @Inject constructor(
     }
 
     fun createDisplay(config: DisplayConfig = defaultConfig) {
+        val safeConfig = config.sanitized()
         viewModelScope.launch {
-            val normalizedFps = DisplayConfig.normalizeFps(config.maxFps)
+            val normalizedFps = DisplayConfig.normalizeFps(safeConfig.maxFps)
             appSettings.setVirtualDisplayMaxFps(normalizedFps)
             shizukuManager.withService { service ->
-                service.createVirtualDisplay(config, appSettings.virtualDeviceEnabled.value, normalizedFps)
+                service.createVirtualDisplay(safeConfig, appSettings.virtualDeviceEnabled.value, normalizedFps)
             }.onFailure { Timber.w(it, "createDisplay failed") }
             refreshDisplays()
         }
     }
 
     fun setDisplayFrameRate(displayId: Int, fps: Int, onResult: (Boolean) -> Unit = {}) {
+        if (displayId < 0) {
+            Timber.w("setDisplayFrameRate ignored invalid displayId=%d", displayId)
+            onResult(false)
+            return
+        }
         val normalized = DisplayConfig.normalizeFps(fps)
         viewModelScope.launch {
             val applied = shizukuManager.withService { service ->
                 service.setVirtualDisplayFrameRate(displayId, normalized.toFloat())
+            }.onFailure {
+                Timber.w(it, "setDisplayFrameRate(%d, %d) failed", displayId, normalized)
             }.getOrDefault(false)
             if (applied) {
                 displays.value = displays.value.map { card ->
@@ -270,9 +282,15 @@ class DisplaysViewModel @Inject constructor(
     }
 
     fun destroyDisplay(displayId: Int) {
+        if (displayId < 0) {
+            Timber.w("destroyDisplay ignored invalid displayId=%d", displayId)
+            return
+        }
         viewModelScope.launch {
             shizukuManager.withService { service -> service.destroyVirtualDisplay(displayId) }
-            displayReclaimer.releaseVirtualDisplayLease(displayId)
+                .onFailure { Timber.w(it, "destroyDisplay(%d) failed", displayId) }
+            runCatchingNonCancellation { displayReclaimer.releaseVirtualDisplayLease(displayId) }
+                .onFailure { Timber.w(it, "releaseVirtualDisplayLease(%d) failed", displayId) }
             thumbnailCaptureJob?.cancel()
             thumbnailCache.remove(displayId)
             refreshDisplays()
@@ -281,10 +299,14 @@ class DisplaysViewModel @Inject constructor(
 
     fun reclaimOrphanDisplays(onResult: (Int) -> Unit = {}) {
         viewModelScope.launch {
-            val result = displayReclaimer.reclaimOrphans(trigger = "ui_manual", includeAllIdleManaged = true)
+            val reclaimedCount = runCatchingNonCancellation {
+                displayReclaimer.reclaimOrphans(trigger = "ui_manual", includeAllIdleManaged = true).reclaimedCount
+            }.onFailure { err ->
+                Timber.w(err, "reclaimOrphanDisplays failed")
+            }.getOrDefault(0)
             thumbnailCaptureJob?.cancel()
             refreshDisplays()
-            onResult(result.reclaimedCount)
+            onResult(reclaimedCount)
         }
     }
 }

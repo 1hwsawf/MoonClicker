@@ -17,6 +17,7 @@ import com.xaxaxax.moonclicker.R
 import com.xaxaxax.moonclicker.TopLevelDestination
 import com.xaxaxax.moonclicker.backend.RootMoonClickerService
 import com.xaxaxax.moonclicker.backend.WorkMode
+import com.xaxaxax.moonclicker.core.AppLocale
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.overlay.FloatingControlService
 import com.xaxaxax.moonclicker.overlay.FloatingPositionStore
@@ -42,7 +43,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import jakarta.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import com.xaxaxax.moonclicker.ui.common.resetRefreshingAfterDelay
+import com.xaxaxax.moonclicker.ui.common.runCatchingNonCancellation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -138,8 +141,9 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
     private val isRefreshing = MutableStateFlow(false)
     private val virtualDeviceBusy = MutableStateFlow(false)
-    private val hasOverlayPermission = MutableStateFlow(Settings.canDrawOverlays(context))
-    private val currentScreenSummary = MutableStateFlow(RootMoonClickerService.queryCurrentScreenSummary(context))
+    private val hasOverlayPermission = MutableStateFlow(safeCanDrawOverlays())
+    private val currentScreenSummary = MutableStateFlow(safeQueryScreenSummary())
+    private var refreshJob: Job? = null
 
     /**
      * "" 代表跟隨系統語言。Android 13+ 直接讀寫系統的 LocaleManager；13 以下沒有這套機制，
@@ -366,7 +370,8 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun refreshPermissions(fromPullToRefresh: Boolean = false) {
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             try {
                 if (fromPullToRefresh) {
                     Timber.d("fromPullToRefresh : $uiState")
@@ -375,10 +380,8 @@ class SettingsViewModel @Inject constructor(
                     shizukuManager.refreshAccess()
                 }
                 permissionManager.refreshPermissions()
-                hasOverlayPermission.value = runCatching { Settings.canDrawOverlays(context) }
-                    .onFailure { Timber.w(it, "Settings.canDrawOverlays failed") }
-                    .getOrDefault(false)
-                currentScreenSummary.value = RootMoonClickerService.queryCurrentScreenSummary(context)
+                hasOverlayPermission.value = safeCanDrawOverlays()
+                currentScreenSummary.value = safeQueryScreenSummary()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -394,28 +397,52 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    private fun safeCanDrawOverlays(): Boolean =
+        runCatching { Settings.canDrawOverlays(context) }
+            .onFailure { Timber.w(it, "Settings.canDrawOverlays failed") }
+            .getOrDefault(false)
+
+    private fun safeQueryScreenSummary(): String =
+        runCatching { RootMoonClickerService.queryCurrentScreenSummary(context) }
+            .onFailure { Timber.w(it, "queryCurrentScreenSummary failed") }
+            .getOrDefault("")
+
     fun setAutoOpenFullscreen(enabled: Boolean) = appSettings.setAutoOpenFullscreen(enabled)
 
     fun setDefaultStartPage(destination: TopLevelDestination) = appSettings.setDefaultStartPage(destination)
 
     /** tag 為空字串代表跟隨系統語言；Android 13 以下要重開 App 才會套用，畫面上已經有提示文字。 */
     fun setAppLanguage(tag: String) {
+        val normalizedTag = tag.trim()
+        if (normalizedTag.isNotEmpty() && AppLocale.resolveLocaleOrNull(normalizedTag) == null) {
+            Timber.w("Ignored invalid language tag in SettingsViewModel: %s", normalizedTag.take(35))
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val locales = if (tag.isEmpty()) LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(tag)
-            context.getSystemService(LocaleManager::class.java)?.applicationLocales = locales
+            val applied = runCatching {
+                val locales = if (normalizedTag.isEmpty()) LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(normalizedTag)
+                context.getSystemService(LocaleManager::class.java)?.applicationLocales = locales
+            }.onFailure {
+                Timber.w(it, "Failed to update applicationLocales for tag=%s", normalizedTag)
+            }.isSuccess
+            if (!applied) return
         } else {
-            appSettings.setAppLanguage(tag)
+            appSettings.setAppLanguage(normalizedTag)
             _message.value = context.getString(R.string.settings_language_restart_required)
         }
-        _appLanguage.value = tag
+        _appLanguage.value = normalizedTag
     }
 
     private fun currentAppLanguageTag(): String {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.getSystemService(LocaleManager::class.java)?.applicationLocales?.toLanguageTags().orEmpty()
-        } else {
-            appSettings.appLanguage.value
-        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.getSystemService(LocaleManager::class.java)?.applicationLocales?.toLanguageTags().orEmpty()
+            } else {
+                appSettings.appLanguage.value
+            }
+        }.onFailure {
+            Timber.w(it, "Failed to read current app language tag")
+        }.getOrDefault("")
     }
 
     fun setWorkbenchEnabled(enabled: Boolean) {
@@ -451,24 +478,31 @@ class SettingsViewModel @Inject constructor(
         if (virtualDeviceBusy.value) return
         virtualDeviceBusy.value = true
         viewModelScope.launch {
-            val done = shizukuManager.withService { service ->
-                withContext(Dispatchers.IO) {
-                    if (enabled) {
-                        service.ensureVirtualDeviceAssociation()
-                    } else {
-                        service.removeVirtualDeviceAssociations()
-                        true
-                    }
+            try {
+                val done = runCatchingNonCancellation {
+                    shizukuManager.withService { service ->
+                        withContext(Dispatchers.IO) {
+                            if (enabled) {
+                                service.ensureVirtualDeviceAssociation()
+                            } else {
+                                service.removeVirtualDeviceAssociations()
+                                true
+                            }
+                        }
+                    }.getOrDefault(false)
+                }.onFailure {
+                    Timber.w(it, "setVirtualDeviceEnabled(%s) failed", enabled)
+                }.getOrDefault(false)
+                if (done) {
+                    appSettings.setVirtualDeviceEnabled(enabled)
+                } else {
+                    _message.value = context.getString(
+                        if (enabled) R.string.settings_virtual_device_enable_failed else R.string.settings_virtual_device_disable_failed
+                    )
                 }
-            }.getOrDefault(false)
-            if (done) {
-                appSettings.setVirtualDeviceEnabled(enabled)
-            } else {
-                _message.value = context.getString(
-                    if (enabled) R.string.settings_virtual_device_enable_failed else R.string.settings_virtual_device_disable_failed
-                )
+            } finally {
+                virtualDeviceBusy.value = false
             }
-            virtualDeviceBusy.value = false
         }
     }
 
@@ -566,21 +600,26 @@ class SettingsViewModel @Inject constructor(
     fun setAutoScreenshotStaticThresholdPercent(percent: Int) = appSettings.setAutoScreenshotStaticThresholdPercent(percent)
 
     fun showFloatingControlNow() {
-        if (!Settings.canDrawOverlays(context)) {
+        if (!safeCanDrawOverlays()) {
             _message.value = context.getString(R.string.settings_overlay_permission_needed)
             return
         }
-        FloatingControlService.show(context)
+        runCatching { FloatingControlService.show(context) }
+            .onFailure { Timber.w(it, "Failed to show FloatingControlService") }
     }
 
-    fun hideFloatingControlNow() = FloatingControlService.hide(context)
+    fun hideFloatingControlNow() {
+        runCatching { FloatingControlService.hide(context) }
+            .onFailure { Timber.w(it, "Failed to hide FloatingControlService") }
+    }
 
     fun toggleScreenOffAfk() {
-        if (!Settings.canDrawOverlays(context)) {
+        if (!safeCanDrawOverlays()) {
             _message.value = context.getString(R.string.settings_overlay_permission_needed)
             return
         }
-        screenOffAfkManager.toggle()
+        runCatching { screenOffAfkManager.toggle() }
+            .onFailure { Timber.w(it, "Failed to toggle screen-off AFK mode") }
     }
 
     fun setScreenOffHardwareBacklight(enabled: Boolean) = appSettings.setScreenOffHardwareBacklight(enabled)
@@ -603,12 +642,21 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun applyEmulatorResolution(width: Int, height: Int, densityDpi: Int) {
+        if (!isValidEmulatorResolution(width, height, densityDpi)) {
+            Timber.w("Ignored invalid emulator resolution: %dx%d@%ddpi", width, height, densityDpi)
+            _message.value = context.getString(R.string.settings_emulator_res_failed, "invalid resolution")
+            return
+        }
         viewModelScope.launch {
-            val (ok, detail) = withContext(Dispatchers.IO) {
-                RootMoonClickerService.applyWmResolution(width, height, densityDpi)
-            }
+            val (ok, detail) = runCatchingNonCancellation {
+                withContext(Dispatchers.IO) {
+                    RootMoonClickerService.applyWmResolution(width, height, densityDpi)
+                }
+            }.onFailure {
+                Timber.w(it, "applyEmulatorResolution(%dx%d@%d) failed", width, height, densityDpi)
+            }.getOrElse { false to (it.message ?: it.javaClass.simpleName) }
             delay(300.milliseconds)
-            currentScreenSummary.value = RootMoonClickerService.queryCurrentScreenSummary(context)
+            currentScreenSummary.value = safeQueryScreenSummary()
             _message.value = if (ok) {
                 context.getString(R.string.settings_emulator_res_applied, width, height, densityDpi)
             } else {
@@ -619,11 +667,15 @@ class SettingsViewModel @Inject constructor(
 
     fun resetEmulatorResolution() {
         viewModelScope.launch {
-            val (ok, detail) = withContext(Dispatchers.IO) {
-                RootMoonClickerService.resetWmResolution()
-            }
+            val (ok, detail) = runCatchingNonCancellation {
+                withContext(Dispatchers.IO) {
+                    RootMoonClickerService.resetWmResolution()
+                }
+            }.onFailure {
+                Timber.w(it, "resetEmulatorResolution failed")
+            }.getOrElse { false to (it.message ?: it.javaClass.simpleName) }
             delay(300.milliseconds)
-            currentScreenSummary.value = RootMoonClickerService.queryCurrentScreenSummary(context)
+            currentScreenSummary.value = safeQueryScreenSummary()
             _message.value = if (ok) {
                 context.getString(R.string.settings_emulator_res_reset_ok)
             } else {
@@ -632,6 +684,9 @@ class SettingsViewModel @Inject constructor(
         }
     }
 }
+
+internal fun isValidEmulatorResolution(width: Int, height: Int, densityDpi: Int): Boolean =
+    width in 240..8192 && height in 240..8192 && densityDpi in 72..1200
 
 private data class ProtectionAndSkinHolder(
     val deviceProtectionEnabled: Boolean,
