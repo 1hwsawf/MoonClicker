@@ -11,6 +11,12 @@ data class QrMatrix(
     val size: Int,
     val modules: BooleanArray,
 ) {
+    init {
+        require(version in 1..10) { "QR version out of range: $version" }
+        require(size == 17 + version * 4) { "QR matrix size $size does not match version $version" }
+        require(modules.size == size * size) { "QR modules length ${modules.size} != ${size * size}" }
+    }
+
     operator fun get(x: Int, y: Int): Boolean {
         require(x in 0 until size && y in 0 until size) { "Coordinate ($x, $y) out of bounds ($size)" }
         return modules[y * size + x]
@@ -60,9 +66,14 @@ object QrCodeEncoder {
         VersionSpec(10, 26, 4, 43, 1, 44, intArrayOf(6, 28, 50), versionInfoBits = 0x0A4D3),
     )
 
+    const val MAX_INPUT_BYTES = 213
     private const val EC_LEVEL_M_BITS = 0b00
 
     fun encode(text: String): QrMatrix {
+        require(text.isNotEmpty()) { "QR payload must not be empty" }
+        require(text.length <= MAX_INPUT_BYTES) {
+            "QR payload too long (${text.length} chars); max supported is $MAX_INPUT_BYTES bytes"
+        }
         val payload = text.toByteArray(Charsets.UTF_8)
         require(payload.isNotEmpty()) { "QR payload must not be empty" }
 

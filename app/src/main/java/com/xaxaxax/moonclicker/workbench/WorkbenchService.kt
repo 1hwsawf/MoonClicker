@@ -83,14 +83,26 @@ class WorkbenchService : Service() {
             )
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        val startedForeground = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        }.onFailure { err ->
+            Timber.w(err, "WorkbenchService startForeground failed; rolling back server startup")
+        }.getOrDefault(false)
+        if (!startedForeground) {
+            unregisterNetworkCallbackIfNeeded()
+            unregisterMdnsService()
+            workbenchServer.stop()
+            stopSelf()
+            return START_NOT_STICKY
         }
         return START_STICKY
     }
@@ -181,7 +193,8 @@ class WorkbenchService : Service() {
 
     private fun createChannel() {
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        manager.createNotificationChannel(
+        runCatching {
+            manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
                 getString(R.string.workbench_notification_channel_label),
@@ -191,6 +204,9 @@ class WorkbenchService : Service() {
                 setShowBadge(false)
             }
         )
+        }.onFailure { err ->
+            Timber.w(err, "Failed to create Workbench notification channel")
+        }
     }
 
     companion object {

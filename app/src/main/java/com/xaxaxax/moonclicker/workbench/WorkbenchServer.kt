@@ -63,7 +63,10 @@ import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.request.path
+import io.ktor.server.request.receiveChannel
 import io.ktor.server.request.receiveText
+import io.ktor.utils.io.readRemaining
+import kotlinx.io.readByteArray
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
@@ -365,14 +368,17 @@ class WorkbenchServer @Inject constructor(
 
         override suspend fun touch(displayId: Int, points: IntArray, durationMs: Long): Result<Unit> =
             shizukuManager.withService { service ->
+                require(points.size >= 2 && points.size % 2 == 0) {
+                    "Touch points must contain at least one (x, y) pair (got ${points.size} ints)"
+                }
                 val size = service.getDisplaySize(displayId)
-                require(size != null && size.size >= 2 && size[0] > 0) { "Display $displayId not found" }
+                require(size != null && size.size >= 2 && size[0] > 0 && size[1] > 0) { "Display $displayId not found" }
                 for (i in points.indices step 2) {
                     require(points[i] in 0 until size[0] && points[i + 1] in 0 until size[1]) {
                         "Point (${points[i]}, ${points[i + 1]}) is outside display $displayId (${size[0]}x${size[1]})"
                     }
                 }
-                service.multiTouchSwipe(-1, displayId, points, durationMs, false)
+                service.multiTouchSwipe(-1, displayId, points, durationMs.coerceAtLeast(1L), false)
             }
 
         override suspend fun screenshot(displayId: Int, maxEdge: Int): Result<DisplayScreenshot> =
@@ -382,6 +388,7 @@ class WorkbenchServer @Inject constructor(
             shizukuManager.withService { service -> service.getViewTree(displayId) }
     }
 
+    private val lifecycleLock = Any()
     private var server: EmbeddedServer<*, *>? = null
     private var tlsProxy: WorkbenchTlsProxy? = null
     @Volatile
@@ -408,9 +415,9 @@ class WorkbenchServer @Inject constructor(
     val tlsFingerprint: StateFlow<String?> = _tlsFingerprint.asStateFlow()
 
     /** @return 是否成功啟動——bind 失敗（例如 port 被佔用）時回傳 false，不讓例外往外拋。 */
-    fun start(): Boolean {
-        if (server != null) return true
-        return try {
+    fun start(): Boolean = synchronized(lifecycleLock) {
+        if (server != null) return@synchronized true
+        return@synchronized try {
             // 為了支援 Android 模擬器透過 adb forward 連線 (來源 IP 為 127.0.0.1)，
             // 這裡改為綁定 0.0.0.0 監聽所有網卡。
             // 注意：如果在真機 WiFi 環境遇到連線卡 ESTABLISHED 讀不到資料的問題，
@@ -626,8 +633,8 @@ class WorkbenchServer @Inject constructor(
         }
     }
 
-    fun refreshAddress() {
-        if (server == null) return
+    fun refreshAddress() = synchronized(lifecycleLock) {
+        if (server == null) return@synchronized
         val lanIp = localIpv4Address()
         _address.value = "$lanIp:$PORT"
         val currentProxy = tlsProxy
@@ -647,23 +654,37 @@ class WorkbenchServer @Inject constructor(
      * 那個字串本來就是預設值，退回它等於繞了一圈又回到會觸發 dual-stack wildcard 那個 bug
      * 的起點（已在真機上驗證：退回 wildcard 時連 loopback 都連不上，不只是跨裝置連不上）。
      */
-    internal fun localIpv4Address(): String =
-        NetworkInterface.getNetworkInterfaces().asSequence()
+    internal fun localIpv4Address(): String = runCatching {
+        val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching "127.0.0.1"
+        ifaces.asSequence()
+            .filter { iface -> runCatching { iface.isUp }.getOrDefault(false) }
             .flatMap { it.inetAddresses.asSequence() }
             .filterIsInstance<Inet4Address>()
             .firstOrNull { !it.isLoopbackAddress }
             ?.hostAddress
             ?: "127.0.0.1"
+    }.onFailure { err ->
+        Timber.w(err, "WorkbenchServer.localIpv4Address failed; falling back to 127.0.0.1")
+    }.getOrDefault("127.0.0.1")
 
     fun stop() {
-        tlsProxy?.stop()
-        tlsProxy = null
-        activeTlsMaterial = null
-        _httpsAddress.value = null
-        _tlsFingerprint.value = null
-        server?.stop()
-        server = null
-        _address.value = null
+        val (proxyToStop, serverToStop) = synchronized(lifecycleLock) {
+            val p = tlsProxy
+            val s = server
+            tlsProxy = null
+            server = null
+            activeTlsMaterial = null
+            _httpsAddress.value = null
+            _tlsFingerprint.value = null
+            _address.value = null
+            p to s
+        }
+        proxyToStop?.let { p ->
+            runCatching { p.stop() }.onFailure { Timber.w(it, "Failed to stop Workbench TLS proxy") }
+        }
+        serverToStop?.let { s ->
+            runCatching { s.stop() }.onFailure { Timber.w(it, "Failed to stop Workbench HTTP server") }
+        }
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             runCatching { replManager.closeAll() }
                 .onFailure { Timber.w(it, "Failed to close active REPL sessions on Workbench stop") }
@@ -673,6 +694,8 @@ class WorkbenchServer @Inject constructor(
     companion object {
         const val PORT = 8787
         const val HTTPS_PORT = 8788
+        const val MAX_PAIR_BODY_BYTES = 4 * 1024
+        const val MAX_WS_ECHO_CHARS = 64 * 1024
     }
 }
 
@@ -997,7 +1020,12 @@ fun Application.workbenchModule(
                 call.respondText("Pairing unsupported", status = HttpStatusCode.NotImplemented)
                 return@post
             }
-            val pin = runCatching { call.receiveText() }.getOrNull()?.let { body ->
+            val bodyText = readBoundedUtf8Body(call, WorkbenchServer.MAX_PAIR_BODY_BYTES)
+            if (bodyText == null) {
+                call.respondText("Pairing request body too large", status = HttpStatusCode.PayloadTooLarge)
+                return@post
+            }
+            val pin = bodyText.takeIf { it.isNotBlank() }?.let { body ->
                 runCatching { Json.decodeFromString<PairRequest>(body).pin }.getOrNull()
             } ?: call.request.queryParameters["pin"] ?: ""
 
@@ -1080,7 +1108,13 @@ fun Application.workbenchModule(
             try {
                 for (frame in incoming) {
                     if (frame is Frame.Text) {
-                        send(Frame.Text(frame.readText()))
+                        val txt = frame.readText()
+                        val bounded = if (txt.length > WorkbenchServer.MAX_WS_ECHO_CHARS) {
+                            txt.substring(0, WorkbenchServer.MAX_WS_ECHO_CHARS)
+                        } else {
+                            txt
+                        }
+                        send(Frame.Text(bounded))
                     }
                 }
             } finally {
@@ -1136,8 +1170,9 @@ fun Application.workbenchModule(
                 call.respondText("[]", ContentType.Application.Json)
                 return@get
             }
-            val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: McpAuditStore.DEFAULT_READ_LIMIT
-            val tool = call.request.queryParameters["tool"]
+            val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: McpAuditStore.DEFAULT_READ_LIMIT)
+                .coerceIn(1, 500)
+            val tool = call.request.queryParameters["tool"]?.takeIf { !it.any { ch -> ch.code < 0x20 } }
             val onlyErrors = call.request.queryParameters["onlyErrors"]?.toBooleanStrictOrNull() ?: false
             val records = store.readRecent(limit = limit, toolFilter = tool, onlyErrors = onlyErrors)
             call.respondText(Json.encodeToString(records), ContentType.Application.Json)
@@ -1155,4 +1190,19 @@ fun Application.workbenchModule(
             }
         }
     }
+}
+
+/**
+ * 有界读取小体积 HTTP 请求体（用于未认证配对等入口），超过 [maxBytes] 返回 null 防 OOM/DoS。
+ */
+internal suspend fun readBoundedUtf8Body(
+    call: io.ktor.server.application.ApplicationCall,
+    maxBytes: Int,
+): String? {
+    val limit = maxBytes.coerceAtLeast(1)
+    val channel = call.receiveChannel()
+    val packet = channel.readRemaining(limit.toLong() + 1L)
+    val bytes = packet.readByteArray()
+    if (bytes.size > limit) return null
+    return bytes.toString(Charsets.UTF_8)
 }

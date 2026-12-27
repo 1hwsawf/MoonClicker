@@ -32,7 +32,12 @@ fun Route.webPanelRoutes(
             call.respondText("Pairing unsupported", status = HttpStatusCode.NotImplemented)
             return@post
         }
-        val oneTimeToken = runCatching { call.receiveText() }.getOrNull()?.let { body ->
+        val bodyText = readBoundedUtf8Body(call, WorkbenchServer.MAX_PAIR_BODY_BYTES)
+        if (bodyText == null) {
+            call.respondText("Pairing request body too large", status = HttpStatusCode.PayloadTooLarge)
+            return@post
+        }
+        val oneTimeToken = bodyText.takeIf { it.isNotBlank() }?.let { body ->
             runCatching { Json.decodeFromString<PairTokenRequest>(body).token }.getOrNull()
         } ?: call.request.queryParameters["token"] ?: ""
 
@@ -67,6 +72,8 @@ fun Route.webPanelRoutes(
 
     val serveWebPanel: suspend io.ktor.server.application.ApplicationCall.() -> Unit = {
         response.header(HttpHeaders.CacheControl, "no-store")
+        response.header("X-Content-Type-Options", "nosniff")
+        response.header("X-Frame-Options", "DENY")
         respondText(WEB_DEBUG_PANEL_HTML, ContentType.Text.Html.withParameter("charset", "utf-8"))
     }
     get("/web") { call.serveWebPanel() }

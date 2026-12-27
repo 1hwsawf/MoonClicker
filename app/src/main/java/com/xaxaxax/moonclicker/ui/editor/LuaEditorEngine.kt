@@ -50,10 +50,13 @@ object LuaSyntaxTokenizer {
         "os", "cjson",
     )
 
-    fun tokenize(code: String): List<LuaToken> {
-        if (code.isEmpty()) return emptyList()
+    const val DEFAULT_MAX_TOKENIZE_CHARS = 512 * 1024
+    const val MAX_LONG_BRACKET_EQUALS = 64
+
+    fun tokenize(code: String, maxLength: Int = DEFAULT_MAX_TOKENIZE_CHARS): List<LuaToken> {
+        if (code.isEmpty() || maxLength <= 0) return emptyList()
         val tokens = mutableListOf<LuaToken>()
-        val n = code.length
+        val n = minOf(code.length, maxLength)
         var i = 0
 
         while (i < n) {
@@ -63,10 +66,10 @@ object LuaSyntaxTokenizer {
             if (c == '-' && i + 1 < n && code[i + 1] == '-') {
                 val start = i
                 i += 2
-                val eqCount = matchLongBracketOpen(code, i)
+                val eqCount = matchLongBracketOpen(code, i, n)
                 if (eqCount >= 0) {
                     i += 2 + eqCount
-                    i = findLongBracketClose(code, i, eqCount)
+                    i = findLongBracketClose(code, i, eqCount, n)
                 } else {
                     while (i < n && code[i] != '\n') i++
                 }
@@ -76,11 +79,11 @@ object LuaSyntaxTokenizer {
 
             // 2. 长方括号字符串 [[ ... ]] 或 [=[ ... ]=]
             if (c == '[') {
-                val eqCount = matchLongBracketOpen(code, i)
+                val eqCount = matchLongBracketOpen(code, i, n)
                 if (eqCount >= 0) {
                     val start = i
                     i += 2 + eqCount
-                    i = findLongBracketClose(code, i, eqCount)
+                    i = findLongBracketClose(code, i, eqCount, n)
                     tokens += LuaToken(start, i, LuaTokenType.STRING)
                     continue
                 }
@@ -162,21 +165,22 @@ object LuaSyntaxTokenizer {
         return tokens
     }
 
-    private fun matchLongBracketOpen(code: String, pos: Int): Int {
-        if (pos >= code.length || code[pos] != '[') return -1
+    private fun matchLongBracketOpen(code: String, pos: Int, limit: Int): Int {
+        if (pos >= limit || code[pos] != '[') return -1
         var j = pos + 1
         var eq = 0
-        while (j < code.length && code[j] == '=') {
+        while (j < limit && code[j] == '=' && eq <= MAX_LONG_BRACKET_EQUALS) {
             eq++
             j++
         }
-        return if (j < code.length && code[j] == '[') eq else -1
+        if (eq > MAX_LONG_BRACKET_EQUALS) return -1
+        return if (j < limit && code[j] == '[') eq else -1
     }
 
-    private fun findLongBracketClose(code: String, startPos: Int, eqCount: Int): Int {
+    private fun findLongBracketClose(code: String, startPos: Int, eqCount: Int, limit: Int): Int {
         val closer = "]" + "=".repeat(eqCount) + "]"
         val idx = code.indexOf(closer, startPos)
-        return if (idx >= 0) idx + closer.length else code.length
+        return if (idx >= 0 && idx + closer.length <= limit) idx + closer.length else limit
     }
 }
 
@@ -249,8 +253,30 @@ object LuaAutoIndent {
     }
 
     private fun stripTrailingLineComment(line: String): String {
-        val idx = line.indexOf("--")
-        return if (idx >= 0) line.substring(0, idx) else line
+        var inQuote: Char? = null
+        var i = 0
+        while (i < line.length) {
+            val ch = line[i]
+            if (inQuote != null) {
+                if (ch == '\\' && i + 1 < line.length) {
+                    i += 2
+                    continue
+                }
+                if (ch == inQuote) inQuote = null
+                i++
+                continue
+            }
+            if (ch == '"' || ch == '\'') {
+                inQuote = ch
+                i++
+                continue
+            }
+            if (ch == '-' && i + 1 < line.length && line[i + 1] == '-') {
+                return line.substring(0, i)
+            }
+            i++
+        }
+        return line
     }
 }
 
@@ -260,8 +286,9 @@ object LuaAutoIndent {
 class LuaUndoHistory(
     initialText: String = "",
     initialCursor: Int = initialText.length,
-    private val maxSnapshots: Int = 60,
+    maxSnapshots: Int = 60,
 ) {
+    private val safeMaxSnapshots: Int = maxSnapshots.coerceAtLeast(1)
     private val stack = mutableListOf(LuaEditorSnapshot(initialText, initialCursor.coerceIn(0, initialText.length)))
     private var cursorIndex = 0
 
@@ -279,7 +306,7 @@ class LuaUndoHistory(
             stack.removeAt(stack.lastIndex)
         }
         stack += LuaEditorSnapshot(text, normalizedCursor)
-        if (stack.size > maxSnapshots) {
+        while (stack.size > safeMaxSnapshots) {
             stack.removeAt(0)
         }
         cursorIndex = stack.lastIndex
