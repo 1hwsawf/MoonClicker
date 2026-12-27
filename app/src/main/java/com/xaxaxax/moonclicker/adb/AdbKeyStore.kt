@@ -58,6 +58,9 @@ data class AdbKeyMaterial(
 
     /** 使用 RSA PKCS#1 v1.5（SHA-1 DigestInfo 原始签名）签署 ADB AUTH 挑战令牌。 */
     fun signAdbAuthToken(token: ByteArray): ByteArray {
+        require(token.isNotEmpty() && token.size <= MAX_AUTH_TOKEN_BYTES) {
+            "Invalid ADB AUTH token length: ${token.size}"
+        }
         val signature = Signature.getInstance("NONEwithRSA")
         signature.initSign(privateKey)
         // AOSP adbd AUTH_SIGNATURE 固定要求对 20 字节挑战附加 SHA-1 DigestInfo 前缀
@@ -71,6 +74,7 @@ data class AdbKeyMaterial(
         (adbPublicKeyLine + "\u0000").toByteArray(Charsets.UTF_8)
 
     companion object {
+        const val MAX_AUTH_TOKEN_BYTES = 64
         private val SHA1_DIGEST_INFO_PREFIX = byteArrayOf(
             0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e,
             0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14,
@@ -87,8 +91,9 @@ data class AdbKeyMaterial(
  */
 class AdbKeyStore(
     private val keyStoreFile: File,
-    private val keyLabel: String = DEFAULT_KEY_LABEL,
+    keyLabel: String = DEFAULT_KEY_LABEL,
 ) {
+    private val sanitizedKeyLabel: String = sanitizeKeyLabel(keyLabel)
     private val lock = Any()
 
     fun getOrCreate(): AdbKeyMaterial = synchronized(lock) {
@@ -126,6 +131,11 @@ class AdbKeyStore(
 
     private fun loadExistingLocked(): AdbKeyMaterial? {
         if (!keyStoreFile.isFile) return null
+        val fileLen = keyStoreFile.length()
+        if (fileLen <= 0L || fileLen > MAX_KEYSTORE_FILE_BYTES) {
+            Timber.w("Persisted wireless ADB keystore size out of bounds (%d bytes); regenerating", fileLen)
+            return null
+        }
         return runCatching {
             val ks = KeyStore.getInstance(KEYSTORE_TYPE)
             keyStoreFile.inputStream().use { ks.load(it, DEFAULT_PASSWORD) }
@@ -190,7 +200,7 @@ class AdbKeyStore(
             .digest(cert.encoded)
             .joinToString(":") { "%02X".format(it) }
         val encodedPub = encodeAndroidPubkey(rsaPub)
-        val pubLine = "${Base64.getEncoder().encodeToString(encodedPub)} $keyLabel"
+        val pubLine = "${Base64.getEncoder().encodeToString(encodedPub)} $sanitizedKeyLabel"
         return AdbKeyMaterial(
             keyStore = ks,
             password = DEFAULT_PASSWORD.copyOf(),
@@ -207,6 +217,20 @@ class AdbKeyStore(
         private const val KEY_ALIAS = "moonclicker_wireless_adb"
         private val DEFAULT_PASSWORD = "moonclicker-adb-key".toCharArray()
         const val DEFAULT_KEY_LABEL = "moonclicker@android"
+        const val MAX_KEYSTORE_FILE_BYTES = 1024L * 1024L
+        const val MAX_KEY_LABEL_LENGTH = 128
+
+        fun sanitizeKeyLabel(raw: String): String {
+            val cleaned = buildString(raw.length.coerceAtMost(MAX_KEY_LABEL_LENGTH)) {
+                for (ch in raw) {
+                    if (ch.code >= 0x20 && !ch.isWhitespace()) {
+                        append(ch)
+                        if (length >= MAX_KEY_LABEL_LENGTH) break
+                    }
+                }
+            }
+            return cleaned.ifEmpty { DEFAULT_KEY_LABEL }
+        }
         const val ANDROID_PUBKEY_MODULUS_SIZE = 256
         const val ANDROID_PUBKEY_MODULUS_WORDS = ANDROID_PUBKEY_MODULUS_SIZE / 4
         const val ANDROID_PUBKEY_ENCODED_SIZE = 4 + 4 + ANDROID_PUBKEY_MODULUS_SIZE + ANDROID_PUBKEY_MODULUS_SIZE + 4

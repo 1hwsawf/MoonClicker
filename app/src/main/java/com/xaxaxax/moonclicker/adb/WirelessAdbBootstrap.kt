@@ -109,28 +109,47 @@ class WirelessAdbBinderReceiver {
     /** 由 ContentProvider / BroadcastReceiver 入口调用，校验令牌后唤醒等待方。 */
     fun deliverBinder(token: String?, binder: IBinder?): Boolean {
         if (token.isNullOrBlank() || binder == null) return false
-        val expected = activeToken.get() ?: return false
-        val matched = MessageDigest.isEqual(
-            expected.toByteArray(Charsets.UTF_8),
-            token.toByteArray(Charsets.UTF_8),
-        )
-        if (!matched) {
+        val rejected = synchronized(lock) {
+            val expected = activeToken.get() ?: return false
+            val matched = MessageDigest.isEqual(
+                expected.toByteArray(Charsets.UTF_8),
+                token.toByteArray(Charsets.UTF_8),
+            )
+            if (!matched) {
+                true
+            } else {
+                activeBinder.set(binder)
+                waiter?.complete(binder)
+                waiter = null
+                activeToken.set(null)
+                false
+            }
+        }
+        if (rejected) {
             Timber.w("WirelessAdbBinderReceiver rejected mismatched handshake token")
             return false
-        }
-        synchronized(lock) {
-            activeBinder.set(binder)
-            waiter?.complete(binder)
-            waiter = null
-            activeToken.set(null)
         }
         return true
     }
 
     suspend fun awaitBinder(timeoutMs: Long = 8_000L): IBinder? {
         val deferred = synchronized(lock) { waiter } ?: return activeBinder.get()
-        return withTimeoutOrNull(timeoutMs.coerceAtLeast(100L)) {
-            deferred.await()
+        var received: IBinder? = null
+        try {
+            received = withTimeoutOrNull(timeoutMs.coerceAtLeast(100L)) {
+                deferred.await()
+            }
+            return received
+        } finally {
+            if (received == null) {
+                synchronized(lock) {
+                    if (waiter === deferred) {
+                        waiter = null
+                        activeToken.set(null)
+                        deferred.complete(null)
+                    }
+                }
+            }
         }
     }
 
@@ -162,6 +181,10 @@ class WirelessAdbBootstrapper(
         appPackage: String,
         token: String,
     ): WirelessAdbBootstrapResult {
+        val cleanHost = host.trim()
+        if (host.any { it.code < 0x20 } || cleanHost.isEmpty() || cleanHost.any { it.isWhitespace() } || port !in 1..65535) {
+            return WirelessAdbBootstrapResult.Failed("无效的无线 ADB 端点：$cleanHost:$port")
+        }
         val startCmd = runCatching {
             WirelessAdbCommands.buildStartCommand(apkPath, appPackage, token)
         }.getOrElse {
@@ -174,7 +197,7 @@ class WirelessAdbBootstrapper(
 
         return try {
             clientFactory(material).use { client ->
-                val banner = client.connect(host, port, useTls = useTls)
+                val banner = client.connect(cleanHost, port, useTls = useTls)
                 val idRes = client.execShell("id")
                 val uid = WirelessAdbCommands.parseUidFromIdOutput(idRes.output)
                     ?: return WirelessAdbBootstrapResult.Failed("无法识别 ADB 权限 UID：${idRes.output.trim()}")
@@ -198,12 +221,16 @@ class WirelessAdbBootstrapper(
 
     /** 对称停止远端 `app_process` 服务。 */
     fun stopRemoteServer(host: String, port: Int, useTls: Boolean): Result<String> {
+        val cleanHost = host.trim()
+        if (host.any { it.code < 0x20 } || cleanHost.isEmpty() || cleanHost.any { it.isWhitespace() } || port !in 1..65535) {
+            return Result.failure(IllegalArgumentException("Invalid wireless ADB endpoint: $cleanHost:$port"))
+        }
         val material = runCatching { keyStore.getOrCreate() }
             .onFailure { Timber.w(it, "WirelessAdbBootstrapper keyStore.getOrCreate failed on stop") }
             .getOrElse { return Result.failure(it) }
         return runCatching {
             clientFactory(material).use { client ->
-                client.connect(host, port, useTls = useTls)
+                client.connect(cleanHost, port, useTls = useTls)
                 client.execShell(WirelessAdbCommands.buildStopCommand()).output.trim()
             }
         }.onFailure { err ->

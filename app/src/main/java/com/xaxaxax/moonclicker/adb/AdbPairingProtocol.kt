@@ -112,6 +112,9 @@ class AdbPairingCipher(sharedSecret: ByteArray) {
 
     @Synchronized
     fun encrypt(plaintext: ByteArray): ByteArray {
+        if (encSeq < 0L || encSeq >= MAX_SEQUENCE) {
+            throw IOException("ADB pairing cipher encrypt nonce exhausted")
+        }
         val iv = buildNonce(encSeq++)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, keySpec, GCMParameterSpec(128, iv))
@@ -123,6 +126,9 @@ class AdbPairingCipher(sharedSecret: ByteArray) {
         if (ciphertext.size < 16) {
             throw IOException("Encrypted pairing payload too short: ${ciphertext.size}")
         }
+        if (decSeq < 0L || decSeq >= MAX_SEQUENCE) {
+            throw IOException("ADB pairing cipher decrypt nonce exhausted")
+        }
         val iv = buildNonce(decSeq++)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, iv))
@@ -130,6 +136,7 @@ class AdbPairingCipher(sharedSecret: ByteArray) {
     }
 
     companion object {
+        private const val MAX_SEQUENCE = Long.MAX_VALUE - 1L
         private val HKDF_INFO = "adb pairing_auth aes-128-gcm key".toByteArray(Charsets.US_ASCII)
 
         fun deriveAes128Key(sharedSecret: ByteArray): ByteArray {
@@ -176,8 +183,12 @@ class Ed25519Spake2(
     private var scalar: BigInteger? = null
     private var passwordScalar: BigInteger? = null
     private var myMsg: ByteArray? = null
+    private var completed: Boolean = false
 
     fun generateMessage(password: ByteArray): ByteArray {
+        if (myMsg != null) {
+            throw IllegalStateException("SPAKE2 generateMessage can only be called once per session")
+        }
         val pwHash = MessageDigest.getInstance("SHA-512").digest(password)
         val w = fromLittleEndianUnsigned(pwHash).mod(ORDER_L)
         val x = generateRandomScalar()
@@ -192,6 +203,9 @@ class Ed25519Spake2(
     }
 
     fun processMessage(theirMsg: ByteArray): ByteArray {
+        if (completed) {
+            throw IllegalStateException("SPAKE2 processMessage can only be called once per session")
+        }
         val x = scalar ?: throw IllegalStateException("generateMessage must be called first")
         val w = passwordScalar ?: throw IllegalStateException("generateMessage must be called first")
         val ownMsg = myMsg ?: throw IllegalStateException("generateMessage must be called first")
@@ -203,6 +217,10 @@ class Ed25519Spake2(
         // K = x * (theirMsg - w * peerMask)
         val unmasked = pointAdd(peerPoint, pointNegate(scalarMul(peerMask, w)))
         val sharedPoint = scalarMul(unmasked, x)
+        if (sharedPoint == IDENTITY) {
+            throw IOException("Invalid SPAKE2 Ed25519 shared point (identity)")
+        }
+        completed = true
         val sharedBytes = encodePoint(sharedPoint)
 
         val md = MessageDigest.getInstance("SHA-512")
@@ -386,7 +404,7 @@ class AdbPairingClient(
     fun pair(host: String, port: Int, pairingCode: String): AdbPairingResult {
         val cleanHost = host.trim()
         val cleanCode = pairingCode.trim()
-        if (cleanHost.isEmpty() || port !in 1..65535) {
+        if (host.any { it.code < 0x20 } || cleanHost.isEmpty() || cleanHost.any { it.isWhitespace() } || port !in 1..65535) {
             return AdbPairingResult.Failed("无效的配对地址或端口：$cleanHost:$port")
         }
         if (!cleanCode.matches(Regex("^\\d{6}$"))) {
@@ -467,6 +485,9 @@ class AdbPairingClient(
             if (serverSpakeHeader.type != PairingPacketHeader.TYPE_SPAKE2_MSG) {
                 throw IOException("Expected SPAKE2_MSG packet, got type=${serverSpakeHeader.type}")
             }
+            if (serverSpakeHeader.payloadSize != 32) {
+                throw IOException("Invalid SPAKE2_MSG payload size: ${serverSpakeHeader.payloadSize} (expected 32)")
+            }
             val serverMsg = ByteArray(serverSpakeHeader.payloadSize)
             dataIn.readFully(serverMsg)
             val sharedSecret = spake2.processMessage(serverMsg)
@@ -480,6 +501,9 @@ class AdbPairingClient(
             val serverPeerHeader = PairingPacketHeader.readFrom(dataIn)
             if (serverPeerHeader.type != PairingPacketHeader.TYPE_PEER_INFO) {
                 throw IOException("Expected PEER_INFO packet, got type=${serverPeerHeader.type}")
+            }
+            if (serverPeerHeader.payloadSize < 16) {
+                throw IOException("Invalid PEER_INFO encrypted payload size: ${serverPeerHeader.payloadSize}")
             }
             val encryptedPeer = ByteArray(serverPeerHeader.payloadSize)
             dataIn.readFully(encryptedPeer)

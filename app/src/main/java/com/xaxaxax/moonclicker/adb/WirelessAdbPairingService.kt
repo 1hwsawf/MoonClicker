@@ -264,7 +264,7 @@ class WirelessAdbPairingCoordinator(
         }
 
         val discoveredPair = endpointRegistry.pairingEndpoint.value
-        val host = hostOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val host = sanitizeHostOverride(hostOverride)
             ?: discoveredPair?.host
             ?: "127.0.0.1"
         val port = parsed.explicitPort
@@ -291,6 +291,7 @@ class WirelessAdbPairingCoordinator(
         val pairResult = try {
             pairAction(host, port, parsed.pairingCode)
         } catch (e: CancellationException) {
+            revertAfterCancellation("已取消无线 ADB 配对")
             throw e
         } catch (t: Throwable) {
             Timber.w(t, "WirelessAdbPairingCoordinator: pairAction threw")
@@ -334,9 +335,9 @@ class WirelessAdbPairingCoordinator(
     ): WirelessAdbPairingUiState {
         val discoveredConn = endpointRegistry.connectEndpoint.value
         val (lastHost, lastPort) = lastEndpointProvider()
-        val host = hostOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val host = sanitizeHostOverride(hostOverride)
             ?: discoveredConn?.host
-            ?: lastHost?.takeIf { it.isNotBlank() }
+            ?: sanitizeHostOverride(lastHost)
             ?: "127.0.0.1"
         val port = portOverride?.takeIf { it in 1..65535 }
             ?: discoveredConn?.port
@@ -358,6 +359,7 @@ class WirelessAdbPairingCoordinator(
         val connectResult = try {
             connectAction(host, port)
         } catch (e: CancellationException) {
+            revertAfterCancellation("已取消无线 ADB 连接")
             throw e
         } catch (t: Throwable) {
             Timber.w(t, "WirelessAdbPairingCoordinator: connectAction threw")
@@ -387,6 +389,27 @@ class WirelessAdbPairingCoordinator(
                 updateFailed("连接失败：${connectResult.reason}")
             }
         }
+    }
+
+    private fun sanitizeHostOverride(raw: String?): String? {
+        if (raw == null || raw.any { it.code < 0x20 }) return null
+        val cleaned = raw.trim()
+        if (cleaned.isEmpty() || cleaned.any { it.isWhitespace() }) return null
+        return cleaned
+    }
+
+    private fun revertAfterCancellation(reason: String) {
+        val cur = _uiState.value
+        val pairEp = endpointRegistry.pairingEndpoint.value
+        val nextPhase = when {
+            !cur.isServiceActive -> WirelessAdbPairingPhase.IDLE
+            pairEp != null -> WirelessAdbPairingPhase.PAIRING_READY
+            else -> WirelessAdbPairingPhase.SEARCHING
+        }
+        _uiState.value = cur.copy(
+            phase = nextPhase,
+            message = reason,
+        )
     }
 
     private fun updateFailed(message: String): WirelessAdbPairingUiState =
@@ -496,14 +519,18 @@ class WirelessAdbPairingService : Service() {
 
     private fun ensureForeground() {
         val notification = buildNotification(_liveState.value)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }.onFailure { err ->
+            Timber.w(err, "WirelessAdbPairingService: startForeground failed")
         }
     }
 

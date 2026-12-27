@@ -9,10 +9,13 @@ import android.os.IBinder
 import com.xaxaxax.moonclicker.IMoonClickerService
 import com.xaxaxax.moonclicker.backend.ChannelFailoverController
 import com.xaxaxax.moonclicker.script.PersistentLogStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.util.concurrent.atomic.AtomicReference
@@ -58,6 +61,7 @@ class WirelessAdbChannelManager(
     private val onBinderDied: () -> Unit = {},
 ) {
     private val stateLock = Any()
+    private val connectMutex = Mutex()
     val binderReceiver = WirelessAdbBinderReceiver()
 
     private val _serviceFlow = MutableStateFlow<IMoonClickerService?>(null)
@@ -148,11 +152,7 @@ class WirelessAdbChannelManager(
                 lastError = null,
             )
         }
-        persistentLogStore?.appendSystem(
-            ChannelFailoverController.CHANNEL_LOG_ID,
-            "WIRELESS_ADB",
-            "无线 ADB 常驻服务已连接 (endpoint=${host ?: "local"}:$port)",
-        )
+        appendChannelLog("无线 ADB 常驻服务已连接 (endpoint=${host ?: "local"}:$port)")
         return true
     }
 
@@ -169,20 +169,8 @@ class WirelessAdbChannelManager(
         }
         refreshPairingStatus()
         when (result) {
-            is AdbPairingResult.Success -> {
-                persistentLogStore?.appendSystem(
-                    ChannelFailoverController.CHANNEL_LOG_ID,
-                    "WIRELESS_ADB",
-                    "无线 ADB 密钥配对成功 ($host:$port)",
-                )
-            }
-            is AdbPairingResult.Failed -> {
-                persistentLogStore?.appendSystem(
-                    ChannelFailoverController.CHANNEL_LOG_ID,
-                    "WIRELESS_ADB",
-                    "无线 ADB 密钥配对失败 ($host:$port): ${result.reason}",
-                )
-            }
+            is AdbPairingResult.Success -> appendChannelLog("无线 ADB 密钥配对成功 ($host:$port)")
+            is AdbPairingResult.Failed -> appendChannelLog("无线 ADB 密钥配对失败 ($host:$port): ${result.reason}")
         }
         return result
     }
@@ -197,18 +185,25 @@ class WirelessAdbChannelManager(
         port: Int,
         useTls: Boolean = true,
         binderTimeoutMs: Long = DEFAULT_BINDER_TIMEOUT_MS,
-    ): WirelessAdbBootstrapResult {
+    ): WirelessAdbBootstrapResult = connectMutex.withLock {
+        val cleanHost = host.trim()
+        if (host.any { it.code < 0x20 } || cleanHost.isEmpty() || cleanHost.any { it.isWhitespace() } || port !in 1..65535) {
+            val reason = "无效的无线 ADB 端点：$cleanHost:$port"
+            val paired = runCatching { keyStore.hasPersistedKey() }.getOrDefault(false)
+            updateErrorStatus(reason, host = null, port = 0, paired = paired)
+            return@withLock WirelessAdbBootstrapResult.Failed(reason)
+        }
         val paired = runCatching { keyStore.hasPersistedKey() }.getOrDefault(false)
         if (!paired) {
             val reason = "尚未完成无线 ADB 密钥配对"
-            updateErrorStatus(reason, host, port, paired = false)
-            return WirelessAdbBootstrapResult.Failed(reason)
+            updateErrorStatus(reason, cleanHost, port, paired = false)
+            return@withLock WirelessAdbBootstrapResult.Failed(reason)
         }
         synchronized(stateLock) {
             _statusFlow.value = _statusFlow.value.copy(
                 status = WirelessAdbConnectionStatus.CONNECTING,
                 paired = true,
-                lastHost = host,
+                lastHost = cleanHost,
                 lastPort = port,
                 lastError = null,
             )
@@ -217,43 +212,41 @@ class WirelessAdbChannelManager(
         val token = WirelessAdbCommands.generateHandshakeToken()
         binderReceiver.beginHandshake(token)
 
-        val result = withContext(Dispatchers.IO) {
-            val bootstrapper = WirelessAdbBootstrapper(keyStore)
-            bootstrapper.connectAndBootstrap(
-                host = host,
-                port = port,
-                apkPath = apkPath,
-                appPackage = appPackage,
-                token = token,
-                useTls = useTls,
-            )
-        }
+        try {
+            val result = withContext(Dispatchers.IO) {
+                val bootstrapper = WirelessAdbBootstrapper(keyStore)
+                bootstrapper.connectAndBootstrap(
+                    host = cleanHost,
+                    port = port,
+                    apkPath = apkPath,
+                    appPackage = appPackage,
+                    token = token,
+                    useTls = useTls,
+                )
+            }
 
-        if (result !is WirelessAdbBootstrapResult.Success) {
-            val reason = (result as WirelessAdbBootstrapResult.Failed).reason
-            binderReceiver.reset()
-            updateErrorStatus(reason, host, port, paired = true)
-            persistentLogStore?.appendSystem(
-                ChannelFailoverController.CHANNEL_LOG_ID,
-                "WIRELESS_ADB",
-                "无线 ADB 自举失败 ($host:$port): $reason",
-            )
-            return result
-        }
+            if (result !is WirelessAdbBootstrapResult.Success) {
+                val reason = (result as WirelessAdbBootstrapResult.Failed).reason
+                binderReceiver.reset()
+                updateErrorStatus(reason, cleanHost, port, paired = true)
+                appendChannelLog("无线 ADB 自举失败 ($cleanHost:$port): $reason")
+                return@withLock result
+            }
 
-        val binder = binderReceiver.awaitBinder(binderTimeoutMs)
-        if (binder == null || !attachServiceBinder(binder, host, port)) {
-            val reason = "已启动远端服务但等待 Binder 回传超时 (${binderTimeoutMs}ms)"
+            val binder = binderReceiver.awaitBinder(binderTimeoutMs)
+            if (binder == null || !attachServiceBinder(binder, cleanHost, port)) {
+                val reason = "已启动远端服务但等待 Binder 回传超时 (${binderTimeoutMs}ms)"
+                binderReceiver.reset()
+                updateErrorStatus(reason, cleanHost, port, paired = true)
+                appendChannelLog("无线 ADB Binder 回传超时 ($cleanHost:$port)")
+                return@withLock WirelessAdbBootstrapResult.Failed(reason)
+            }
+            return@withLock result
+        } catch (e: CancellationException) {
             binderReceiver.reset()
-            updateErrorStatus(reason, host, port, paired = true)
-            persistentLogStore?.appendSystem(
-                ChannelFailoverController.CHANNEL_LOG_ID,
-                "WIRELESS_ADB",
-                "无线 ADB Binder 回传超时 ($host:$port)",
-            )
-            return WirelessAdbBootstrapResult.Failed(reason)
+            updateErrorStatus("无线 ADB 连接已取消", cleanHost, port, paired = true)
+            throw e
         }
-        return result
     }
 
     /**
@@ -298,11 +291,7 @@ class WirelessAdbChannelManager(
                 }
             }
         }
-        persistentLogStore?.appendSystem(
-            ChannelFailoverController.CHANNEL_LOG_ID,
-            "WIRELESS_ADB",
-            "无线 ADB 通道已断开 (stopRemote=$stopRemote)",
-        )
+        appendChannelLog("无线 ADB 通道已断开 (stopRemote=$stopRemote)")
     }
 
     fun probeDetail(): String {
@@ -338,11 +327,7 @@ class WirelessAdbChannelManager(
             true
         }
         if (wasActive) {
-            persistentLogStore?.appendSystem(
-                ChannelFailoverController.CHANNEL_LOG_ID,
-                "WIRELESS_ADB",
-                "无线 ADB 远端服务 Binder 断开，准备触发通道恢复",
-            )
+            appendChannelLog("无线 ADB 远端服务 Binder 断开，准备触发通道恢复")
             runCatching { onBinderDied() }
                 .onFailure { Timber.w(it, "WirelessAdbChannelManager: onBinderDied callback failed") }
         }
@@ -356,6 +341,15 @@ class WirelessAdbChannelManager(
         if (binder != null && recipient != null) {
             runCatching { binder.unlinkToDeath(recipient, 0) }
                 .onFailure { Timber.w(it, "WirelessAdbChannelManager: unlinkToDeath failed") }
+        }
+    }
+
+    private fun appendChannelLog(message: String) {
+        val store = persistentLogStore ?: return
+        runCatching {
+            store.appendSystem(ChannelFailoverController.CHANNEL_LOG_ID, "WIRELESS_ADB", message)
+        }.onFailure { err ->
+            Timber.w(err, "WirelessAdbChannelManager: failed to append channel log")
         }
     }
 

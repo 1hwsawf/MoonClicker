@@ -149,8 +149,14 @@ class AdbProtocolClient(
     fun connect(host: String, port: Int, useTls: Boolean = true): String {
         synchronized(ioLock) {
         if (closed.get()) throw IOException("AdbProtocolClient is already closed")
+        if (isConnected) throw IOException("AdbProtocolClient is already connected")
         val cleanHost = host.trim()
-        require(cleanHost.isNotEmpty() && port in 1..65535) { "Invalid ADB endpoint: $cleanHost:$port" }
+        require(
+            !host.any { it.code < 0x20 } &&
+                cleanHost.isNotEmpty() &&
+                !cleanHost.any { it.isWhitespace() } &&
+                port in 1..65535,
+        ) { "Invalid ADB endpoint: $cleanHost:$port" }
 
         val raw = Socket()
         try {
@@ -173,8 +179,12 @@ class AdbProtocolClient(
             var triedSignature = false
             var sentPublicKey = false
             var tlsUpgraded = false
+            var handshakeFrames = 0
 
             while (true) {
+                if (++handshakeFrames > MAX_HANDSHAKE_FRAMES) {
+                    throw IOException("ADB handshake exceeded maximum frames ($MAX_HANDSHAKE_FRAMES)")
+                }
                 val msg = readLocked(verifyChecksum = !tlsUpgraded)
                 when (msg.command) {
                     AdbMessage.A_CNXN -> {
@@ -255,21 +265,28 @@ class AdbProtocolClient(
     ): AdbShellResult = synchronized(ioLock) {
         if (!isConnected) throw IOException("AdbProtocolClient is not connected")
         require(command.isNotBlank() && !command.contains('\u0000')) { "Invalid ADB shell command" }
-
-        val limit = maxOutputBytes.coerceAtLeast(256)
-        val localId = nextLocalId.getAndIncrement()
         val serviceSpec = "shell:$command\u0000".toByteArray(Charsets.UTF_8)
+        require(serviceSpec.size <= MAX_SHELL_COMMAND_BYTES) {
+            "ADB shell command exceeds $MAX_SHELL_COMMAND_BYTES bytes"
+        }
+
+        val limit = maxOutputBytes.coerceIn(256, MAX_SHELL_OUTPUT_LIMIT)
+        val localId = nextLocalId.getAndIncrement()
         sendLocked(AdbMessage(AdbMessage.A_OPEN, localId, 0, serviceSpec))
 
         var remoteId = 0
         val outBuf = ByteArrayOutputStream()
         var truncated = false
         var peerClosed = false
+        var skippedFrames = 0
 
         try {
             while (true) {
                 val msg = readLocked(verifyChecksum = false)
                 if (msg.arg1 != localId && msg.command != AdbMessage.A_CLSE) {
+                    if (++skippedFrames > MAX_SKIPPED_STREAM_FRAMES) {
+                        throw IOException("ADB shell stream exceeded skipped frame limit ($MAX_SKIPPED_STREAM_FRAMES)")
+                    }
                     continue
                 }
                 when (msg.command) {
@@ -292,9 +309,12 @@ class AdbProtocolClient(
                     }
 
                     AdbMessage.A_CLSE -> {
-                        if (msg.arg1 == localId || msg.arg0 == remoteId) {
+                        if (msg.arg1 == localId || (remoteId != 0 && msg.arg0 == remoteId)) {
                             peerClosed = true
                             break
+                        }
+                        if (++skippedFrames > MAX_SKIPPED_STREAM_FRAMES) {
+                            throw IOException("ADB shell stream exceeded skipped frame limit ($MAX_SKIPPED_STREAM_FRAMES)")
                         }
                     }
                 }
@@ -344,6 +364,10 @@ class AdbProtocolClient(
         const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000
         const val DEFAULT_READ_TIMEOUT_MS = 10_000
         const val DEFAULT_MAX_SHELL_OUTPUT_BYTES = 256 * 1024
+        const val MAX_SHELL_OUTPUT_LIMIT = 16 * 1024 * 1024
+        const val MAX_SHELL_COMMAND_BYTES = 64 * 1024
+        const val MAX_HANDSHAKE_FRAMES = 16
+        const val MAX_SKIPPED_STREAM_FRAMES = 1024
         private const val MAX_PAYLOAD_NEGOTIATION = 1024 * 1024
         private val HOST_BANNER_BYTES = "host::features=shell_v2,cmd,stat_v2\u0000".toByteArray(Charsets.UTF_8)
     }

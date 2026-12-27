@@ -55,9 +55,12 @@ class AdbMdnsEndpointRegistry(
         port: Int,
         requireLocalAddress: Boolean = true,
     ): Boolean {
+        if (serviceName.any { it.code < 0x20 } || host.any { it.code < 0x20 }) return false
         val cleanName = serviceName.trim()
         val cleanHost = host.trim().trimStart('/')
-        if (cleanName.isEmpty() || cleanHost.isEmpty() || port !in 1..65535) return false
+        if (cleanName.isEmpty() || cleanHost.isEmpty() || cleanHost.any { it.isWhitespace() } || port !in 1..65535) {
+            return false
+        }
         if (requireLocalAddress && !isLocalHost(cleanHost)) return false
 
         val endpoint = AdbDiscoveredEndpoint(
@@ -67,8 +70,13 @@ class AdbMdnsEndpointRegistry(
             port = port,
             discoveredAtMs = clockMs(),
         )
+        val key = keyOf(kind, cleanName)
         synchronized(lock) {
-            endpointsByKey[keyOf(kind, cleanName)] = endpoint
+            if (!endpointsByKey.containsKey(key) && endpointsByKey.size >= MAX_TRACKED_ENDPOINTS) {
+                val oldestKey = endpointsByKey.entries.minByOrNull { it.value.discoveredAtMs }?.key
+                if (oldestKey != null) endpointsByKey.remove(oldestKey)
+            }
+            endpointsByKey[key] = endpoint
             publishLocked()
         }
         return true
@@ -86,6 +94,21 @@ class AdbMdnsEndpointRegistry(
 
     fun snapshot(): List<AdbDiscoveredEndpoint> = synchronized(lock) {
         endpointsByKey.values.toList()
+    }
+
+    /** 对称淘汰超时未刷新的过期 mDNS 端点（防系统漏发 onServiceLost 导致陈旧端口常驻）。 */
+    fun pruneStale(maxAgeMs: Long): Int {
+        if (maxAgeMs <= 0L) return 0
+        val now = clockMs()
+        synchronized(lock) {
+            val staleKeys = endpointsByKey.entries
+                .filter { (_, ep) -> now >= ep.discoveredAtMs && (now - ep.discoveredAtMs) > maxAgeMs }
+                .map { it.key }
+            if (staleKeys.isEmpty()) return 0
+            staleKeys.forEach { endpointsByKey.remove(it) }
+            publishLocked()
+            return staleKeys.size
+        }
     }
 
     fun clear() = synchronized(lock) {
@@ -114,6 +137,8 @@ class AdbMdnsEndpointRegistry(
     private fun keyOf(kind: AdbMdnsServiceKind, serviceName: String): String = "${kind.name}:$serviceName"
 
     companion object {
+        const val MAX_TRACKED_ENDPOINTS = 64
+
         fun detectLocalIpv4Addresses(): Set<String> {
             val result = LinkedHashSet<String>()
             result.add("127.0.0.1")
