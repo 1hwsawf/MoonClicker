@@ -249,7 +249,8 @@ class ScriptsViewModel @Inject constructor(
 
     /** 用户可能刚从文件管理器丢了文件夹进来，所以扫描是随时可触发的动作。 */
     fun refresh() {
-        store.refresh()
+        runCatching { store.refresh() }
+            .onFailure { Timber.w(it, "Failed to refresh ScriptStore") }
         _healthRefreshTick.value += 1
     }
 
@@ -272,13 +273,23 @@ class ScriptsViewModel @Inject constructor(
     }
 
     fun togglePin(script: Script) {
-        val pinned = organizationStore.togglePin(script.id)
-        _message.value = if (pinned) "已置顶收藏「${script.name}」" else "已取消置顶「${script.name}」"
+        runCatching { organizationStore.togglePin(script.id) }
+            .onSuccess { pinned ->
+                _message.value = if (pinned) "已置顶收藏「${script.name}」" else "已取消置顶「${script.name}」"
+            }
+            .onFailure { err ->
+                Timber.w(err, "togglePin failed for %s", script.id)
+                _message.value = "更新置顶状态失败"
+            }
     }
 
     fun updateTags(script: Script, tags: List<String>) {
-        organizationStore.setTags(script.id, tags)
-        _message.value = "已更新「${script.name}」标签"
+        runCatching { organizationStore.setTags(script.id, tags) }
+            .onSuccess { _message.value = "已更新「${script.name}」标签" }
+            .onFailure { err ->
+                Timber.w(err, "updateTags failed for %s", script.id)
+                _message.value = "更新标签失败"
+            }
     }
 
     fun run(script: Script, target: ScriptTarget? = null) {
@@ -305,7 +316,11 @@ class ScriptsViewModel @Inject constructor(
 
     fun showExamples() {
         viewModelScope.launch {
-            _examples.value = withContext(Dispatchers.IO) { bundledExamples.list() }
+            _examples.value = withContext(Dispatchers.IO) {
+                runCatchingNonCancellation { bundledExamples.list() }
+                    .onFailure { Timber.w(it, "Failed to list bundled examples") }
+                    .getOrDefault(emptyList())
+            }
         }
     }
 
@@ -332,7 +347,12 @@ class ScriptsViewModel @Inject constructor(
         _importConflict.value = null
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                ScriptArchive.resolveConflict(pending.conflict, overwrite)
+                runCatchingNonCancellation {
+                    ScriptArchive.resolveConflict(pending.conflict, overwrite)
+                }.getOrElse { err ->
+                    Timber.w(err, "resolveImportConflict(overwrite=%s) failed", overwrite)
+                    ScriptArchive.ImportResult.Failed(err.message ?: "处理导入冲突失败")
+                }
             }
             applyImportResult(result, pending.isExample)
         }
@@ -347,8 +367,14 @@ class ScriptsViewModel @Inject constructor(
             }
             is ScriptArchive.ImportResult.Failed ->
                 _message.value = context.getString(R.string.scripts_imported_failed, result.reason)
-            is ScriptArchive.ImportResult.Conflict ->
+            is ScriptArchive.ImportResult.Conflict -> {
+                val previous = _importConflict.value
+                if (previous != null) {
+                    runCatching { ScriptArchive.resolveConflict(previous.conflict, overwrite = false) }
+                        .onFailure { Timber.w(it, "Failed to clean up replaced import conflict staging dir") }
+                }
                 _importConflict.value = PendingConflict(result, isExample)
+            }
         }
     }
 
@@ -492,7 +518,8 @@ class ScriptsViewModel @Inject constructor(
     }
 
     fun removeSubscription(id: String) {
-        subscriptionManager.removeSubscription(id)
+        runCatching { subscriptionManager.removeSubscription(id) }
+            .onFailure { Timber.w(it, "removeSubscription failed for %s", id) }
     }
 
     fun rollbackScript(scriptId: String, snapshotId: String? = null) {
@@ -565,10 +592,10 @@ class ScriptsViewModel @Inject constructor(
 
     fun prepareRestoreBackup(uri: Uri) {
         if (_isBackupBusy.value) return
+        val stagedFile = File(context.cacheDir, "mcbackup-preview-${UUID.randomUUID()}.mcbackup")
         viewModelScope.launch {
             _isBackupBusy.value = true
             try {
-                val stagedFile = File(context.cacheDir, "mcbackup-preview-${UUID.randomUUID()}.mcbackup")
                 val inspectResult = withContext(Dispatchers.IO) {
                     val copied = runCatchingNonCancellation {
                         val input = context.contentResolver.openInputStream(uri)
@@ -602,8 +629,14 @@ class ScriptsViewModel @Inject constructor(
                     }
                 }
             } catch (ce: CancellationException) {
+                if (_pendingBackupRestore.value?.stagedFile != stagedFile) {
+                    stagedFile.delete()
+                }
                 throw ce
             } catch (t: Throwable) {
+                if (_pendingBackupRestore.value?.stagedFile != stagedFile) {
+                    stagedFile.delete()
+                }
                 Timber.e(t, "prepareRestoreBackup failed")
                 _message.value = "读取备份文件失败：${t.message ?: "未知错误"}"
             } finally {
@@ -672,12 +705,28 @@ class ScriptsViewModel @Inject constructor(
     override fun onCleared() {
         super.onCleared()
         _pendingBackupRestore.value?.stagedFile?.delete()
+        _pendingBackupRestore.value = null
+        _importConflict.value?.let { pending ->
+            runCatching { ScriptArchive.resolveConflict(pending.conflict, overwrite = false) }
+                .onFailure { Timber.w(it, "Failed to clean up pending import conflict onCleared") }
+        }
+        _importConflict.value = null
     }
 
     private fun displayName(uri: Uri): String =
-        uri.lastPathSegment?.substringAfterLast('/') ?: "script"
+        sanitizeImportDisplayName(uri.lastPathSegment)
 
     companion object {
         private const val MAX_BACKUP_STAGE_BYTES = 256L * 1024L * 1024L
     }
+}
+
+internal fun sanitizeImportDisplayName(rawSegment: String?): String {
+    val leaf = rawSegment
+        ?.substringAfterLast('/')
+        ?.substringAfterLast('\\')
+        ?.trim()
+        .orEmpty()
+    if (leaf.isEmpty() || leaf == "." || leaf == ".." || leaf.contains("..")) return "script"
+    return leaf
 }

@@ -3,6 +3,7 @@ package com.xaxaxax.moonclicker.script
 import com.xaxaxax.moonclicker.core.DisplayConfig
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import timber.log.Timber
 import java.io.File
 
 /**
@@ -63,8 +64,22 @@ data class Script(
 
         /** [ScriptMeta.uniqueId] 的合法字元集。 */
         val UNIQUE_ID_PATTERN = Regex("^[a-z0-9._-]+$")
+        internal const val MAX_UNIQUE_ID_LENGTH = 128
+        internal const val MAX_META_JSON_CHARS = 256 * 1024
 
         private val json = Json { ignoreUnknownKeys = true }
+
+        /** 校驗 uniqueId：滿足字元集與長度上限，並攔截 `.`/`..` 等路徑穿越語義值。 */
+        fun isValidUniqueId(raw: String?): Boolean {
+            if (raw.isNullOrEmpty() || raw.length > MAX_UNIQUE_ID_LENGTH) return false
+            if (raw == "." || raw == ".." || raw.contains("..")) return false
+            return UNIQUE_ID_PATTERN.matches(raw)
+        }
+
+        private fun sanitizeDisplayName(raw: String?, fallback: String): String {
+            val cleaned = raw?.replace(Regex("[\r\n\u0000-\u001F\u007F]+"), " ")?.trim().orEmpty()
+            return cleaned.ifEmpty { fallback }
+        }
 
         /**
          * 從資料夾與（可能不存在或壞掉的）meta JSON 組出一份腳本。
@@ -73,14 +88,21 @@ data class Script(
          * 但 `uniqueId` 缺失或格式不符時，回傳的 [Script.uniqueId] 是 null，讓腳本不可執行。
          */
         fun from(dir: File, metaJson: String?): Script {
-            val meta = metaJson?.takeIf { it.isNotBlank() }?.let {
-                runCatching { json.decodeFromString<ScriptMeta>(it) }.getOrNull()
+            val meta = metaJson?.takeIf { it.isNotBlank() }?.let { raw ->
+                if (raw.length > MAX_META_JSON_CHARS) {
+                    Timber.w("Ignoring oversized script.json (%d chars) for %s", raw.length, dir.name)
+                    null
+                } else {
+                    runCatching { json.decodeFromString<ScriptMeta>(raw) }
+                        .onFailure { Timber.w(it, "Failed to parse script.json for %s", dir.name) }
+                        .getOrNull()
+                }
             }
-            val uniqueId = meta?.uniqueId?.takeIf { UNIQUE_ID_PATTERN.matches(it) }
+            val uniqueId = meta?.uniqueId?.takeIf { isValidUniqueId(it) }
             return Script(
                 id = dir.name,
                 dir = dir,
-                name = meta?.name?.takeIf { it.isNotBlank() } ?: dir.name,
+                name = sanitizeDisplayName(meta?.name, dir.name),
                 description = meta?.description.orEmpty(),
                 display = meta?.display?.let { displayMeta ->
                     uniqueId?.let {
@@ -91,7 +113,7 @@ data class Script(
                             densityDpi = displayMeta.densityDpi,
                             keyboard = displayMeta.keyboard,
                             maxFps = DisplayConfig.normalizeFps(displayMeta.maxFps),
-                        )
+                        ).sanitized()
                     }
                 },
                 uniqueId = uniqueId,

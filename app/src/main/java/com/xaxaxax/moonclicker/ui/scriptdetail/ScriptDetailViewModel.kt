@@ -43,6 +43,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.xaxaxax.moonclicker.ui.common.runCatchingNonCancellation
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -107,6 +108,7 @@ class ScriptDetailViewModel @Inject constructor(
     private val scriptId: String = savedStateHandle.toRoute<ScriptDetailRoute>().id
 
     private val virtualDisplays = MutableStateFlow<List<DisplayInfo>>(emptyList())
+    private var refreshDisplaysJob: Job? = null
     private val templateRevision = MutableStateFlow(0)
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -188,19 +190,20 @@ class ScriptDetailViewModel @Inject constructor(
 
     /** 建新顯示器時的預設尺寸：腳本自己說了就用它的，沒說就跟著本機螢幕。 */
     val newDisplayConfig: DisplayConfig
-        get() = uiState.value.script?.display ?: DisplayConfig(
+        get() = (uiState.value.script?.display ?: DisplayConfig(
             name = "MoonClicker",
             width = Resources.getSystem().displayMetrics.widthPixels,
             height = Resources.getSystem().displayMetrics.heightPixels,
             densityDpi = Resources.getSystem().displayMetrics.densityDpi,
-        )
+        )).sanitized()
 
     init {
         refreshDisplays()
     }
 
     fun refreshDisplays() {
-        viewModelScope.launch {
+        refreshDisplaysJob?.cancel()
+        refreshDisplaysJob = viewModelScope.launch {
             shizukuManager.withService { service ->
                 val ids = service.virtualDisplays.toList()
                 virtualDisplays.value = withContext(Dispatchers.Default) {
@@ -226,8 +229,15 @@ class ScriptDetailViewModel @Inject constructor(
     fun saveSource(newSource: String) {
         val script = uiState.value.script ?: return
         viewModelScope.launch {
-            val syntax = LuaSyntaxChecker.checkSource(newSource, com.xaxaxax.moonclicker.script.Script.MAIN_FILE)
-            val ok = withContext(Dispatchers.IO) { store.writeSource(script, newSource) }
+            val (ok, syntax) = withContext(Dispatchers.IO) {
+                runCatchingNonCancellation {
+                    val checked = LuaSyntaxChecker.checkSource(newSource, Script.MAIN_FILE)
+                    val saved = store.writeSource(script, newSource)
+                    saved to checked
+                }.onFailure { err ->
+                    Timber.w(err, "saveSource failed for %s", script.id)
+                }.getOrElse { false to null }
+            }
             _message.value = when {
                 !ok -> "保存源码失败"
                 syntax is LuaSyntaxResult.Invalid -> "源码已保存，但存在语法错误：${syntax.firstError.format()}"
@@ -244,13 +254,21 @@ class ScriptDetailViewModel @Inject constructor(
         val removedNames = existingNames - keptNames
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                ScriptVariableRepository.saveAll(
-                    scriptsRoot = store.root,
-                    scriptId = script.id,
-                    variables = variables,
-                    removedNames = removedNames,
-                    logStore = logStore,
-                    sourceTag = "ui",
+                runCatchingNonCancellation {
+                    ScriptVariableRepository.saveAll(
+                        scriptsRoot = store.root,
+                        scriptId = script.id,
+                        variables = variables,
+                        removedNames = removedNames,
+                        logStore = logStore,
+                        sourceTag = "ui",
+                    )
+                }.fold(
+                    onSuccess = { it },
+                    onFailure = { err ->
+                        Timber.w(err, "saveVariables failed for %s", script.id)
+                        Result.failure(err)
+                    },
                 )
             }
             if (result.isSuccess) {
@@ -264,20 +282,30 @@ class ScriptDetailViewModel @Inject constructor(
 
     /** 通过统一仓储从 `main.lua` 直接删除指定变量声明与规则注释。 */
     fun deleteVariable(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
         val script = uiState.value.script ?: return
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                ScriptVariableRepository.removeVariable(
-                    scriptsRoot = store.root,
-                    scriptId = script.id,
-                    name = name,
-                    logStore = logStore,
-                    sourceTag = "ui",
+                runCatchingNonCancellation {
+                    ScriptVariableRepository.removeVariable(
+                        scriptsRoot = store.root,
+                        scriptId = script.id,
+                        name = trimmed,
+                        logStore = logStore,
+                        sourceTag = "ui",
+                    )
+                }.fold(
+                    onSuccess = { it },
+                    onFailure = { err ->
+                        Timber.w(err, "deleteVariable(%s) failed for %s", trimmed, script.id)
+                        Result.failure(err)
+                    },
                 )
             }
             if (result.isSuccess) {
                 store.notifySourceChanged()
-                _message.value = "已删除变量「$name」并同步到脚本"
+                _message.value = "已删除变量「$trimmed」并同步到脚本"
             } else {
                 _message.value = result.exceptionOrNull()?.message ?: "删除变量失败"
             }
@@ -385,13 +413,18 @@ class ScriptDetailViewModel @Inject constructor(
             _message.value = context.getString(R.string.scripts_running_cannot_operate)
             return false
         }
-        val deleted = store.delete(script)
+        val deleted = runCatching { store.delete(script) }
+            .onFailure { Timber.w(it, "Failed to delete script dir %s", script.id) }
+            .getOrDefault(false)
         if (deleted) {
-            scheduler.remove(script.id)
-            organizationStore.removeScript(script.id)
-            runHistoryStore.clear(script.id)
-            session.clearLogs(script.id)
-            subscriptionManager.deleteRollbackSnapshots(script.id)
+            cleanupDeletedScriptResources(
+                scriptId = script.id,
+                scheduler = scheduler,
+                organizationStore = organizationStore,
+                runHistoryStore = runHistoryStore,
+                session = session,
+                subscriptionManager = subscriptionManager,
+            )
         }
         return deleted
     }
@@ -410,11 +443,14 @@ class ScriptDetailViewModel @Inject constructor(
         }
         viewModelScope.launch {
             val file = withContext(Dispatchers.IO) {
-                ScriptLogExporter.forContext(context).exportToFile(
-                    scriptName = state.script?.name ?: scriptId,
-                    scriptId = scriptId,
-                    lines = lines,
-                )
+                runCatchingNonCancellation {
+                    ScriptLogExporter.forContext(context).exportToFile(
+                        scriptName = state.script?.name ?: scriptId,
+                        scriptId = scriptId,
+                        lines = lines,
+                    )
+                }.onFailure { Timber.w(it, "exportLogs failed for %s", scriptId) }
+                    .getOrNull()
             }
             _message.value = if (file != null) {
                 "已导出日志：${file.name}"
@@ -461,7 +497,15 @@ class ScriptDetailViewModel @Inject constructor(
         val script = uiState.value.script ?: return
         viewModelScope.launch {
             val reportRes = withContext(Dispatchers.IO) {
-                TemplateStore.cleanupOrphans(script.dir, dryRun = false, pruneStaleMeta = true)
+                runCatchingNonCancellation {
+                    TemplateStore.cleanupOrphans(script.dir, dryRun = false, pruneStaleMeta = true)
+                }.fold(
+                    onSuccess = { it },
+                    onFailure = { err ->
+                        Timber.w(err, "cleanupOrphanTemplates failed for %s", script.id)
+                        Result.failure(err)
+                    },
+                )
             }
             templateRevision.value += 1
             _message.value = reportRes.fold(
@@ -484,4 +528,24 @@ class ScriptDetailViewModel @Inject constructor(
     fun consumeMessage() {
         _message.value = null
     }
+}
+
+internal fun cleanupDeletedScriptResources(
+    scriptId: String,
+    scheduler: ScriptScheduler,
+    organizationStore: ScriptOrganizationStore,
+    runHistoryStore: ScriptRunHistoryStore,
+    session: ScriptSession,
+    subscriptionManager: ScriptSubscriptionManager,
+) {
+    runCatching { scheduler.remove(scriptId) }
+        .onFailure { Timber.w(it, "Failed to remove schedule for deleted script %s", scriptId) }
+    runCatching { organizationStore.removeScript(scriptId) }
+        .onFailure { Timber.w(it, "Failed to remove organization entry for deleted script %s", scriptId) }
+    runCatching { runHistoryStore.clear(scriptId) }
+        .onFailure { Timber.w(it, "Failed to clear run history for deleted script %s", scriptId) }
+    runCatching { session.clearLogs(scriptId) }
+        .onFailure { Timber.w(it, "Failed to clear logs for deleted script %s", scriptId) }
+    runCatching { subscriptionManager.deleteRollbackSnapshots(scriptId) }
+        .onFailure { Timber.w(it, "Failed to delete rollback snapshots for deleted script %s", scriptId) }
 }
