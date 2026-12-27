@@ -146,17 +146,19 @@ object DisplayCoordinateGeometry {
         return clampRoi(TemplateRoi(x, y, w, h), toWidth, toHeight)
     }
 
-    /** 将 ROI 裁剪到 `[0, frameWidth) x [0, frameHeight)` 有效区域；完全无交集时返回 null。 */
+    /** 将 ROI 裁剪到 `[0, frameWidth) x [0, frameHeight)` 有效区域（使用 Long 防整数溢出）；完全无交集时返回 null。 */
     fun clampRoi(roi: TemplateRoi, frameWidth: Int, frameHeight: Int): TemplateRoi? {
         if (frameWidth <= 0 || frameHeight <= 0 || roi.w <= 0 || roi.h <= 0) return null
-        val left = roi.x.coerceIn(0, frameWidth)
-        val top = roi.y.coerceIn(0, frameHeight)
-        val right = (roi.x + roi.w).coerceIn(0, frameWidth)
-        val bottom = (roi.y + roi.h).coerceIn(0, frameHeight)
+        val fw = frameWidth.toLong()
+        val fh = frameHeight.toLong()
+        val left = roi.x.toLong().coerceIn(0L, fw)
+        val top = roi.y.toLong().coerceIn(0L, fh)
+        val right = (roi.x.toLong() + roi.w.toLong()).coerceIn(0L, fw)
+        val bottom = (roi.y.toLong() + roi.h.toLong()).coerceIn(0L, fh)
         val w = right - left
         val h = bottom - top
-        if (w <= 0 || h <= 0) return null
-        return TemplateRoi(left, top, w, h)
+        if (w <= 0L || h <= 0L) return null
+        return TemplateRoi(left.toInt(), top.toInt(), w.toInt(), h.toInt())
     }
 
     /**
@@ -186,8 +188,10 @@ object DisplayCoordinateGeometry {
                 reason = "ROI width and height must be positive (got ${roi.w}x${roi.h})",
             )
         }
+        val rightLong = roi.x.toLong() + roi.w.toLong()
+        val bottomLong = roi.y.toLong() + roi.h.toLong()
         val inBounds = roi.x >= 0 && roi.y >= 0 &&
-            (roi.x + roi.w) <= displayWidth && (roi.y + roi.h) <= displayHeight
+            rightLong <= displayWidth.toLong() && bottomLong <= displayHeight.toLong()
         val clipped = clampRoi(roi, displayWidth, displayHeight)
         if (inBounds) {
             return RoiValidationResult(
@@ -199,7 +203,7 @@ object DisplayCoordinateGeometry {
             )
         }
         val fitsSwapped = roi.x >= 0 && roi.y >= 0 &&
-            (roi.x + roi.w) <= displayHeight && (roi.y + roi.h) <= displayWidth
+            rightLong <= displayHeight.toLong() && bottomLong <= displayWidth.toLong()
         val reason = when {
             clipped == null && fitsSwapped ->
                 "ROI (${roi.x},${roi.y},${roi.w}x${roi.h}) is completely outside ${displayWidth}x$displayHeight but fits swapped ${displayHeight}x$displayWidth (likely rotation mismatch)"
@@ -230,6 +234,7 @@ object DisplayCoordinateGeometry {
         logicalWidth: Int,
         logicalHeight: Int,
     ): LogicalPoint {
+        require(screenshotX.isFinite() && screenshotY.isFinite()) { "screenshot coordinates must be finite" }
         require(screenshotWidth > 0 && screenshotHeight > 0) { "screenshot dimensions must be positive" }
         require(logicalWidth > 0 && logicalHeight > 0) { "logical dimensions must be positive" }
         val lx = (screenshotX * logicalWidth.toDouble() / screenshotWidth.toDouble())
@@ -256,8 +261,8 @@ object DisplayCoordinateGeometry {
         offsetY: Int = 0,
     ): VisionToInputAlignment {
         require(logicalWidth > 0 && logicalHeight > 0) { "logical dimensions must be positive" }
-        val rawX = matchX + matchW / 2.0 + offsetX
-        val rawY = matchY + matchH / 2.0 + offsetY
+        val rawX = matchX.toDouble() + matchW / 2.0 + offsetX.toDouble()
+        val rawY = matchY.toDouble() + matchH / 2.0 + offsetY.toDouble()
         val roundedX = rawX.roundToInt()
         val roundedY = rawY.roundToInt()
         val inBounds = roundedX in 0 until logicalWidth && roundedY in 0 until logicalHeight

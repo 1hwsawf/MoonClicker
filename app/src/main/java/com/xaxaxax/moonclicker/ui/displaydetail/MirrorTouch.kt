@@ -18,7 +18,7 @@ import timber.log.Timber
  *
  *  - **複製事件**。傳進來的那個屬於 view 的派送流程，不能就地改。
  *  - **蓋上 `SOURCE_TOUCHSCREEN`**。注入端會看 source，`pointerInteropFilter` 給的未必是它。
- *  - **`recycle()`**。複製出來的那份要還回去，包含失敗路徑。
+ *  - **`recycle()`**。複製出來的那份要還回去，包含 `transform` 與注入失敗路徑。
  *
  * @param transform view 座標 → 邏輯座標；`null` 或單位矩陣時不做轉換。
  */
@@ -27,17 +27,19 @@ fun IMoonClickerService.forwardMirrorTouch(
     displayId: Int,
     transform: Matrix? = null,
 ) {
-    val eventCopy = MotionEvent.obtain(event)
-    eventCopy.source = InputDevice.SOURCE_TOUCHSCREEN
-
-    if (transform != null && !transform.isIdentity) {
-        eventCopy.transform(transform)
+    if (displayId < 0) {
+        Timber.w("Ignored forwardMirrorTouch with invalid displayId=%d", displayId)
+        return
     }
-
+    val eventCopy = MotionEvent.obtain(event)
     try {
+        eventCopy.source = InputDevice.SOURCE_TOUCHSCREEN
+        if (transform != null && !transform.isIdentity) {
+            eventCopy.transform(transform)
+        }
         injectMotionEvent(eventCopy, displayId)
     } catch (e: Exception) {
-        Timber.e(e, "Failed to inject motion event")
+        Timber.e(e, "Failed to inject motion event for displayId=%d", displayId)
     } finally {
         eventCopy.recycle()
     }

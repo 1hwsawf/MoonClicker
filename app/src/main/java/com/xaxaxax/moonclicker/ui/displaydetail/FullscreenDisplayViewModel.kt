@@ -94,6 +94,7 @@ class FullscreenDisplayViewModel @Inject constructor(
     }
 
     fun loadDisplayInfo(displayId: Int) {
+        if (displayId < 0) return
         viewModelScope.launch {
             shizukuManager.withService { service -> service.getDisplayInfo(displayId) }
                 .onSuccess { info ->
@@ -143,8 +144,10 @@ class FullscreenDisplayViewModel @Inject constructor(
      * 縮放/轉正/寫檔都不是可以卡在 onPause 上的工作，丟到 IO dispatcher 做。
      */
     fun captureThumbnail(displayId: Int, bitmap: android.graphics.Bitmap) {
+        if (displayId < 0 || bitmap.isRecycled) return
         viewModelScope.launch(Dispatchers.IO) {
-            thumbnailCache.put(displayId, bitmap)
+            runCatching { thumbnailCache.put(displayId, bitmap) }
+                .onFailure { Timber.w(it, "Failed to cache thumbnail for displayId=%d", displayId) }
         }
     }
 
@@ -172,11 +175,6 @@ class FullscreenDisplayViewModel @Inject constructor(
                 }
         }
     }
-
-    private fun parseAppEntries(rawApps: List<String>): List<AppEntry> = rawApps.map {
-        val parts = it.split("|")
-        AppEntry(parts[0], parts.getOrElse(1) { parts[0] })
-    }.sortedBy { it.label }
 
     fun closeAppList() {
         _uiState.value = _uiState.value.copy(showAppList = false)
@@ -228,23 +226,52 @@ class FullscreenDisplayViewModel @Inject constructor(
     private val sinks = mutableMapOf<Surface, DisplaySink>()
 
     fun addSurface(displayId: Int, surface: Surface) {
+        if (displayId < 0) {
+            Timber.w("Ignored addSurface with invalid displayId=%d", displayId)
+            return
+        }
         val sink = DisplaySink(displayId, surface)
-        sinks[surface] = sink
+        sinks.put(surface, sink)?.let { previous ->
+            runCatching { previous.close() }
+                .onFailure { Timber.w(it, "Failed to close replaced DisplaySink for displayId=%d", displayId) }
+        }
         viewModelScope.launch {
             shizukuManager.withService { service -> sink.attach(service) }
+                .onFailure { Timber.w(it, "Failed to attach DisplaySink for displayId=%d", displayId) }
         }
     }
 
     /** 可以在 attach 回來之前呼叫：[DisplaySink] 自己保證之後不會再掛上去。 */
     fun removeSurface(surface: Surface) {
-        sinks.remove(surface)?.close()
+        sinks.remove(surface)?.let { sink ->
+            runCatching { sink.close() }
+                .onFailure { Timber.w(it, "Failed to close removed DisplaySink") }
+        }
     }
 
     override fun onCleared() {
-        activeMirrorDisplayId?.let { overlayCoordinator.onFullscreenMirrorExited(it) }
+        activeMirrorDisplayId?.let { id ->
+            runCatching { overlayCoordinator.onFullscreenMirrorExited(id) }
+                .onFailure { Timber.w(it, "Failed to notify fullscreen mirror exit for displayId=%d", id) }
+        }
         activeMirrorDisplayId = null
-        sinks.values.forEach { it.close() }
+        sinks.values.forEach { sink ->
+            runCatching { sink.close() }
+                .onFailure { Timber.w(it, "Failed to close DisplaySink during onCleared") }
+        }
         sinks.clear()
     }
 
+    companion object {
+        /** 解析 `pkg|label` 清單，過濾空白包名、保留標籤中其餘 `|` 並依名稱排序。 */
+        internal fun parseAppEntries(rawApps: List<String>): List<AppEntry> = rawApps
+            .mapNotNull { entry ->
+                val parts = entry.split("|", limit = 2)
+                val pkg = parts[0].trim()
+                if (pkg.isEmpty()) return@mapNotNull null
+                val label = parts.getOrNull(1)?.trim()?.ifEmpty { pkg } ?: pkg
+                AppEntry(pkg, label)
+            }
+            .sortedBy { it.label }
+    }
 }
