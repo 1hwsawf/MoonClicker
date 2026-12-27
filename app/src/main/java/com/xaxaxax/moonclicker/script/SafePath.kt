@@ -9,10 +9,12 @@ import java.io.File
  */
 object SafePath {
     fun resolve(root: File, relativePath: String): File? {
+        if (relativePath.any { it.code < 0x20 }) return null
         val target = File(root, relativePath)
-        val rootPrefix = root.canonicalPath + File.separator
-        val targetCanonical = target.canonicalPath
-        if (targetCanonical != root.canonicalPath && !targetCanonical.startsWith(rootPrefix)) {
+        val rootCanonical = runCatching { root.canonicalPath }.getOrNull() ?: return null
+        val targetCanonical = runCatching { target.canonicalPath }.getOrNull() ?: return null
+        val rootPrefix = if (rootCanonical.endsWith(File.separator)) rootCanonical else rootCanonical + File.separator
+        if (targetCanonical != rootCanonical && !targetCanonical.startsWith(rootPrefix)) {
             return null
         }
         return target

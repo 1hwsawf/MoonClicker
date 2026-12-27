@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import timber.log.Timber
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import javax.inject.Inject
@@ -50,9 +51,7 @@ class ScriptStore @Inject constructor(
     /** 讀 `main.lua`。讀不到就回 null——UI 需要能區分「空腳本」與「檔案不見了」。 */
     fun readSource(script: Script): String? {
         if (!script.mainFile.isFile) return null
-        return runCatching { script.mainFile.readText(Charsets.UTF_8) }
-            .onFailure { Timber.w(it, "Could not read ${script.mainFile.path}") }
-            .getOrNull()
+        return readUtf8Bounded(script.mainFile, MAX_SOURCE_BYTES)
     }
 
     /** 原子寫回 `main.lua` 並通知觀察者重新讀取，避免異常中斷導致腳本截斷。 */
@@ -71,7 +70,10 @@ class ScriptStore @Inject constructor(
 
     /** 腳本資料夾裡的圖片，也就是 `vision` 用得到的模板（防符號連結越界）。 */
     fun templates(script: Script): List<File> {
-        val rootPath = script.dir.canonicalFile.toPath()
+        if (!script.dir.isDirectory) return emptyList()
+        val rootPath = runCatching { script.dir.canonicalFile.toPath() }
+            .onFailure { Timber.w(it, "Could not resolve script dir %s", script.dir.path) }
+            .getOrNull() ?: return emptyList()
         return script.dir.walkTopDown()
             .maxDepth(TEMPLATE_SCAN_DEPTH)
             .filter { file ->
@@ -90,6 +92,8 @@ class ScriptStore @Inject constructor(
 
     companion object {
         const val ROOT_DIR_NAME = "scripts"
+        const val MAX_SOURCE_BYTES: Long = 8L * 1024 * 1024
+        const val MAX_META_BYTES: Long = 1L * 1024 * 1024
         private const val TMP_SUFFIX = ".tmp"
         private const val TEMPLATE_SCAN_DEPTH = 3
         private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
@@ -151,14 +155,55 @@ class ScriptStore @Inject constructor(
                 if (!File(dir, Script.MAIN_FILE).isFile) return@mapNotNull null
                 val metaFile = File(dir, Script.META_FILE)
                 val metaJson = if (metaFile.isFile) {
-                    runCatching { metaFile.readText(Charsets.UTF_8) }
-                        .onFailure { Timber.w(it, "Could not read ${metaFile.path}") }
-                        .getOrNull()
+                    readUtf8Bounded(metaFile, MAX_META_BYTES)
                 } else {
                     null
                 }
                 Script.from(dir, metaJson)
             }.sortedBy { it.name.lowercase() }
+        }
+
+        /** 有界读取 UTF-8 文本文件，超限时记录告警并返回 null，避免大文件 OOM。 */
+        fun readUtf8Bounded(file: File, maxBytes: Long): String? {
+            if (maxBytes <= 0L || !file.isFile) return null
+            return runCatching {
+                if (file.length() > maxBytes) {
+                    Timber.w("Skipping oversized file %s (%d > %d bytes)", file.name, file.length(), maxBytes)
+                    return@runCatching null
+                }
+                file.inputStream().use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read < 0) break
+                        total += read
+                        if (total > maxBytes) {
+                            Timber.w("File %s exceeded %d byte limit while reading", file.name, maxBytes)
+                            return@runCatching null
+                        }
+                        out.write(buf, 0, read)
+                    }
+                    out.toString(Charsets.UTF_8.name())
+                }
+            }.onFailure { Timber.w(it, "Could not read %s", file.path) }.getOrNull()
+        }
+
+        /** 对称清理脚本目录下可能因异常中断残留的 `.tmp` 临时文件，返回删除数量。 */
+        fun cleanupOrphanTemps(scriptDir: File): Int {
+            if (!scriptDir.isDirectory) return 0
+            var removed = 0
+            scriptDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name.endsWith(TMP_SUFFIX)) {
+                    if (file.delete()) {
+                        removed++
+                    } else {
+                        Timber.w("Failed to delete orphan script tmp file: %s", file.path)
+                    }
+                }
+            }
+            return removed
         }
     }
 }

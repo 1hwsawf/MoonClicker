@@ -139,7 +139,8 @@ class DisplayPreflightChecker(
 
         // 若脚本不依赖视觉且无需主屏镜像，仍做一次非阻塞探测即可；需要视觉时轮询确认 Surface 有效尺寸。
         // 若轮询期间协程被取消或底层抛异常，必须对称释放本次新申请的主屏镜像，杜绝租约泄漏。
-        val attempts = if (effectiveVision) pollAttempts.coerceAtLeast(1) else 1
+        val attempts = if (effectiveVision) pollAttempts.coerceIn(1, MAX_POLL_ATTEMPTS) else 1
+        val safeDelayMs = pollDelayMs.coerceIn(0L, MAX_POLL_DELAY_MS)
         var width = 0
         var height = 0
         try {
@@ -148,8 +149,8 @@ class DisplayPreflightChecker(
                 width = w
                 height = h
                 if (width > 0 && height > 0) break
-                if (i + 1 < attempts && pollDelayMs > 0L) {
-                    delay(pollDelayMs)
+                if (i + 1 < attempts && safeDelayMs > 0L) {
+                    delay(safeDelayMs)
                 }
             }
         } catch (t: Throwable) {
@@ -162,7 +163,8 @@ class DisplayPreflightChecker(
 
         if (effectiveVision && (width <= 0 || height <= 0)) {
             if (acquiredNewMirror) {
-                port.releaseMirror(0)
+                runCatching { port.releaseMirror(0) }
+                    .onFailure { Timber.w(it, "Failed to release acquired mirror after surface not ready") }
             }
             return DisplayPreflightResult(
                 ready = false,
@@ -245,5 +247,7 @@ class DisplayPreflightChecker(
     companion object {
         const val DEFAULT_POLL_ATTEMPTS = 5
         const val DEFAULT_POLL_DELAY_MS = 120L
+        const val MAX_POLL_ATTEMPTS = 50
+        const val MAX_POLL_DELAY_MS = 5_000L
     }
 }

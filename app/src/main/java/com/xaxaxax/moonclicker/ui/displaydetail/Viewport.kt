@@ -27,7 +27,7 @@ data class Viewport(
     val d: Int,
 ) {
     /** 沒有可畫的內容 —— 虛擬顯示尺寸未知，或 view 尚未 measure。 */
-    val isEmpty: Boolean get() = contentWidth <= 0f || contentHeight <= 0f
+    val isEmpty: Boolean get() = !contentWidth.isFinite() || !contentHeight.isFinite() || !scale.isFinite() || contentWidth <= 0f || contentHeight <= 0f || scale <= 0f
 
     /** d 是否轉了直角（長寬因此互換）。 */
     val isDQuarterTurned: Boolean get() = isQuarterTurn(d)
@@ -47,7 +47,7 @@ data class Viewport(
      *
      * [toDisplay] 用它，觸控端組 `Matrix` 也用它，兩者因此不可能算出不同的結果。
      */
-    val displayPerViewPixel: Float get() = if (scale <= 0f) 0f else 1f / scale
+    val displayPerViewPixel: Float get() = if (!scale.isFinite() || scale <= 0f) 0f else 1f / scale
 
     /**
      * view 座標 → 邏輯顯示座標。
@@ -70,6 +70,8 @@ data class Viewport(
     /** 該 view 座標是否落在內容矩形內（而非 letterbox 黑邊）。 */
     fun isInside(viewX: Float, viewY: Float): Boolean =
         !isEmpty &&
+            viewX.isFinite() && viewY.isFinite() &&
+            contentLeft.isFinite() && contentTop.isFinite() &&
             viewX >= contentLeft && viewX <= contentLeft + contentWidth &&
             viewY >= contentTop && viewY <= contentTop + contentHeight
 }

@@ -24,7 +24,7 @@ data class FloatingHudSnapshot(
             val prefix = if (isScriptPaused) "⏸" else ""
             parts += "$prefix${FloatingHudMetrics.formatElapsed(elapsedMs)}"
         }
-        if (fps > 0.05) {
+        if (fps.isFinite() && fps > 0.05) {
             parts += String.format(Locale.US, "%.1ffps", fps)
         }
         if (lastVisionOpMs > 0L) {
@@ -35,7 +35,7 @@ data class FloatingHudSnapshot(
 
     /** 展开态卡片顶栏详细 HUD 文案。 */
     fun formatExpandedHudLine(): String {
-        val fpsText = if (fps > 0.05) String.format(Locale.US, "%.1f", fps) else "--"
+        val fpsText = if (fps.isFinite() && fps > 0.05) String.format(Locale.US, "%.1f", fps) else "--"
         val frameText = if (lastFrameLatencyMs > 0L) "${lastFrameLatencyMs}ms" else "--"
         val visionText = when {
             lastVisionOpMs > 0L && lastVisionOpName.isNotBlank() ->
@@ -84,6 +84,10 @@ class FloatingHudMetrics @Inject constructor() {
     ) {
         synchronized(lock) {
             lastFrameLatencyMs = captureLatencyMs.coerceAtLeast(0L)
+            // 防壁钟回拨（NTP 校时）破坏滑动时间窗单调性导致虚假超高 FPS
+            if (frameTimestamps.isNotEmpty() && nowMs < frameTimestamps.last()) {
+                frameTimestamps.clear()
+            }
             frameTimestamps.addLast(nowMs)
             pruneOldFramesLocked(nowMs)
         }
@@ -235,6 +239,7 @@ class FloatingHudMetrics @Inject constructor() {
         private const val FPS_WINDOW_MS = 5_000L
         private const val MAX_FRAME_SAMPLES = 24
         private const val MAX_VISION_SAMPLES = 20
+        private const val MAX_LOG_LINE_SCAN_CHARS = 512
 
         private val TIMING_REGEX = Regex(
             """(?i)\b(ocr|find_image|find_color|find_multi_color|vision|match|detect)\b[^\n\r]{0,32}?(\d+(?:\.\d+)?)\s*ms\b""",
@@ -246,17 +251,18 @@ class FloatingHudMetrics @Inject constructor() {
 
         fun parseTimingFromLogLine(line: String): Pair<String, Long>? {
             if (line.isBlank()) return null
-            val en = TIMING_REGEX.find(line)
+            val sample = if (line.length > MAX_LOG_LINE_SCAN_CHARS) line.substring(0, MAX_LOG_LINE_SCAN_CHARS) else line
+            val en = TIMING_REGEX.find(sample)
             if (en != null) {
                 val op = normalizeOpLabel(en.groupValues[1])
-                val ms = en.groupValues[2].toDoubleOrNull()?.roundToLong() ?: return null
-                if (ms in 0L..60_000L) return op to ms
+                val parsed = en.groupValues[2].toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+                if (parsed in 0.0..60_000.0) return op to parsed.roundToLong()
             }
-            val cn = CN_TIMING_REGEX.find(line)
+            val cn = CN_TIMING_REGEX.find(sample)
             if (cn != null) {
                 val op = normalizeOpLabel(cn.groupValues[1])
-                val ms = cn.groupValues[2].toDoubleOrNull()?.roundToLong() ?: return null
-                if (ms in 0L..60_000L) return op to ms
+                val parsed = cn.groupValues[2].toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+                if (parsed in 0.0..60_000.0) return op to parsed.roundToLong()
             }
             return null
         }
