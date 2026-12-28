@@ -1550,3 +1550,8 @@
   - `SettingsScreen.kt` & `AboutScreen.kt` & `UpdateChecker.kt`：彻底移除「暂未发布正式版」占位文案，设置页与关于页全面接入 `UpdateRow` / `UpdateSettingsHost`，版本检测与 APK 下载统一走 `https://hwsawf.asia`；设置页直接提供「自动更新」总开关；关于页新增「官方网站（`https://hwsawf.asia`）」与「官方版本发布页」，移除旧 GitHub 官网链接。
   - `ScriptSubscriptionManager.kt`：默认脚本订阅源升级为 `https://hwsawf.asia/scripts/feed.xml`（兼容 `http://hwsawf.asia/scripts/feed.xml`），启动时自动将旧版 GitHub（`1hwsawf/luaegg`）及 `ccwu.cc` 订阅迁移至新站。
   - `MoonClickerNavGraph.kt`：修复在设置二级页（如「关于」、子分类页）切换到「脚本」再切回「设置」时仍停留在二级页的问题，确保每次切回设置 Tab 始终打开设置主页。
+
+## v1.1.162 (2026-12-29)
+- 移除设置页「检查更新」下方重复的「自动更新」开关（该能力已统一收口至「检查更新」右侧齿轮弹窗内），并修复 `UpdateRow` 双重水平缩进与缺失左侧图标的结构错位，使其与「关于」「开发者选项」严格对齐。
+- 修复 `MoonClickerNavGraph.navigateToTopLevel` 在混合 `saveState/restoreState` 下打开设置页后无法切回「脚本」的问题：切换到已存在顶层页时优先 `popBackStack(route, inclusive = false)` 直达，切入设置始终打开主页，切走设置不保留二级菜单栈。
+- 修正更新设置弹窗内检测源文案（移除 `/api/v1/apks` 多余后缀）及三语种 `settings_include_prereleases_note` 残留的 GitHub 描述。

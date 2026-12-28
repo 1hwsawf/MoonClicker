@@ -190,7 +190,7 @@
     <string name="settings_auto_check_updates">Check for updates automatically</string>
     <string name="settings_auto_check_updates_note">At most once a day when the app comes to the foreground.</string>
     <string name="settings_include_prereleases">Include pre-releases</string>
-    <string name="settings_include_prereleases_note">Also offer versions marked as pre-release on GitHub.</string>
+    <string name="settings_include_prereleases_note">Also include test/debug builds from hwsawf.asia.</string>
     <string name="update_check">Check for updates</string>
     <string name="update_never_checked">Not checked yet</string>
     <string name="update_checking">Checking…</string>

@@ -132,7 +132,6 @@ fun SettingsScreen(
     }
 
     val updateViewModel: UpdateSettingsViewModel = hiltViewModel()
-    val updateState by updateViewModel.uiState.collectAsState()
     UpdateSettingsHost(updateViewModel)
 
     SettingsOverviewContent(
@@ -141,16 +140,9 @@ fun SettingsScreen(
         onNavigateToCategory = onNavigateToCategory,
         onNavigateToHealthCheck = onNavigateToHealthCheck,
         updateSection = {
-            UpdateRow(updateViewModel)
-            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-            ToggleSettingItem(
-                name = "自动更新",
-                description = "自动检测 hwsawf.asia 最新版本并在发现更高版本时自动下载",
-                checked = updateState.autoCheck && updateState.autoDownload,
-                onCheckedChange = { enabled ->
-                    updateViewModel.setAutoCheckUpdates(enabled)
-                    updateViewModel.setAutoDownloadUpdates(enabled)
-                },
+            UpdateRow(
+                viewModel = updateViewModel,
+                leadingIcon = Icons.Default.SystemUpdate,
             )
         },
         onNavigateToAbout = onNavigateToAbout,

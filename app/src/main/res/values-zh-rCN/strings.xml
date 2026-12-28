@@ -190,7 +190,7 @@
     <string name="settings_auto_check_updates">自动检查更新</string>
     <string name="settings_auto_check_updates_note">App 回到前台时检查，每天最多一次。</string>
     <string name="settings_include_prereleases">包含预览版</string>
-    <string name="settings_include_prereleases_note">也将 GitHub 上标记为 pre-release 的版本纳入检查。</string>
+    <string name="settings_include_prereleases_note">也将 hwsawf.asia 上的测试版/调试版纳入检查。</string>
     <string name="update_check">检查更新</string>
     <string name="update_never_checked">尚未检查</string>
     <string name="update_checking">检查中…</string>

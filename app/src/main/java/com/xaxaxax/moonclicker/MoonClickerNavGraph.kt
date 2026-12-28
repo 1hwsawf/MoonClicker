@@ -55,15 +55,42 @@ fun MoonClickerNavGraph(
 
     /** Shared by the navigation bar and the notification deep link below. */
     fun navigateToTopLevel(route: Any) {
-        val goingToSettings = route == SettingsRoute
-        val leavingSettingsSubRoute = isOnSettingsSubRoute()
+        if (currentDestination?.hasRoute(route::class) == true) {
+            return
+        }
+        val onSettingsSub = isOnSettingsSubRoute()
+        val leavingSettings = onSettingsSub || currentDestination?.hasRoute(SettingsRoute::class) == true
+        val startDestId = navController.graph.findStartDestination().id
+
+        if (route == SettingsRoute) {
+            if (onSettingsSub && navController.popBackStack(SettingsRoute, inclusive = false)) {
+                return
+            }
+            if (navController.popBackStack(SettingsRoute, inclusive = false)) {
+                return
+            }
+            navController.navigate(SettingsRoute) {
+                popUpTo(startDestId) {
+                    inclusive = false
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = false
+            }
+            return
+        }
+
+        // 目标顶层页（脚本/显示器）已在栈中时直接弹出到目标页，彻底避免 mixed saveState/restoreState 卡在设置页
+        if (navController.popBackStack(route, inclusive = false)) {
+            return
+        }
         navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                // 切走设置二级页（如「关于」）或切回设置主页时，不保留/恢复二级菜单栈，确保始终回到设置主页
-                saveState = !goingToSettings && !leavingSettingsSubRoute
+            popUpTo(startDestId) {
+                inclusive = false
+                saveState = !leavingSettings
             }
             launchSingleTop = true
-            restoreState = !goingToSettings
+            restoreState = true
         }
     }
 

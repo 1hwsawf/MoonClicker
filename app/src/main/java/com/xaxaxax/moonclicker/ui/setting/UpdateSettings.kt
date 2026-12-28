@@ -26,6 +26,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -48,9 +51,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -397,9 +402,13 @@ fun UpdateSettingsHost(viewModel: UpdateSettingsViewModel) {
     }
 }
 
-/** 設定頁上的「檢查更新」列：左邊點了檢查，右邊齒輪調整自動檢查與預覽版。 */
+/** 設定頁上的「檢查更新」列：左邊點了檢查，右邊齒輪調整自動檢查、自動下載與預覽版。 */
 @Composable
-fun UpdateRow(viewModel: UpdateSettingsViewModel) {
+fun UpdateRow(
+    viewModel: UpdateSettingsViewModel,
+    leadingIcon: ImageVector? = null,
+    horizontalPadding: Dp = 0.dp,
+) {
     val state by viewModel.uiState.collectAsState()
 
     Row(
@@ -408,23 +417,34 @@ fun UpdateRow(viewModel: UpdateSettingsViewModel) {
             .height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .weight(1f)
                 .clickable(onClick = viewModel::onRowClick)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = horizontalPadding, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(stringResource(R.string.update_check), style = MaterialTheme.typography.bodyLarge)
-            Text(
-                text = updateSubtitle(state),
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (state.update != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(modifier = Modifier.width(16.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.update_check), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = updateSubtitle(state),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state.update != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         VerticalDivider(modifier = Modifier.fillMaxHeight().padding(vertical = 12.dp))
         IconButton(
             onClick = { viewModel.showSettings(true) },
-            modifier = Modifier.padding(horizontal = 8.dp),
         ) {
             Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.update_settings_title))
         }
@@ -633,7 +653,7 @@ private fun UpdateSettingsDialog(
         text = {
             Column {
                 Text(
-                    text = "优先检测源：$portalBaseUrl/api/v1/apks",
+                    text = "更新检测源：${portalBaseUrl.trimEnd('/')}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 8.dp),
