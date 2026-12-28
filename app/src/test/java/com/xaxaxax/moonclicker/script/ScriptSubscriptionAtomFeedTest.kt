@@ -123,10 +123,10 @@ class ScriptSubscriptionAtomFeedTest {
             extraMirrorUrls = DownloadMirrorResolver.AUTOLUA_OCR_MIRROR_URLS,
         )
         assertEquals(
-            "https://lua.24356.ccwu.cc/extensions/ocr-pack-arm64-v8a-zip/download",
+            "https://hwsawf.asia/extensions/ocr-pack-arm64-v8a-zip/download",
             ocrCandidates.first(),
         )
-        assertTrue(ocrCandidates.contains("https://24356.ccwu.cc/extensions/ocr-pack-arm64-v8a-zip/download"))
+        assertTrue(ocrCandidates.contains("http://hwsawf.asia/extensions/ocr-pack-arm64-v8a-zip/download"))
 
         val pikafishCandidates = DownloadMirrorResolver.resolveCandidateUrls(
             officialUrl = "https://github.com/official-pikafish/Networks/releases/download/master-net/pikafish.nnue",
@@ -134,9 +134,9 @@ class ScriptSubscriptionAtomFeedTest {
             extraMirrorUrls = DownloadMirrorResolver.AUTOLUA_PIKAFISH_MIRROR_URLS,
         )
         assertEquals(
-            "https://lua.24356.ccwu.cc/extensions/pikafish-nnue/download",
+            "https://hwsawf.asia/extensions/pikafish-nnue/download",
             pikafishCandidates.first(),
         )
-        assertTrue(pikafishCandidates.contains("https://24356.ccwu.cc/extensions/pikafish-nnue/download"))
+        assertTrue(pikafishCandidates.contains("http://hwsawf.asia/extensions/pikafish-nnue/download"))
     }
 }

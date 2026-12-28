@@ -17,6 +17,20 @@ import java.net.InetSocketAddress
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import com.xaxaxax.moonclicker.core.AppSettings
+import com.xaxaxax.moonclicker.core.DownloadMirrorResolver
+import com.xaxaxax.moonclicker.core.PikafishNnueManager
+import com.xaxaxax.moonclicker.update.CheckOutcome
+import com.xaxaxax.moonclicker.update.GitHubReleases
+import com.xaxaxax.moonclicker.update.UpdateChecker
+import com.xaxaxax.moonclicker.update.UpdateStore
+import com.xaxaxax.moonclicker.update.AvailableUpdate
+import com.xaxaxax.moonclicker.update.DownloadRecord
+import java.nio.file.Files
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.zip.GZIPOutputStream
 
 class PortalRepositoryContractTest {
 
@@ -224,4 +238,157 @@ class PortalRepositoryContractTest {
 
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun portalApkUpdateCheck_prefersHigherPortalVersion_andPikafishDecompressRenamesToCanonical() = runBlocking {
+        val tempRoot = Files.createTempDirectory("portal-update-nnue-test").toFile()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val fakeApkSha = "a".repeat(64)
+
+            server.createContext("/api/v1/health") { ex ->
+                val body = """{"ok":true,"service":"moonclicker-portal","version":"5.1.1","storageMode":"local"}""".toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+
+            server.createContext("/api/v1/apks") { ex ->
+                val body = """
+                    {
+                      "total": 2,
+                      "apks": [
+                        {
+                          "id": 20,
+                          "version": "1.2.0",
+                          "platform": "android",
+                          "abi": "arm64-v8a",
+                          "buildType": "release",
+                          "filename": "MoonClicker-1.2.0-arm64-v8a-release.apk",
+                          "changelog": "新增资源站自动更新\n修复皮卡鱼重命名",
+                          "sha256": "$fakeApkSha",
+                          "sizeBytes": 8388608,
+                          "downloads": 12,
+                          "isLatest": true,
+                          "downloadUrl": "/download/apk/20",
+                          "createdAt": 1798465700
+                        },
+                        {
+                          "id": 19,
+                          "version": "1.1.158",
+                          "platform": "android",
+                          "abi": "arm64-v8a",
+                          "buildType": "release",
+                          "filename": "MoonClicker-1.1.158-arm64-v8a-release.apk",
+                          "changelog": "old",
+                          "sha256": "$fakeApkSha",
+                          "sizeBytes": 8300000,
+                          "downloads": 5,
+                          "isLatest": false,
+                          "downloadUrl": "/download/apk/19",
+                          "createdAt": 1798465000
+                        }
+                      ]
+                    }
+                """.trimIndent().toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+
+            server.createContext("/api/v1/extensions") { ex ->
+                val body = """
+                    {
+                      "extensions": [
+                        {
+                          "slug": "pikafish-nnue",
+                          "name": "皮卡鱼 NNUE 权重",
+                          "version": "2026.12",
+                          "description": "象棋 NNUE",
+                          "filename": "pikafish_1798465603_278d3349.nnue",
+                          "sha256": "",
+                          "sizeBytes": 48000000,
+                          "downloads": 3,
+                          "storage": "local",
+                          "downloadUrl": "/extensions/pikafish-nnue/download",
+                          "updatedAt": 1798465603
+                        }
+                      ]
+                    }
+                """.trimIndent().toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+
+            server.start()
+
+            val repo = PortalRepository(baseUrlProvider = { baseUrl }, logStore = null)
+
+            // 1. /api/v1/health
+            val health = repo.fetchHealth().getOrThrow()
+            assertTrue(health.ok)
+            assertEquals("5.1.1", health.version)
+
+            // 2. findMatchingExtensions finds pikafish_1798465603_278d3349.nnue
+            val matched = repo.findMatchingExtensions(listOf("pikafish", ".nnue"))
+            assertEquals(1, matched.size)
+            assertEquals("pikafish_1798465603_278d3349.nnue", matched.first().filename)
+
+            // 3. UpdateChecker detects portal 1.2.0 > installed 1.1.160 without needing GitHub
+            val fakeSettings = mockk<AppSettings>(relaxed = true)
+            every { fakeSettings.autoCheckUpdates } returns MutableStateFlow(true)
+            every { fakeSettings.includePrereleases } returns MutableStateFlow(false)
+            val memStore = object : UpdateStore {
+                override var lastCheckedAtMs: Long = 0L
+                override var lastAvailable: AvailableUpdate? = null
+                override var skippedVersion: String? = null
+                override var download: DownloadRecord? = null
+            }
+            val checker = UpdateChecker(
+                releases = GitHubReleases(fetch = { error("GitHub should not be needed when portal has newer version") }),
+                appSettings = fakeSettings,
+                store = memStore,
+                installedVersionName = "1.1.160",
+                abis = listOf("arm64-v8a"),
+                now = { 10_000L },
+                portalRepository = repo,
+            )
+            val outcome = checker.check()
+            assertTrue(outcome is CheckOutcome.Available)
+            val avail = (outcome as CheckOutcome.Available).update
+            assertEquals("1.2.0", avail.version.toString())
+            assertEquals("$baseUrl/download/apk/20", avail.apk?.downloadUrl)
+            assertEquals(fakeApkSha, avail.apk?.sha256)
+
+            // 4. Pikafish NNUE payload detection + ZIP/GZIP extraction & rename to pikafish.nnue
+            val rawNnueContent = ByteArray(4096) { (it % 251).toByte() }
+            val zipFile = File(tempRoot, "pikafish_1798465603_278d3349.zip")
+            ZipOutputStream(zipFile.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("nested/pikafish_1798465603_278d3349.nnue"))
+                zos.write(rawNnueContent)
+                zos.closeEntry()
+            }
+            assertTrue(PikafishNnueManager.isPikafishNnuePayload(zipFile, zipFile.name))
+            val canonicalFromZip = File(tempRoot, "from_zip/pikafish.nnue")
+            val entryName = PikafishNnueManager.extractNnueFromZip(zipFile, canonicalFromZip)
+            assertEquals("nested/pikafish_1798465603_278d3349.nnue", entryName)
+            assertTrue(canonicalFromZip.readBytes().contentEquals(rawNnueContent))
+
+            val gzFile = File(tempRoot, "pikafish_1798465603_278d3349.nnue.gz")
+            GZIPOutputStream(gzFile.outputStream()).use { it.write(rawNnueContent) }
+            assertTrue(PikafishNnueManager.isPikafishNnuePayload(gzFile, gzFile.name))
+            val canonicalFromGz = File(tempRoot, "from_gz/pikafish.nnue")
+            PikafishNnueManager.extractNnueFromGzip(gzFile, canonicalFromGz)
+            assertTrue(canonicalFromGz.readBytes().contentEquals(rawNnueContent))
+
+            // 5. DownloadMirrorResolver defaults to hwsawf.asia
+            assertEquals("https://hwsawf.asia", DownloadMirrorResolver.AUTOLUA_PORTAL_PRIMARY_URL)
+            assertTrue(DownloadMirrorResolver.portalPikafishMirrorUrls("http://hwsawf.asia/").first().startsWith("http://hwsawf.asia/"))
+        } finally {
+            server.stop(0)
+            tempRoot.deleteRecursively()
+        }
+    }
 }

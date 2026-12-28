@@ -1,6 +1,7 @@
 package com.xaxaxax.moonclicker.core
 
 import com.xaxaxax.moonclicker.engine.ScriptEngine
+import com.xaxaxax.moonclicker.portal.PortalRepository
 import com.xaxaxax.moonclicker.ocr.OcrCalibration
 import com.xaxaxax.moonclicker.ocr.OcrCalibrator
 import com.xaxaxax.moonclicker.ocr.OcrPackInstaller
@@ -38,6 +39,7 @@ sealed interface OcrCalibrationState {
 class OcrManager @Inject constructor(
     private val installer: OcrPackInstaller,
     private val appSettings: AppSettings,
+    private val portalRepository: PortalRepository,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val jobLock = Any()
@@ -69,25 +71,36 @@ class OcrManager @Inject constructor(
         synchronized(jobLock) {
             if (download?.isActive == true) return
             val official = installer.officialUrl ?: return
-            val urls = if (!overrideUrl.isNullOrBlank()) {
-                DownloadMirrorResolver.expandSingleUrl(
-                    url = overrideUrl,
-                    useMirrorForGitHub = appSettings.componentMirrorMode.value != DownloadMirrorMode.DIRECT,
-                )
-            } else {
-                DownloadMirrorResolver.resolveCandidateUrls(
-                    officialUrl = official,
-                    mode = appSettings.componentMirrorMode.value,
-                    customUrl = appSettings.ocrCustomDownloadUrl.value,
-                    extraMirrorUrls = DownloadMirrorResolver.AUTOLUA_OCR_MIRROR_URLS,
-                )
-            }
-            if (urls.isEmpty()) {
-                Timber.w("OcrManager: no valid candidate URLs for download (override=%s)", overrideUrl)
-                return
-            }
             download = scope.launch {
                 try {
+                    val mode = appSettings.componentMirrorMode.value
+                    val urls = if (!overrideUrl.isNullOrBlank()) {
+                        DownloadMirrorResolver.expandSingleUrl(
+                            url = overrideUrl,
+                            useMirrorForGitHub = mode != DownloadMirrorMode.DIRECT,
+                        )
+                    } else {
+                        val portalExtra = buildList {
+                            if (mode != DownloadMirrorMode.DIRECT && mode != DownloadMirrorMode.CUSTOM) {
+                                val dynamicUrls = runCatching {
+                                    portalRepository.findMatchingExtensions(listOf("ocr", "paddleocr"))
+                                        .map { it.downloadUrl }
+                                }.getOrDefault(emptyList())
+                                addAll(dynamicUrls)
+                                addAll(DownloadMirrorResolver.portalOcrMirrorUrls(appSettings.portalBaseUrl.value))
+                            }
+                        }
+                        DownloadMirrorResolver.resolveCandidateUrls(
+                            officialUrl = official,
+                            mode = mode,
+                            customUrl = appSettings.ocrCustomDownloadUrl.value,
+                            extraMirrorUrls = portalExtra,
+                        )
+                    }
+                    if (urls.isEmpty()) {
+                        Timber.w("OcrManager: no valid candidate URLs for download (override=%s)", overrideUrl)
+                        return@launch
+                    }
                     installer.download(urls)
                     if (installer.state.value is OcrPackState.Installed) calibrate()
                 } catch (e: CancellationException) {

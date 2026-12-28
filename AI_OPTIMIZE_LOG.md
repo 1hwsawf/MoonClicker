@@ -1535,3 +1535,12 @@
 - **【需求来源】** 用户定向功能需求（对接自建资源站 `https://hwsawf.asia`）
 - **【改动摘要】** 新增 `PortalRepository`（对接 `GET /api/v1/scripts`、`GET /api/v1/extensions`、`GET /api/v1/share/:code`、`GET /s/:code/download` 与 `/scripts/feed.xml`，支持流式有界下载、SHA-256 完整性校验与 `PersistentLogStore` 审计落盘；支持纯分享编号或完整 `/s/` / `?code=` 链接解析）；在 `AppSettings` 新增可配置 `portalBaseUrl`（默认 `https://hwsawf.asia`）；新增 `PortalDialogs`（`PortalShareCodeDialog` 分享码预览与一键导入、`PortalMarketDialog` 资源站脚本/插件搜索浏览与全站 `feed.xml` 一键订阅）；在 `ScriptsViewModel`/`ScriptsScreen`（脚本页顶栏与 `+` 菜单）与 `CustomComponentSection`（设置页「自定义组件与插件」导入菜单）双向接入；新增 `PortalRepositoryContractTest` 本地真实 HTTP 端到端契约单测。版本递增至 `1.1.159` (`VERSION_CODE=161`)。
 - **【修改文件】** `PortalRepository.kt`、`AppSettings.kt`、`PortalDialogs.kt`、`ScriptsViewModel.kt`、`ScriptsScreen.kt`、`CustomComponentSection.kt`、`PortalRepositoryContractTest.kt`、`ScriptsAndDetailViewModelHardeningTest.kt`、`version.properties`、`AI_OPTIMIZE_LOG.md`
+
+## 2026-12-28 (v1.1.160 / VC 162) — 组件/引擎接入 hwsawf.asia 订购、皮卡鱼自动解压重命名与资源站自动更新闭环
+- **改动范围**：
+  - `DownloadMirrorResolver.kt`：`AUTOLUA_PORTAL_PRIMARY_URL` 升级为 `https://hwsawf.asia`（兼容 `http://hwsawf.asia`），新增按当前资源站域名动态生成 OCR/皮卡鱼下载链路方法。
+  - `PortalRepository.kt`：新增 `/api/v1/apks`、`/api/v1/latest-apk`、`/api/v1/health`、`/releases/feed.xml` 与 `findMatchingExtensions` 扩展动态发现能力。
+  - `PikafishNnueManager.kt` & `OcrManager.kt`：自动从资源站发现最新皮卡鱼/OCR 扩展链接；支持 `.zip` / `.nnue.gz` / 任意时间戳命名 `.nnue`（如 `pikafish_1798465603_278d3349.nnue`）自动解压并原子重命名为 `pikafish.nnue`。
+  - `ComponentsAndEnginesHub.kt`、`CustomComponentSection.kt`、`ScriptsViewModel.kt`：在「组件与引擎」中心开放资源站订购与分享码导入入口，下载皮卡鱼权重或 OCR 模型包时自动路由并完成解压重命名。
+  - `UpdateChecker.kt`、`MoonClickerActivity.kt`、`UpdateSettings.kt`、`AppSettings.kt`：应用更新优先检测 `hwsawf.asia` 最新 Release APK，新增「发现新版本自动下载」开关。
+  - `PortalRepositoryContractTest.kt`：新增资源站更新检测、健康检查、皮卡鱼 ZIP/GZIP 解压重命名契约单测。

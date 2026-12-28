@@ -1,6 +1,7 @@
 package com.xaxaxax.moonclicker.portal
 
 import com.xaxaxax.moonclicker.core.AppSettings
+import com.xaxaxax.moonclicker.update.Version
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +91,35 @@ data class PortalShareItem(
     val isExtension: Boolean get() = kind.equals("extension", ignoreCase = true)
 }
 
+/** 资源站发布版本条目（对应 `/api/v1/latest-apk` 与 `/api/v1/apks`）。 */
+data class PortalApkRelease(
+    val id: Long,
+    val version: String,
+    val platform: String,
+    val abi: String,
+    val buildType: String,
+    val storage: String,
+    val filename: String,
+    val changelog: String,
+    val sha256: String,
+    val sizeBytes: Long,
+    val downloads: Long,
+    val isLatest: Boolean,
+    val downloadUrl: String,
+    val pageUrl: String,
+    val createdAt: Long,
+) {
+    val parsedVersion: Version? get() = Version.fromVersionName(version.trim().removePrefix("v").removePrefix("V"))
+}
+
+/** 资源站健康状态（对应 `/api/v1/health`）。 */
+data class PortalHealthStatus(
+    val ok: Boolean,
+    val service: String,
+    val version: String,
+    val storageMode: String,
+)
+
 sealed interface PortalShareLookupResult {
     data class Found(val item: PortalShareItem) : PortalShareLookupResult
     data object NotFound : PortalShareLookupResult
@@ -124,6 +154,9 @@ class PortalRepository internal constructor(
 
     /** 站点脚本库 Atom 订阅源 URL，可直接交给 `ScriptSubscriptionManager` 实现一键同步。 */
     fun portalScriptsFeedUrl(): String = "${currentBaseUrl()}/scripts/feed.xml"
+
+    /** 返回资源站版本发布 Atom 订阅源 URL（`{base}/releases/feed.xml`）。 */
+    fun portalReleasesFeedUrl(): String = "${currentBaseUrl()}/releases/feed.xml"
 
     /** 查询资源站公开脚本列表（支持关键词、分类、平台与排序）。 */
     suspend fun fetchScripts(
@@ -244,6 +277,151 @@ class PortalRepository internal constructor(
             logEvent("PORTAL_EXT_ERR", "fetchExtensions exception: ${t.message ?: t.javaClass.simpleName}")
             Result.failure(t)
         }
+    }
+
+    /** 检测资源站服务健康状态（`/api/v1/health`）。 */
+    suspend fun fetchHealth(): Result<PortalHealthStatus> = withContext(Dispatchers.IO) {
+        val base = currentBaseUrl()
+        val url = "$base/api/v1/health"
+        try {
+            val (code, body) = httpGetUtf8(url, MAX_JSON_BYTES)
+            if (code !in 200..299) {
+                val msg = extractErrorMessage(body) ?: "HTTP $code"
+                return@withContext Result.failure(IOException("健康检查失败：$msg"))
+            }
+            val obj = parseJsonObject(body)
+            Result.success(
+                PortalHealthStatus(
+                    ok = obj.optBoolean("ok", false),
+                    service = obj.optString("service", "moonclicker-portal"),
+                    version = obj.optString("version", ""),
+                    storageMode = obj.optString("storageMode", "local"),
+                ),
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    /**
+     * 按关键词在资源站公开扩展插件中查找匹配项（例如 `pikafish` / `.nnue` 或 `ocr`），
+     * 用于引擎与内置组件动态发现站内上传的最新文件名与下载链接。
+     */
+    suspend fun findMatchingExtensions(keywords: List<String>): List<PortalExtensionItem> {
+        val normalized = keywords.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        if (normalized.isEmpty()) return emptyList()
+        val all = fetchExtensions(sort = "newest").getOrNull().orEmpty()
+        return all.filter { item ->
+            val hay = "${item.slug} ${item.name} ${item.filename} ${item.description}".lowercase()
+            normalized.any { kw -> hay.contains(kw) }
+        }.sortedByDescending { it.updatedAt }
+    }
+
+    /**
+     * 查询资源站最新 Android APK 版本（优先 `/api/v1/apks?platform=android`，回退 `/api/v1/latest-apk`）。
+     * 按语义版本号取最高版本，并按设备 [abis] 优先级选择匹配包（回退 `universal`）。
+     */
+    suspend fun fetchLatestApk(
+        abis: List<String> = listOf("arm64-v8a"),
+        includeDebug: Boolean = false,
+    ): Result<PortalApkRelease?> = withContext(Dispatchers.IO) {
+        val base = currentBaseUrl()
+        try {
+            val queryParams = buildList {
+                add("platform=android")
+                if (!includeDebug) add("build_type=release")
+                add("sort=newest")
+            }
+            val listUrl = "$base/api/v1/apks?${queryParams.joinToString("&")}"
+            val (listCode, listBody) = httpGetUtf8(listUrl, MAX_JSON_BYTES)
+            if (listCode in 200..299) {
+                val root = parseJsonObject(listBody)
+                val arr = root.optArray("apks")
+                val parsedList = buildList {
+                    if (arr != null) {
+                        for (el in arr) {
+                            val obj = el as? JsonObject ?: continue
+                            parseApkRelease(base, obj)?.let { add(it) }
+                        }
+                    }
+                }.filter { it.platform.equals("android", ignoreCase = true) }
+                    .filter { includeDebug || !it.buildType.equals("debug", ignoreCase = true) }
+
+                val best = selectBestApkForAbis(parsedList, abis)
+                if (best != null) {
+                    logEvent("PORTAL_APK_CHECK", "latest apk=${best.version} abi=${best.abi} id=${best.id}")
+                    return@withContext Result.success(best)
+                }
+            }
+
+            // 回退至 /api/v1/latest-apk（按首选 ABI -> 不限 ABI 依次查询）
+            val preferredAbi = abis.firstOrNull()?.trim().orEmpty()
+            val fallbackUrls = buildList {
+                if (preferredAbi.isNotEmpty()) add("$base/api/v1/latest-apk?platform=android&abi=${encodeQuery(preferredAbi)}")
+                add("$base/api/v1/latest-apk?platform=android")
+            }
+            for (u in fallbackUrls) {
+                val (code, body) = httpGetUtf8(u, MAX_JSON_BYTES)
+                if (code == 404) continue
+                if (code in 200..299) {
+                    val obj = parseJsonObject(body)
+                    val parsed = parseApkRelease(base, obj)
+                    if (parsed != null && (includeDebug || !parsed.buildType.equals("debug", ignoreCase = true))) {
+                        logEvent("PORTAL_APK_CHECK", "latest-apk fallback=${parsed.version} abi=${parsed.abi}")
+                        return@withContext Result.success(parsed)
+                    }
+                }
+            }
+            Result.success(null)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w(t, "PortalRepository.fetchLatestApk failed")
+            logEvent("PORTAL_APK_ERR", "fetchLatestApk exception: ${t.message ?: t.javaClass.simpleName}")
+            Result.failure(t)
+        }
+    }
+
+    private fun parseApkRelease(base: String, obj: JsonObject): PortalApkRelease? {
+        val id = obj.optLong("id", 0L)
+        val version = obj.optString("version", "").trim()
+        if (id <= 0L || version.isEmpty()) return null
+        val rawDownload = obj.optString("downloadUrl", "").trim().ifEmpty { "/download/apk/$id" }
+        val abi = obj.optString("abi", "arm64-v8a").trim().ifEmpty { "arm64-v8a" }
+        val buildType = obj.optString("buildType", "release").trim().ifEmpty { "release" }
+        val filename = obj.optString("filename", "").trim()
+            .ifEmpty { "MoonClicker-$version-$abi-$buildType.apk" }
+        return PortalApkRelease(
+            id = id,
+            version = version,
+            platform = obj.optString("platform", "android").trim().ifEmpty { "android" },
+            abi = abi,
+            buildType = buildType,
+            storage = obj.optString("storage", "local").trim().ifEmpty { "local" },
+            filename = filename,
+            changelog = obj.optString("changelog", "").trim(),
+            sha256 = obj.optString("sha256", "").trim().lowercase(),
+            sizeBytes = obj.optLong("sizeBytes", 0L).coerceAtLeast(0L),
+            downloads = obj.optLong("downloads", 0L).coerceAtLeast(0L),
+            isLatest = obj.optBoolean("isLatest", false),
+            downloadUrl = resolveAbsoluteUrl(base, rawDownload),
+            pageUrl = "$base/releases",
+            createdAt = obj.optLong("createdAt", 0L).coerceAtLeast(0L),
+        )
+    }
+
+    private fun selectBestApkForAbis(items: List<PortalApkRelease>, abis: List<String>): PortalApkRelease? {
+        val valid = items.filter { it.parsedVersion != null }
+        if (valid.isEmpty()) return items.firstOrNull { it.isLatest } ?: items.firstOrNull()
+        val highestVersion = valid.maxOf { it.parsedVersion!! }
+        val topGroup = valid.filter { it.parsedVersion == highestVersion }
+        for (abi in abis) {
+            topGroup.firstOrNull { it.abi.equals(abi, ignoreCase = true) }?.let { return it }
+        }
+        topGroup.firstOrNull { it.abi.equals("universal", ignoreCase = true) }?.let { return it }
+        return topGroup.firstOrNull { it.isLatest } ?: topGroup.firstOrNull()
     }
 
     /**

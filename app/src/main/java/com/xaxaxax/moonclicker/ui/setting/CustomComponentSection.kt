@@ -71,6 +71,8 @@ import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.core.ComponentOpState
 import com.xaxaxax.moonclicker.core.CustomComponent
 import com.xaxaxax.moonclicker.core.CustomComponentManager
+import com.xaxaxax.moonclicker.core.OcrManager
+import com.xaxaxax.moonclicker.core.PikafishNnueManager
 import com.xaxaxax.moonclicker.core.DownloadMirrorMode
 import com.xaxaxax.moonclicker.portal.PortalExtensionItem
 import com.xaxaxax.moonclicker.portal.PortalRepository
@@ -111,6 +113,8 @@ class CustomComponentViewModel @Inject constructor(
     private val appSettings: AppSettings,
     private val manager: CustomComponentManager,
     private val portalRepository: PortalRepository,
+    private val pikafishNnueManager: PikafishNnueManager,
+    private val ocrManager: OcrManager,
 ) : ViewModel() {
 
     private val _message = MutableStateFlow<String?>(null)
@@ -284,12 +288,15 @@ class CustomComponentViewModel @Inject constructor(
                     )
                     return@launch
                 }
-                val installed = installDownloadedExtension(downloaded, item.filename.ifBlank { item.name }, item.downloadUrl)
+                val installed = installDownloadedExtension(
+                    file = downloaded,
+                    suggestedName = item.filename.ifBlank { item.name },
+                    hintMeta = "${item.slug} ${item.name} ${item.filename}",
+                    sourceUrl = item.downloadUrl,
+                )
                 _portalMarketDialog.value = _portalMarketDialog.value?.copy(busyItemKey = null)
                 installed.fold(
-                    onSuccess = { comp ->
-                        _message.value = "已安装扩展插件「${comp.name}」（${comp.fileCount} 个文件）"
-                    },
+                    onSuccess = { msg -> _message.value = msg },
                     onFailure = { err ->
                         _portalMarketDialog.value = _portalMarketDialog.value?.copy(
                             error = "安装失败：${err.message ?: "未知错误"}",
@@ -361,11 +368,16 @@ class CustomComponentViewModel @Inject constructor(
                     _portalShareDialog.value = _portalShareDialog.value?.copy(isDownloading = false, error = err.message ?: "下载失败")
                     return@launch
                 }
-                val installed = installDownloadedExtension(downloaded, item.name, item.downloadUrl)
+                val installed = installDownloadedExtension(
+                    file = downloaded,
+                    suggestedName = item.name,
+                    hintMeta = "${item.slug.orEmpty()} ${item.name}",
+                    sourceUrl = item.downloadUrl,
+                )
                 installed.fold(
-                    onSuccess = { comp ->
+                    onSuccess = { msg ->
                         _portalShareDialog.value = null
-                        _message.value = "已通过分享码 ${item.shareCode} 安装插件「${comp.name}」"
+                        _message.value = "已通过分享码 ${item.shareCode}：$msg"
                     },
                     onFailure = { err ->
                         _portalShareDialog.value = _portalShareDialog.value?.copy(isDownloading = false, error = "安装失败：${err.message ?: "未知错误"}")
@@ -377,20 +389,42 @@ class CustomComponentViewModel @Inject constructor(
         }
     }
 
-    private suspend fun installDownloadedExtension(file: File, suggestedName: String, sourceUrl: String) =
-        withContext(Dispatchers.IO) {
-            val isZip = file.length() >= 4L && runCatching {
-                file.inputStream().use { inp ->
-                    val sig = ByteArray(4)
-                    inp.read(sig) == 4 && sig[0] == 0x50.toByte() && sig[1] == 0x4B.toByte()
-                }
-            }.getOrDefault(false)
-            if (isZip) {
-                file.inputStream().use { manager.importFromZip(it, suggestedName, sourceType = "PORTAL", sourceUrl = sourceUrl) }
-            } else {
-                file.inputStream().use { manager.importSingleFile(it, suggestedName, sourceType = "PORTAL", sourceUrl = sourceUrl) }
+    private suspend fun installDownloadedExtension(
+        file: File,
+        suggestedName: String,
+        hintMeta: String,
+        sourceUrl: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        // 1. 皮卡鱼 NNUE 权重（含任意命名如 pikafish_1798465603_278d3349.nnue / .nnue.gz / 含 .nnue 的 .zip）
+        // 自动解压并统一重命名为 pikafish.nnue，供引擎直接调用
+        if (PikafishNnueManager.isPikafishNnuePayload(file, hintMeta)) {
+            return@withContext pikafishNnueManager.installFromFile(
+                sourceFile = file,
+                sourceUrl = sourceUrl,
+            ).map { "已解压并重命名为 pikafish.nnue，皮卡鱼引擎已就绪" }
+        }
+        val isZip = file.length() >= 4L && runCatching {
+            file.inputStream().use { inp ->
+                val sig = ByteArray(4)
+                inp.read(sig) == 4 && sig[0] == 0x50.toByte() && sig[1] == 0x4B.toByte()
+            }
+        }.getOrDefault(false)
+        // 2. OCR 模型包（ZIP 且名称/slug 命中 ocr / paddleocr）直接交由 OcrManager 安装并自动校准
+        val lowerHint = hintMeta.lowercase()
+        if (isZip && (lowerHint.contains("ocr-pack") || lowerHint.contains("paddleocr") || lowerHint.contains("ocr"))) {
+            val ocrRes = ocrManager.importFromZip(file)
+            if (ocrRes.isSuccess) {
+                return@withContext Result.success("已下载并安装 OCR 文字识别模型包")
             }
         }
+        // 3. 普通自定义组件（ZIP 自动解压，单文件直接导入）
+        val compRes = if (isZip) {
+            file.inputStream().use { manager.importFromZip(it, suggestedName, sourceType = "PORTAL", sourceUrl = sourceUrl) }
+        } else {
+            file.inputStream().use { manager.importSingleFile(it, suggestedName, sourceType = "PORTAL", sourceUrl = sourceUrl) }
+        }
+        compRes.map { comp -> "已安装扩展插件「${comp.name}」（${comp.fileCount} 个文件）" }
+    }
 
     private fun resolveDisplayName(uri: Uri): String? {
         return runCatching {

@@ -16,7 +16,10 @@ import com.xaxaxax.moonclicker.core.AppLocale
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.ui.common.runCatchingNonCancellation
 import com.xaxaxax.moonclicker.ui.theme.MoonClickerTheme
+import com.xaxaxax.moonclicker.update.CheckOutcome
+import com.xaxaxax.moonclicker.update.DownloadState
 import com.xaxaxax.moonclicker.update.UpdateChecker
+import com.xaxaxax.moonclicker.update.UpdateDownloader
 import com.xaxaxax.moonclicker.update.UpdateInstaller
 import com.xaxaxax.moonclicker.workbench.WorkbenchService
 import dagger.hilt.android.AndroidEntryPoint
@@ -46,6 +49,9 @@ class MoonClickerActivity : ComponentActivity() {
 
     @Inject
     lateinit var updateChecker: UpdateChecker
+
+    @Inject
+    lateinit var updateDownloader: UpdateDownloader
 
     @Inject
     lateinit var updateInstaller: UpdateInstaller
@@ -88,8 +94,18 @@ class MoonClickerActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         lifecycleScope.launch {
-            runCatchingNonCancellation { updateChecker.checkIfDue() }
-                .onFailure { Timber.w(it, "Automatic update check failed in onStart") }
+            runCatchingNonCancellation {
+                val outcome = updateChecker.checkIfDue()
+                if (outcome is CheckOutcome.Available && appSettings.autoDownloadUpdates.value) {
+                    val update = outcome.update
+                    if (update.apk != null && !updateChecker.isSkipped(update.version)) {
+                        val currentDl = updateDownloader.refresh()
+                        if (currentDl is DownloadState.None || currentDl is DownloadState.Failed) {
+                            updateDownloader.start(update)
+                        }
+                    }
+                }
+            }.onFailure { Timber.w(it, "Automatic update check failed in onStart") }
         }
     }
 

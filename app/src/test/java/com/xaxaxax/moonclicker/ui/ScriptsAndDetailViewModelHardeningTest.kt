@@ -138,6 +138,7 @@ class ScriptsAndDetailViewModelHardeningTest {
 
         val settings = mockk<AppSettings>(relaxed = true)
         every { settings.workMode } returns MutableStateFlow(WorkMode.SHIZUKU)
+        every { settings.portalBaseUrl } returns MutableStateFlow("https://hwsawf.asia")
 
         val orgStore = mockk<ScriptOrganizationStore>(relaxed = true)
         every { orgStore.entries } returns MutableStateFlow(emptyMap())
@@ -148,7 +149,7 @@ class ScriptsAndDetailViewModelHardeningTest {
 
         val vm = ScriptsViewModel(
             context, store, session, shizuku, examples, subManager, settings, orgStore, scheduler, logStore,
-            mockk(relaxed = true), mockk(relaxed = true),
+            mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
         )
         try {
             vm.refresh()

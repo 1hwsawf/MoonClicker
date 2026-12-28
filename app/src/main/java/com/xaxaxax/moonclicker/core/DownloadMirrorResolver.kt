@@ -39,19 +39,41 @@ enum class DownloadMirrorMode(
  */
 object DownloadMirrorResolver {
 
-    /** AutoLua 自建门户与扩展资源 API 地址（主/备域名自动回退）。 */
-    const val AUTOLUA_PORTAL_PRIMARY_URL = "https://lua.24356.ccwu.cc"
-    const val AUTOLUA_PORTAL_APEX_URL = "https://24356.ccwu.cc"
+    /** AutoLua 自建门户与扩展资源 API 地址（默认 https://hwsawf.asia，兼容 http 回退）。 */
+    const val AUTOLUA_PORTAL_PRIMARY_URL = "https://hwsawf.asia"
+    const val AUTOLUA_PORTAL_APEX_URL = "http://hwsawf.asia"
 
     val AUTOLUA_OCR_MIRROR_URLS: List<String> = listOf(
         "$AUTOLUA_PORTAL_PRIMARY_URL/extensions/ocr-pack-arm64-v8a-zip/download",
+        "$AUTOLUA_PORTAL_PRIMARY_URL/api/v1/extensions/ocr-pack-arm64-v8a-zip/download",
         "$AUTOLUA_PORTAL_APEX_URL/extensions/ocr-pack-arm64-v8a-zip/download",
     )
 
     val AUTOLUA_PIKAFISH_MIRROR_URLS: List<String> = listOf(
         "$AUTOLUA_PORTAL_PRIMARY_URL/extensions/pikafish-nnue/download",
+        "$AUTOLUA_PORTAL_PRIMARY_URL/api/v1/extensions/pikafish-nnue/download",
         "$AUTOLUA_PORTAL_APEX_URL/extensions/pikafish-nnue/download",
     )
+
+    /** 按用户配置的资源站根地址生成 OCR 扩展包候选下载链接。 */
+    fun portalOcrMirrorUrls(portalBaseUrl: String): List<String> {
+        val base = portalBaseUrl.trim().trimEnd('/').takeIf { isValidHttpUrl(it) } ?: AUTOLUA_PORTAL_PRIMARY_URL
+        return buildList {
+            add("$base/extensions/ocr-pack-arm64-v8a-zip/download")
+            add("$base/api/v1/extensions/ocr-pack-arm64-v8a-zip/download")
+            addAll(AUTOLUA_OCR_MIRROR_URLS)
+        }.distinct()
+    }
+
+    /** 按用户配置的资源站根地址生成皮卡鱼 NNUE 候选下载链接。 */
+    fun portalPikafishMirrorUrls(portalBaseUrl: String): List<String> {
+        val base = portalBaseUrl.trim().trimEnd('/').takeIf { isValidHttpUrl(it) } ?: AUTOLUA_PORTAL_PRIMARY_URL
+        return buildList {
+            add("$base/extensions/pikafish-nnue/download")
+            add("$base/api/v1/extensions/pikafish-nnue/download")
+            addAll(AUTOLUA_PIKAFISH_MIRROR_URLS)
+        }.distinct()
+    }
 
     /** 常用国内 GitHub Release 加速镜像前缀（按稳定性顺序依次回退）。 */
     val DEFAULT_GITHUB_MIRROR_PREFIXES: List<String> = listOf(

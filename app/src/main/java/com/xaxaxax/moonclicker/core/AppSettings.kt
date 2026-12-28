@@ -175,6 +175,16 @@ class AppSettings @Inject constructor(
         _autoCheckUpdates.value = enabled
     }
 
+    private val _autoDownloadUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_DOWNLOAD_UPDATES, false))
+
+    /** 检测到高于当前版本的新版 APK 时自动在后台下载并通知安装。 */
+    val autoDownloadUpdates: StateFlow<Boolean> = _autoDownloadUpdates.asStateFlow()
+
+    fun setAutoDownloadUpdates(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_AUTO_DOWNLOAD_UPDATES, enabled) }
+        _autoDownloadUpdates.value = enabled
+    }
+
     private val _includePrereleases = MutableStateFlow(prefs.getBoolean(KEY_INCLUDE_PRERELEASES, false))
 
     /** 檢查更新時也算 GitHub 上標為 prerelease 的版本。 */
@@ -435,6 +445,7 @@ class AppSettings @Inject constructor(
         private const val KEY_OCR_CALIBRATED_THREADS = "ocr_calibrated_threads"
         private const val KEY_VIRTUAL_DEVICE_ENABLED = "virtual_device_enabled"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_AUTO_DOWNLOAD_UPDATES = "auto_download_updates"
         private const val KEY_INCLUDE_PRERELEASES = "include_prereleases"
         private const val KEY_WORK_MODE = "work_mode"
         private const val KEY_FLOATING_CONTROL_ENABLED = "floating_control_enabled"

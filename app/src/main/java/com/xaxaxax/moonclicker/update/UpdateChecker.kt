@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Build
 import com.xaxaxax.moonclicker.BuildConfig
 import com.xaxaxax.moonclicker.core.AppSettings
+import com.xaxaxax.moonclicker.portal.PortalApkRelease
+import com.xaxaxax.moonclicker.portal.PortalRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,11 +46,13 @@ class UpdateChecker internal constructor(
     /** 依偏好排序，見 [toUpdateFor]。 */
     private val abis: List<String>,
     private val now: () -> Long,
+    private val portalRepository: PortalRepository? = null,
 ) {
     @Inject
     constructor(
         @ApplicationContext context: Context,
         appSettings: AppSettings,
+        portalRepository: PortalRepository,
     ) : this(
         releases = GitHubReleases(),
         appSettings = appSettings,
@@ -56,6 +60,7 @@ class UpdateChecker internal constructor(
         installedVersionName = BuildConfig.VERSION_NAME,
         abis = Build.SUPPORTED_ABIS.toList(),
         now = System::currentTimeMillis,
+        portalRepository = portalRepository,
     )
 
     private val installed = Version.fromVersionName(installedVersionName)
@@ -82,18 +87,55 @@ class UpdateChecker internal constructor(
     }
 
     /** App 進前景時呼叫。距上次成功檢查不到 [CHECK_INTERVAL] 就不查；並發呼叫在鎖內二次校驗防重複請求。 */
-    suspend fun checkIfDue() {
-        if (!appSettings.autoCheckUpdates.value || isRecent()) return
-        mutex.withLock {
-            if (!appSettings.autoCheckUpdates.value || isRecent()) return
+    suspend fun checkIfDue(): CheckOutcome? {
+        if (!appSettings.autoCheckUpdates.value || isRecent()) return null
+        return mutex.withLock {
+            if (!appSettings.autoCheckUpdates.value || isRecent()) return@withLock null
             checkLocked()
         }
     }
 
+    /** 检查某版本是否已被用户手动跳过。 */
+    fun isSkipped(version: Version): Boolean = store.skippedVersion == version.toString()
+
     private suspend fun checkLocked(): CheckOutcome {
         _isChecking.value = true
         return try {
-            val update = releases.newest(appSettings.includePrereleases.value)?.toUpdateFor(installed, abis)
+            val includePrereleases = appSettings.includePrereleases.value
+            var portalError: Throwable? = null
+            val portalUpdate = if (portalRepository != null) {
+                val res = portalRepository.fetchLatestApk(
+                    abis = abis,
+                    includeDebug = includePrereleases,
+                )
+                portalError = res.exceptionOrNull()
+                res.getOrNull()?.toAvailableUpdateIfNewer(installed)
+            } else {
+                null
+            }
+
+            // 优先使用自建资源站（hwsawf.asia）返回的更高版本；若资源站未返回更新或不可达则回退 GitHub Releases
+            val update = if (portalUpdate != null) {
+                portalUpdate
+            } else {
+                val ghResult = runCatching {
+                    releases.newest(includePrereleases)?.toUpdateFor(installed, abis)
+                }
+                if (ghResult.isFailure) {
+                    val ghErr = ghResult.exceptionOrNull()
+                    if (ghErr is CancellationException) throw ghErr
+                    // 若资源站成功返回（只是暂无更新），不因 GitHub 网络受限而报错
+                    if (portalRepository != null && portalError == null) {
+                        Timber.i("Portal is up-to-date; ignoring GitHub fallback error: %s", ghErr?.message)
+                        null
+                    } else {
+                        throw (portalError ?: ghErr!!)
+                    }
+                } else {
+                    ghResult.getOrNull()
+                }
+            }
+
             val checkedAt = now().coerceAtLeast(1L)
             store.lastCheckedAtMs = checkedAt
             store.lastAvailable = update
@@ -108,6 +150,31 @@ class UpdateChecker internal constructor(
         } finally {
             _isChecking.value = false
         }
+    }
+
+    private fun PortalApkRelease.toAvailableUpdateIfNewer(installed: Version?): AvailableUpdate? {
+        val ver = parsedVersion ?: return null
+        if (installed != null && ver <= installed) return null
+        val digest = sha256.takeIf { it.length == 64 }?.let { "sha256:$it" }
+        val asset = ReleaseAsset(
+            name = filename,
+            downloadUrl = downloadUrl,
+            size = sizeBytes,
+            digest = digest,
+        )
+        val notesHtml = changelog.takeIf { it.isNotBlank() }?.let { raw ->
+            raw.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\n", "<br/>")
+        }
+        return AvailableUpdate(
+            version = ver,
+            prerelease = buildType.equals("debug", ignoreCase = true),
+            pageUrl = pageUrl,
+            apk = asset,
+            notesHtml = notesHtml,
+        )
     }
 
     /**

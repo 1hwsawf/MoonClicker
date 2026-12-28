@@ -82,6 +82,8 @@ import com.xaxaxax.moonclicker.core.ComponentOpState
 import com.xaxaxax.moonclicker.core.CustomComponent
 import com.xaxaxax.moonclicker.core.DownloadMirrorMode
 import com.xaxaxax.moonclicker.core.DownloadMirrorResolver
+import com.xaxaxax.moonclicker.ui.scripts.PortalMarketDialog
+import com.xaxaxax.moonclicker.ui.scripts.PortalShareCodeDialog
 import com.xaxaxax.moonclicker.ocr.OcrCalibrator
 import com.xaxaxax.moonclicker.ocr.OcrPackState
 import com.xaxaxax.moonclicker.core.PikafishNnueState
@@ -528,13 +530,43 @@ fun ComponentsAndEnginesHubScreen(
                 FilledTonalButton(
                     onClick = {
                         showAddSheet = false
-                        showUrlImportDialog = true
+                        customViewModel.openPortalExtensions()
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("从 URL 链接下载导入")
+                    Text("从资源站订购 (${customState.portalBaseUrl.removePrefix("https://").removePrefix("http://")})")
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            showAddSheet = false
+                            customViewModel.openShareCodeDialog()
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("分享码导入", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            showAddSheet = false
+                            showUrlImportDialog = true
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("URL 导入", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -559,7 +591,7 @@ fun ComponentsAndEnginesHubScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "AutoLua 官方扩展源：\n${DownloadMirrorResolver.AUTOLUA_PORTAL_PRIMARY_URL}/api/v1/extensions",
+                        text = "资源站扩展源：\n${customState.portalBaseUrl}/api/v1/extensions",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -568,6 +600,38 @@ fun ComponentsAndEnginesHubScreen(
             confirmButton = {
                 TextButton(onClick = { showSourceInfoDialog = false }) { Text("知道了") }
             },
+        )
+    }
+
+    // 资源站扩展插件/引擎订购弹窗
+    customState.portalMarketDialog?.let { marketState ->
+        PortalMarketDialog(
+            state = marketState,
+            initialTab = 1,
+            onSearch = customViewModel::searchPortalExtensions,
+            onRefresh = { customViewModel.refreshPortalExtensions() },
+            onUpdateBaseUrl = customViewModel::updatePortalBaseUrl,
+            onOpenShareCode = {
+                customViewModel.dismissPortalExtensions()
+                customViewModel.openShareCodeDialog()
+            },
+            onDownloadScript = { _ -> },
+            onSubscribeScript = { _ -> },
+            onSubscribeFeed = {},
+            onDownloadExtension = customViewModel::downloadPortalExtension,
+            onDismiss = customViewModel::dismissPortalExtensions,
+        )
+    }
+
+    // 资源站分享码导入弹窗
+    customState.portalShareDialog?.let { shareState ->
+        PortalShareCodeDialog(
+            portalBaseUrl = customState.portalBaseUrl,
+            state = shareState,
+            onInputChange = customViewModel::updateShareCodeInput,
+            onLookup = customViewModel::lookupShareCode,
+            onDownload = customViewModel::downloadShareExtension,
+            onDismiss = customViewModel::dismissShareCodeDialog,
         )
     }
 

@@ -1,6 +1,7 @@
 package com.xaxaxax.moonclicker.core
 
 import android.content.Context
+import com.xaxaxax.moonclicker.portal.PortalRepository
 import com.xaxaxax.moonclicker.script.PersistentLogStore
 import com.xaxaxax.moonclicker.script.SafePath
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -28,6 +29,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -88,6 +90,7 @@ class PikafishNnueManager @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val appSettings: AppSettings,
     private val persistentLogStore: PersistentLogStore,
+    private val portalRepository: PortalRepository,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json {
@@ -250,6 +253,52 @@ class PikafishNnueManager @Inject constructor(
                 Result.failure(t)
             }
         }
+
+    /**
+     * 从已下载的本地文件安装皮卡鱼 NNUE 权重：
+     * 自动识别并解压 `.zip` / `.gz` 压缩包，或直接接管任意命名（如 `pikafish_1798465603_278d3349.nnue`），
+     * 最终统一重命名并原子替换至 `pikafish/pikafish.nnue` 供引擎调用。
+     */
+    suspend fun installFromFile(
+        sourceFile: File,
+        sourceUrl: String = "portal://install",
+        expectedSha256: String? = null,
+    ): Result<PikafishNnueState.Installed> = withContext(Dispatchers.IO) {
+        val target = targetFile
+        val importPart = File(target.parentFile ?: context.filesDir, IMPORT_PART_NAME)
+        try {
+            target.parentFile?.mkdirs()
+            sourceFile.inputStream().use { input ->
+                FileOutputStream(importPart).use { out -> copyWithLimit(input, out, MAX_EXTRACT_BYTES) }
+            }
+            val installed = finalizeWeightFile(
+                partFile = importPart,
+                target = target,
+                sourceUrl = sourceUrl,
+                expectedSha256 = expectedSha256,
+                precomputedRawSha256 = null,
+            )
+            _state.value = installed
+            persistentLogStore.appendSystem(
+                LOG_CHANNEL_ID,
+                "NNUE_PORTAL_INSTALL",
+                "已解压/重命名为 pikafish.nnue（${installed.sizeBytes}B，SHA256=${installed.sha256.take(12)}…，来源=$sourceUrl）",
+            )
+            Result.success(installed)
+        } catch (e: CancellationException) {
+            importPart.delete()
+            throw e
+        } catch (t: Throwable) {
+            importPart.delete()
+            Timber.e(t, "Pikafish NNUE installFromFile failed")
+            persistentLogStore.appendSystem(
+                LOG_CHANNEL_ID,
+                "NNUE_FAIL",
+                "资源站安装失败：${t.message ?: t.javaClass.simpleName}",
+            )
+            Result.failure(t)
+        }
+    }
 
     /** 导出已安装的 pikafish.nnue 到目标输出流。 */
     suspend fun exportToStream(output: OutputStream): Result<Long> = withContext(Dispatchers.IO) {
@@ -417,7 +466,7 @@ class PikafishNnueManager @Inject constructor(
         }
     }
 
-    private fun buildCandidateUrls(overrideUrl: String?): List<String> {
+    private suspend fun buildCandidateUrls(overrideUrl: String?): List<String> {
         val mode = appSettings.componentMirrorMode.value
         if (!overrideUrl.isNullOrBlank()) {
             return DownloadMirrorResolver.expandSingleUrl(
@@ -426,11 +475,21 @@ class PikafishNnueManager @Inject constructor(
             )
         }
         val custom = appSettings.pikafishCustomDownloadUrl.value
+        val portalExtra = buildList {
+            if (mode != DownloadMirrorMode.DIRECT && mode != DownloadMirrorMode.CUSTOM) {
+                val dynamicUrls = runCatching {
+                    portalRepository.findMatchingExtensions(listOf("pikafish", ".nnue", "nnue"))
+                        .map { it.downloadUrl }
+                }.getOrDefault(emptyList())
+                addAll(dynamicUrls)
+                addAll(DownloadMirrorResolver.portalPikafishMirrorUrls(appSettings.portalBaseUrl.value))
+            }
+        }
         val baseList = DownloadMirrorResolver.resolveCandidateUrls(
             officialUrl = DEFAULT_NNUE_RELEASE_URL,
             mode = mode,
             customUrl = custom,
-            extraMirrorUrls = DownloadMirrorResolver.AUTOLUA_PIKAFISH_MIRROR_URLS,
+            extraMirrorUrls = portalExtra,
         ).toMutableList()
         if (mode != DownloadMirrorMode.CUSTOM) {
             val apiFallback = runCatching { resolveFallbackApiUrl() }
@@ -456,20 +515,28 @@ class PikafishNnueManager @Inject constructor(
         precomputedRawSha256: String?,
     ): PikafishNnueState.Installed {
         val isZip = hasZipMagic(partFile)
-        val workingFile = if (isZip) {
-            val extracted = File(target.parentFile ?: context.filesDir, EXTRACTED_PART_NAME)
-            extractNnueFromZip(partFile, extracted)
-            ResumableMirrorDownloader.clearPartial(partFile)
-            extracted
-        } else {
-            partFile
+        val isGzip = !isZip && hasGzipMagic(partFile)
+        val workingFile = when {
+            isZip -> {
+                val extracted = File(target.parentFile ?: context.filesDir, EXTRACTED_PART_NAME)
+                extractNnueFromZip(partFile, extracted)
+                ResumableMirrorDownloader.clearPartial(partFile)
+                extracted
+            }
+            isGzip -> {
+                val extracted = File(target.parentFile ?: context.filesDir, EXTRACTED_PART_NAME)
+                extractNnueFromGzip(partFile, extracted)
+                ResumableMirrorDownloader.clearPartial(partFile)
+                extracted
+            }
+            else -> partFile
         }
         val size = workingFile.length()
         if (size < MIN_VALID_NNUE_BYTES) {
             ResumableMirrorDownloader.clearPartial(workingFile)
             throw IllegalStateException("文件过小（$size 字节），不是有效的 pikafish.nnue 权重")
         }
-        val finalSha256 = if (!isZip && !precomputedRawSha256.isNullOrBlank()) {
+        val finalSha256 = if (!isZip && !isGzip && !precomputedRawSha256.isNullOrBlank()) {
             precomputedRawSha256
         } else {
             ResumableMirrorDownloader.computeSha256(workingFile)
@@ -512,6 +579,16 @@ class PikafishNnueManager @Inject constructor(
             file.inputStream().use { input ->
                 val b = ByteArray(4)
                 input.read(b) == 4 && b[0] == 0x50.toByte() && b[1] == 0x4B.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun hasGzipMagic(file: File): Boolean {
+        if (file.length() < 2L) return false
+        return runCatching {
+            file.inputStream().use { input ->
+                val b = ByteArray(2)
+                input.read(b) == 2 && b[0] == 0x1F.toByte() && b[1] == 0x8B.toByte()
             }
         }.getOrDefault(false)
     }
@@ -664,6 +741,57 @@ class PikafishNnueManager @Inject constructor(
                 outFile.delete()
                 throw IllegalStateException("压缩包中未找到 .nnue 权重文件")
             }
+        }
+
+        internal fun extractNnueFromGzip(
+            gzipFile: File,
+            outFile: File,
+            maxBytes: Long = MAX_EXTRACT_BYTES,
+        ) {
+            try {
+                outFile.parentFile?.mkdirs()
+                GZIPInputStream(gzipFile.inputStream().buffered()).use { gis ->
+                    FileOutputStream(outFile).use { fos ->
+                        copyWithLimit(gis, fos, maxBytes)
+                    }
+                }
+            } catch (t: Throwable) {
+                outFile.delete()
+                throw t
+            }
+        }
+
+        /**
+         * 判断下载产物是否为皮卡鱼 NNUE 权重（支持任意命名的 `.nnue`、`.nnue.gz`，如 `pikafish_1798465603_278d3349.nnue`，
+         * 或内含 `.nnue` 条目的 `.zip` 压缩包）。
+         */
+        fun isPikafishNnuePayload(file: File, hintName: String = ""): Boolean {
+            val lower = hintName.trim().lowercase()
+            if (lower.endsWith(".nnue") || lower.endsWith(".nnue.gz")) return true
+            if (file.length() >= 4L) {
+                val isZip = runCatching {
+                    file.inputStream().use { input ->
+                        val b = ByteArray(4)
+                        input.read(b) == 4 && b[0] == 0x50.toByte() && b[1] == 0x4B.toByte()
+                    }
+                }.getOrDefault(false)
+                if (isZip) {
+                    return runCatching {
+                        ZipInputStream(file.inputStream().buffered()).use { zis ->
+                            var count = 0
+                            while (count < MAX_ZIP_ENTRIES) {
+                                val entry = zis.nextEntry ?: break
+                                count++
+                                val match = !entry.isDirectory && entry.name.endsWith(".nnue", ignoreCase = true)
+                                zis.closeEntry()
+                                if (match) return@use true
+                            }
+                            false
+                        }
+                    }.getOrDefault(false)
+                }
+            }
+            return lower.contains("pikafish") && lower.contains("nnue")
         }
     }
 }

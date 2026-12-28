@@ -12,6 +12,8 @@ import com.xaxaxax.moonclicker.backend.MoonClickerAccessibilityService
 import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.core.CustomComponentManager
+import com.xaxaxax.moonclicker.core.OcrManager
+import com.xaxaxax.moonclicker.core.PikafishNnueManager
 import com.xaxaxax.moonclicker.portal.PortalExtensionItem
 import com.xaxaxax.moonclicker.portal.PortalRepository
 import com.xaxaxax.moonclicker.portal.PortalScriptItem
@@ -121,6 +123,8 @@ class ScriptsViewModel @Inject constructor(
     private val persistentLogStore: PersistentLogStore,
     private val portalRepository: PortalRepository,
     private val customComponentManager: CustomComponentManager,
+    private val pikafishNnueManager: PikafishNnueManager,
+    private val ocrManager: OcrManager,
 ) : ViewModel() {
 
     /** 导入结果之类的一次性讯息。 */
@@ -823,9 +827,9 @@ class ScriptsViewModel @Inject constructor(
                 if (item.isExtension) {
                     val installed = installExtensionFile(downloaded, item.name, item.downloadUrl)
                     installed.fold(
-                        onSuccess = { comp ->
+                        onSuccess = { msg ->
                             _portalShareDialog.value = null
-                            _message.value = "已通过分享码 ${item.shareCode} 安装扩展插件「${comp.name}」"
+                            _message.value = "已通过分享码 ${item.shareCode}：$msg"
                         },
                         onFailure = { err ->
                             _portalShareDialog.value = _portalShareDialog.value?.copy(
@@ -986,8 +990,8 @@ class ScriptsViewModel @Inject constructor(
                 val installed = installExtensionFile(downloaded, item.filename.ifBlank { item.name }, item.downloadUrl)
                 _portalMarketDialog.value = _portalMarketDialog.value?.copy(busyItemKey = null)
                 installed.fold(
-                    onSuccess = { comp ->
-                        _message.value = "已下载并安装扩展插件「${comp.name}」（${comp.fileCount} 个文件）"
+                    onSuccess = { msg ->
+                        _message.value = msg
                     },
                     onFailure = { err ->
                         _portalMarketDialog.value = _portalMarketDialog.value?.copy(
@@ -1032,9 +1036,23 @@ class ScriptsViewModel @Inject constructor(
             }
         }
 
-    private suspend fun installExtensionFile(file: File, suggestedName: String, sourceUrl: String) =
+    private suspend fun installExtensionFile(file: File, suggestedName: String, sourceUrl: String): Result<String> =
         withContext(Dispatchers.IO) {
-            if (isZipArchive(file)) {
+            if (PikafishNnueManager.isPikafishNnuePayload(file, suggestedName)) {
+                return@withContext pikafishNnueManager.installFromFile(
+                    sourceFile = file,
+                    sourceUrl = sourceUrl,
+                ).map { "已解压并重命名为 pikafish.nnue，皮卡鱼引擎已就绪" }
+            }
+            val isZip = isZipArchive(file)
+            val lower = suggestedName.lowercase()
+            if (isZip && (lower.contains("ocr-pack") || lower.contains("paddleocr") || lower.contains("ocr"))) {
+                val ocrRes = ocrManager.importFromZip(file)
+                if (ocrRes.isSuccess) {
+                    return@withContext Result.success("已下载并安装 OCR 文字识别模型包")
+                }
+            }
+            val compRes = if (isZip) {
                 file.inputStream().use { input ->
                     customComponentManager.importFromZip(
                         input = input,
@@ -1053,6 +1071,7 @@ class ScriptsViewModel @Inject constructor(
                     )
                 }
             }
+            compRes.map { comp -> "已安装扩展插件「${comp.name}」（${comp.fileCount} 个文件）" }
         }
 
     private fun isZipArchive(file: File): Boolean {

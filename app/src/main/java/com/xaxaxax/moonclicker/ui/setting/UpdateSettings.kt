@@ -89,7 +89,9 @@ data class UpdateUiState(
     val checking: Boolean = false,
     val download: DownloadState = DownloadState.None,
     val autoCheck: Boolean = true,
+    val autoDownload: Boolean = false,
     val includePrereleases: Boolean = false,
+    val portalBaseUrl: String = com.xaxaxax.moonclicker.portal.PortalRepository.DEFAULT_PORTAL_BASE_URL,
 ) {
     val update: AvailableUpdate? get() = (result as? CheckResult.Available)?.update
 
@@ -110,14 +112,30 @@ class UpdateSettingsViewModel @Inject constructor(
     private val downloader: UpdateDownloader,
     private val installer: UpdateInstaller,
 ) : ViewModel() {
+    private val prefBundle = combine(
+        appSettings.autoCheckUpdates,
+        appSettings.autoDownloadUpdates,
+        appSettings.includePrereleases,
+        appSettings.portalBaseUrl,
+    ) { autoCheck, autoDownload, includePrereleases, portalBaseUrl ->
+        listOf(autoCheck, autoDownload, includePrereleases, portalBaseUrl)
+    }
+
     val uiState: StateFlow<UpdateUiState> = combine(
         checker.lastResult,
         checker.isChecking,
         downloader.state,
-        appSettings.autoCheckUpdates,
-        appSettings.includePrereleases,
-    ) { result, checking, download, autoCheck, includePrereleases ->
-        UpdateUiState(result, checking, download, autoCheck, includePrereleases)
+        prefBundle,
+    ) { result, checking, download, prefs ->
+        UpdateUiState(
+            result = result,
+            checking = checking,
+            download = download,
+            autoCheck = prefs[0] as Boolean,
+            autoDownload = prefs[1] as Boolean,
+            includePrereleases = prefs[2] as Boolean,
+            portalBaseUrl = prefs[3] as String,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UpdateUiState())
 
     private val _showUpdateDialog = MutableStateFlow(false)
@@ -253,6 +271,8 @@ class UpdateSettingsViewModel @Inject constructor(
 
     fun setAutoCheckUpdates(enabled: Boolean) = appSettings.setAutoCheckUpdates(enabled)
 
+    fun setAutoDownloadUpdates(enabled: Boolean) = appSettings.setAutoDownloadUpdates(enabled)
+
     /** 換了範圍，舊的結果不再適用：清掉並重新檢查。 */
     fun setIncludePrereleases(enabled: Boolean) {
         appSettings.setIncludePrereleases(enabled)
@@ -351,8 +371,11 @@ fun UpdateSettingsHost(viewModel: UpdateSettingsViewModel) {
     if (showSettingsDialog) {
         UpdateSettingsDialog(
             autoCheck = state.autoCheck,
+            autoDownload = state.autoDownload,
             includePrereleases = state.includePrereleases,
+            portalBaseUrl = state.portalBaseUrl,
             onAutoCheckChange = viewModel::setAutoCheckUpdates,
+            onAutoDownloadChange = viewModel::setAutoDownloadUpdates,
             onIncludePrereleasesChange = viewModel::setIncludePrereleases,
             onDismiss = { viewModel.showSettings(false) },
         )
@@ -596,8 +619,11 @@ private fun HtmlText(html: String) {
 @Composable
 private fun UpdateSettingsDialog(
     autoCheck: Boolean,
+    autoDownload: Boolean,
     includePrereleases: Boolean,
+    portalBaseUrl: String,
     onAutoCheckChange: (Boolean) -> Unit,
+    onAutoDownloadChange: (Boolean) -> Unit,
     onIncludePrereleasesChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -606,11 +632,23 @@ private fun UpdateSettingsDialog(
         title = { Text(stringResource(R.string.update_settings_title)) },
         text = {
             Column {
+                Text(
+                    text = "优先检测源：$portalBaseUrl/api/v1/apks",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
                 ToggleSettingItem(
                     name = stringResource(R.string.settings_auto_check_updates),
                     description = stringResource(R.string.settings_auto_check_updates_note),
                     checked = autoCheck,
                     onCheckedChange = onAutoCheckChange,
+                )
+                ToggleSettingItem(
+                    name = "发现新版本自动下载",
+                    description = "自动检测发现更高版本时，在后台静默下载安装包并推送安装通知",
+                    checked = autoDownload,
+                    onCheckedChange = onAutoDownloadChange,
                 )
                 ToggleSettingItem(
                     name = stringResource(R.string.settings_include_prereleases),
