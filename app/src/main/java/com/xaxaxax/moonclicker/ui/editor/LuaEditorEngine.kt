@@ -335,6 +335,7 @@ class LuaUndoHistory(
 val LUA_QUICK_SNIPPETS: List<LuaQuickSnippet> = listOf(
     LuaQuickSnippet("vision.find", "vision.find({ image = \"\", threshold = 0.85 })", cursorBackOffset = 22),
     LuaQuickSnippet("vision.wait_stable", "vision.wait_stable({ stable_ms = 300, timeout = 5000 })", cursorBackOffset = 0),
+    LuaQuickSnippet("vision.color_ratio", "vision.color_ratio(0xFF0000, 16, 0, 0, 200, 30)", cursorBackOffset = 0),
     LuaQuickSnippet("screen.keep_frame", "screen.keep_frame(true)", cursorBackOffset = 0),
     LuaQuickSnippet("ocr.recognize", "ocr.recognize(0, 0, 300, 32, { preset = \"fast\" })", cursorBackOffset = 0),
     LuaQuickSnippet("color.find", "color.find(0xFFFFFF, \"10|0|0x000000\", 16)", cursorBackOffset = 0),

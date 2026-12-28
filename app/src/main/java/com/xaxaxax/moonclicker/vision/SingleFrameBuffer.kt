@@ -332,6 +332,54 @@ class SingleFrameCache(
         sleepMs = sleepMs,
     )
 
+    /** 在当前活跃帧（遵循 keep_frame 锁）中按 HSV 范围找首个命中色点（M1-7）。 */
+    fun findHsv(
+        range: HsvRange,
+        roiX: Int = 0,
+        roiY: Int = 0,
+        roiW: Int = Int.MAX_VALUE,
+        roiH: Int = Int.MAX_VALUE,
+        step: Int = 1,
+    ): PixelPoint? = findAllHsv(range, roiX, roiY, roiW, roiH, step, limit = 1).firstOrNull()
+
+    /** 在当前活跃帧（遵循 keep_frame 锁）中按 HSV 范围找全部命中色点（M1-7）。 */
+    fun findAllHsv(
+        range: HsvRange,
+        roiX: Int = 0,
+        roiY: Int = 0,
+        roiW: Int = Int.MAX_VALUE,
+        roiH: Int = Int.MAX_VALUE,
+        step: Int = 1,
+        limit: Int = 100,
+    ): List<PixelPoint> = withActiveFrame(forceRefresh = false) { frame ->
+        HsvColorMatcher.findAllHsv(frame, range, roiX, roiY, roiW, roiH, step, limit)
+    }.orEmpty()
+
+    /** 统计当前活跃帧指定 ROI 内匹配目标 RGB 容差的像素占比（M1-7：`vision.color_ratio`）。 */
+    fun colorRatio(
+        target: RgbColor,
+        tolerance: Int = 16,
+        roiX: Int = 0,
+        roiY: Int = 0,
+        roiW: Int = Int.MAX_VALUE,
+        roiH: Int = Int.MAX_VALUE,
+        step: Int = 1,
+    ): ColorRatioResult? = withActiveFrame(forceRefresh = false) { frame ->
+        HsvColorMatcher.computeColorRatio(frame, target, tolerance, roiX, roiY, roiW, roiH, step)
+    }
+
+    /** 统计当前活跃帧指定 ROI 内命中 HSV 范围的像素占比（M1-7，抗光照阴影变化）。 */
+    fun hsvColorRatio(
+        range: HsvRange,
+        roiX: Int = 0,
+        roiY: Int = 0,
+        roiW: Int = Int.MAX_VALUE,
+        roiH: Int = Int.MAX_VALUE,
+        step: Int = 1,
+    ): ColorRatioResult? = withActiveFrame(forceRefresh = false) { frame ->
+        HsvColorMatcher.computeHsvColorRatio(frame, range, roiX, roiY, roiW, roiH, step)
+    }
+
     companion object {
         /** 单帧最大允许 64MB RGBA 内存预算，防止畸形尺寸或整数溢出导致 OOM。 */
         const val MAX_FRAME_BYTES: Long = 64L * 1024L * 1024L

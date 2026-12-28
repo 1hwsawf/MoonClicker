@@ -1575,3 +1575,8 @@
 - **【优先级】** P1 新功能路线图推进（`AI_ROADMAP.md` M1-9；在 P0/P1 存量缺陷全部清零后按 80/20 治理节奏推进）
 - **【改动摘要】** 新增 `FrameMotionDetector` 实现基于 `FrameBuffer` 的零整图拷贝帧差分比例计算（`computeDiffRatio`，支持负 ROI 裁剪与分辨率变化判定）与单调时钟静止等待状态机（`waitStable`，仅快照 ROI 字节兼容 `SingleFrameCache` 原地复用缓冲，具备超时与取消令牌对称中断及非有限阈值兜底）；接入 `SingleFrameCache.waitStable(...)` 与内置编辑器 `LUA_QUICK_SNIPPETS`（补充 `vision.wait_stable`/`screen.keep_frame`/`ocr.recognize` 快捷补全）；新增 `FrameMotionDetectorTest` 4 项端到端契约测试。版本递增至 `1.1.166` (`VERSION_CODE=168`)。
 - **【修改文件】** `FrameMotionDetector.kt`、`SingleFrameBuffer.kt`、`LuaEditorEngine.kt`、`FrameMotionDetectorTest.kt`、`AI_ROADMAP.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.167 (2026-12-29) — M1-7：HSV 色彩空间找色与区域颜色占比统计（vision.find_hsv / vision.color_ratio）
+- **【优先级】** P1 新功能路线图推进（`AI_ROADMAP.md` M1-7）
+- **【改动摘要】** 新增 `HsvColorMatcher` 实现零整图拷贝 RGB→HSV 转换、支持色相环绕（如跨 0° 红色区间 `350°..10°`）与非有限参数清洗的 `findAllHsv`、`computeColorRatio` 及 `computeHsvColorRatio`；接入 `SingleFrameCache`（`findHsv`/`findAllHsv`/`colorRatio`/`hsvColorRatio` 均在 `withActiveFrame` 锁内共享 `keep_frame` 缓存）与内置编辑器 `vision.color_ratio` 快捷补全；新增 `HsvColorMatcherTest` 端到端契约测试。版本递增至 `1.1.167` (`VERSION_CODE=169`)。
+- **【修改文件】** `HsvColorMatcher.kt`、`SingleFrameBuffer.kt`、`LuaEditorEngine.kt`、`HsvColorMatcherTest.kt`、`AI_ROADMAP.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
