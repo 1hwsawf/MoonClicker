@@ -148,6 +148,7 @@ class ScriptsAndDetailViewModelHardeningTest {
 
         val vm = ScriptsViewModel(
             context, store, session, shizuku, examples, subManager, settings, orgStore, scheduler, logStore,
+            mockk(relaxed = true), mockk(relaxed = true),
         )
         try {
             vm.refresh()

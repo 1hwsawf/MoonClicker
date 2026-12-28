@@ -11,7 +11,14 @@ import com.xaxaxax.moonclicker.backend.AccessibilityHealthState
 import com.xaxaxax.moonclicker.backend.MoonClickerAccessibilityService
 import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.core.AppSettings
+import com.xaxaxax.moonclicker.core.CustomComponentManager
+import com.xaxaxax.moonclicker.portal.PortalExtensionItem
+import com.xaxaxax.moonclicker.portal.PortalRepository
+import com.xaxaxax.moonclicker.portal.PortalScriptItem
+import com.xaxaxax.moonclicker.portal.PortalShareItem
+import com.xaxaxax.moonclicker.portal.PortalShareLookupResult
 import com.xaxaxax.moonclicker.script.BundledExamples
+import com.xaxaxax.moonclicker.script.LuaSyntaxChecker
 import com.xaxaxax.moonclicker.script.RemoteZipItem
 import com.xaxaxax.moonclicker.script.Script
 import com.xaxaxax.moonclicker.script.ScriptArchive
@@ -93,6 +100,9 @@ data class ScriptsUiState(
     val isBackupBusy: Boolean = false,
     val pendingBackupRestore: PendingBackupRestore? = null,
     val rollbackSnapshots: Map<String, List<ScriptRollbackSnapshot>> = emptyMap(),
+    val portalBaseUrl: String = PortalRepository.DEFAULT_PORTAL_BASE_URL,
+    val portalShareDialog: PortalShareDialogState? = null,
+    val portalMarketDialog: PortalMarketDialogState? = null,
 )
 
 data class ExampleItem(val example: BundledExamples.Example, val installed: Boolean)
@@ -109,6 +119,8 @@ class ScriptsViewModel @Inject constructor(
     private val organizationStore: ScriptOrganizationStore,
     private val scriptScheduler: ScriptScheduler,
     private val persistentLogStore: PersistentLogStore,
+    private val portalRepository: PortalRepository,
+    private val customComponentManager: CustomComponentManager,
 ) : ViewModel() {
 
     /** 导入结果之类的一次性讯息。 */
@@ -123,6 +135,8 @@ class ScriptsViewModel @Inject constructor(
     private val _remoteZipPicker = MutableStateFlow<RemoteZipPickerState?>(null)
     private val _isBackupBusy = MutableStateFlow(false)
     private val _pendingBackupRestore = MutableStateFlow<PendingBackupRestore?>(null)
+    private val _portalShareDialog = MutableStateFlow<PortalShareDialogState?>(null)
+    private val _portalMarketDialog = MutableStateFlow<PortalMarketDialogState?>(null)
 
     /** 刚加入或导入的脚本文件夹名，画面滚到它之后呼叫 [consumeAddedScript]。 */
     private val _addedScriptId = MutableStateFlow<String?>(null)
@@ -179,22 +193,41 @@ class ScriptsViewModel @Inject constructor(
         scripts to orgFilter
     }
 
+    private data class PortalBundle(
+        val baseUrl: String,
+        val shareDialog: PortalShareDialogState?,
+        val marketDialog: PortalMarketDialogState?,
+    )
+
+    private val portalState = combine(
+        appSettings.portalBaseUrl,
+        _portalShareDialog,
+        _portalMarketDialog,
+    ) { baseUrl, share, market ->
+        PortalBundle(baseUrl, share, market?.copy(portalBaseUrl = baseUrl))
+    }
+
     private data class DialogBundle(
         val conflict: PendingConflict?,
         val examples: List<BundledExamples.Example>?,
         val subscriptions: SubscriptionBundle,
         val isBackupBusy: Boolean,
         val pendingBackupRestore: PendingBackupRestore?,
+        val portal: PortalBundle,
     )
+
+    private val backupState = combine(_isBackupBusy, _pendingBackupRestore) { busy, restore ->
+        busy to restore
+    }
 
     private val dialogState = combine(
         _importConflict,
         _examples,
         subscriptionState,
-        _isBackupBusy,
-        _pendingBackupRestore,
-    ) { pending, examples, subs, backupBusy, backupRestore ->
-        DialogBundle(pending, examples, subs, backupBusy, backupRestore)
+        backupState,
+        portalState,
+    ) { pending, examples, subs, (backupBusy, backupRestore), portal ->
+        DialogBundle(pending, examples, subs, backupBusy, backupRestore, portal)
     }
 
     val uiState: StateFlow<ScriptsUiState> = combine(
@@ -240,6 +273,9 @@ class ScriptsViewModel @Inject constructor(
             isBackupBusy = dialogs.isBackupBusy,
             pendingBackupRestore = dialogs.pendingBackupRestore,
             rollbackSnapshots = subTriple.rollbackSnapshots,
+            portalBaseUrl = dialogs.portal.baseUrl,
+            portalShareDialog = dialogs.portal.shareDialog,
+            portalMarketDialog = dialogs.portal.marketDialog,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -700,6 +736,343 @@ class ScriptsViewModel @Inject constructor(
         val pending = _pendingBackupRestore.value ?: return
         _pendingBackupRestore.value = null
         pending.stagedFile.delete()
+    }
+
+    // ----------------- 资源站 (hwsawf.asia) 与分享码下载 -----------------
+
+    fun openShareCodeDialog(initialInput: String = "") {
+        _portalShareDialog.value = PortalShareDialogState(inputCode = initialInput)
+    }
+
+    fun updateShareCodeInput(input: String) {
+        val cur = _portalShareDialog.value ?: PortalShareDialogState()
+        _portalShareDialog.value = cur.copy(inputCode = input, error = null)
+    }
+
+    fun dismissShareCodeDialog() {
+        val cur = _portalShareDialog.value
+        if (cur?.isDownloading == true) return
+        _portalShareDialog.value = null
+    }
+
+    fun lookupShareCode(rawInput: String) {
+        val cur = _portalShareDialog.value ?: PortalShareDialogState(inputCode = rawInput)
+        if (cur.isLookingUp || cur.isDownloading) return
+        viewModelScope.launch {
+            _portalShareDialog.value = cur.copy(
+                inputCode = rawInput,
+                isLookingUp = true,
+                resolvedItem = null,
+                error = null,
+            )
+            when (val res = portalRepository.lookupShareCode(rawInput)) {
+                is PortalShareLookupResult.Found -> {
+                    _portalShareDialog.value = _portalShareDialog.value?.copy(
+                        isLookingUp = false,
+                        resolvedItem = res.item,
+                        error = null,
+                    )
+                }
+                PortalShareLookupResult.NotFound -> {
+                    _portalShareDialog.value = _portalShareDialog.value?.copy(
+                        isLookingUp = false,
+                        error = "未找到该分享码对应的脚本或扩展插件，请核对编号后重试",
+                    )
+                }
+                is PortalShareLookupResult.Expired -> {
+                    _portalShareDialog.value = _portalShareDialog.value?.copy(
+                        isLookingUp = false,
+                        error = res.message,
+                    )
+                }
+                is PortalShareLookupResult.LimitReached -> {
+                    _portalShareDialog.value = _portalShareDialog.value?.copy(
+                        isLookingUp = false,
+                        error = res.message,
+                    )
+                }
+                is PortalShareLookupResult.Failed -> {
+                    _portalShareDialog.value = _portalShareDialog.value?.copy(
+                        isLookingUp = false,
+                        error = res.reason,
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadShareItem(item: PortalShareItem) {
+        val cur = _portalShareDialog.value ?: return
+        if (cur.isDownloading) return
+        viewModelScope.launch {
+            _portalShareDialog.value = cur.copy(isDownloading = true, error = null)
+            val tmpFile = File(context.cacheDir, "portal-share-${UUID.randomUUID()}.bin")
+            try {
+                val dl = portalRepository.downloadVerifiedToFile(
+                    url = item.downloadUrl,
+                    destFile = tmpFile,
+                    expectedSha256 = item.sha256,
+                )
+                val downloaded = dl.getOrElse { err ->
+                    _portalShareDialog.value = _portalShareDialog.value?.copy(
+                        isDownloading = false,
+                        error = err.message ?: "下载失败",
+                    )
+                    return@launch
+                }
+                if (item.isExtension) {
+                    val installed = installExtensionFile(downloaded, item.name, item.downloadUrl)
+                    installed.fold(
+                        onSuccess = { comp ->
+                            _portalShareDialog.value = null
+                            _message.value = "已通过分享码 ${item.shareCode} 安装扩展插件「${comp.name}」"
+                        },
+                        onFailure = { err ->
+                            _portalShareDialog.value = _portalShareDialog.value?.copy(
+                                isDownloading = false,
+                                error = "安装扩展插件失败：${err.message ?: "未知错误"}",
+                            )
+                        },
+                    )
+                } else {
+                    val result = installDownloadedScriptFile(downloaded, item.name)
+                    _portalShareDialog.value = null
+                    applyImportResult(result, isExample = false)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Timber.w(t, "downloadShareItem(%s) failed", item.shareCode)
+                _portalShareDialog.value = _portalShareDialog.value?.copy(
+                    isDownloading = false,
+                    error = "下载导入失败：${t.message ?: "未知错误"}",
+                )
+            } finally {
+                tmpFile.delete()
+            }
+        }
+    }
+
+    fun openPortalMarket() {
+        val existing = _portalMarketDialog.value
+        if (existing == null) {
+            _portalMarketDialog.value = PortalMarketDialogState(
+                portalBaseUrl = appSettings.portalBaseUrl.value,
+                isLoading = true,
+            )
+        }
+        refreshPortalMarket()
+    }
+
+    fun dismissPortalMarket() {
+        if (_portalMarketDialog.value?.busyItemKey != null) return
+        _portalMarketDialog.value = null
+    }
+
+    fun searchPortalMarket(query: String) {
+        val cur = _portalMarketDialog.value ?: PortalMarketDialogState(portalBaseUrl = appSettings.portalBaseUrl.value)
+        _portalMarketDialog.value = cur.copy(searchQuery = query)
+        refreshPortalMarket(queryOverride = query)
+    }
+
+    fun updatePortalBaseUrl(newUrl: String) {
+        appSettings.setPortalBaseUrl(newUrl)
+        _message.value = "资源站地址已更新为 ${appSettings.portalBaseUrl.value}"
+        refreshPortalMarket()
+    }
+
+    fun refreshPortalMarket(queryOverride: String? = null) {
+        val cur = _portalMarketDialog.value ?: PortalMarketDialogState(portalBaseUrl = appSettings.portalBaseUrl.value)
+        val q = queryOverride ?: cur.searchQuery
+        viewModelScope.launch {
+            _portalMarketDialog.value = cur.copy(
+                portalBaseUrl = appSettings.portalBaseUrl.value,
+                searchQuery = q,
+                isLoading = true,
+                error = null,
+            )
+            val scriptsRes = portalRepository.fetchScripts(query = q, platform = "android")
+            val extsRes = portalRepository.fetchExtensions(query = q)
+            val errMsg = buildList {
+                scriptsRes.exceptionOrNull()?.let { add(it.message ?: "加载脚本库失败") }
+                extsRes.exceptionOrNull()?.let { add(it.message ?: "加载扩展插件失败") }
+            }.joinToString("；").takeIf { it.isNotEmpty() }
+            _portalMarketDialog.value = _portalMarketDialog.value?.copy(
+                portalBaseUrl = appSettings.portalBaseUrl.value,
+                isLoading = false,
+                scripts = scriptsRes.getOrElse { _portalMarketDialog.value?.scripts.orEmpty() },
+                extensions = extsRes.getOrElse { _portalMarketDialog.value?.extensions.orEmpty() },
+                error = errMsg,
+            )
+        }
+    }
+
+    fun downloadPortalScript(item: PortalScriptItem) {
+        val cur = _portalMarketDialog.value ?: return
+        if (cur.busyItemKey != null) return
+        val key = "script:${item.id}"
+        viewModelScope.launch {
+            _portalMarketDialog.value = cur.copy(busyItemKey = key, error = null)
+            val tmpFile = File(context.cacheDir, "portal-script-${UUID.randomUUID()}.bin")
+            try {
+                val dl = portalRepository.downloadVerifiedToFile(
+                    url = item.downloadUrl,
+                    destFile = tmpFile,
+                    expectedSha256 = item.sha256,
+                )
+                val downloaded = dl.getOrElse { err ->
+                    _portalMarketDialog.value = _portalMarketDialog.value?.copy(
+                        busyItemKey = null,
+                        error = err.message ?: "下载脚本失败",
+                    )
+                    return@launch
+                }
+                val result = installDownloadedScriptFile(downloaded, item.name)
+                _portalMarketDialog.value = _portalMarketDialog.value?.copy(busyItemKey = null)
+                applyImportResult(result, isExample = false)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Timber.w(t, "downloadPortalScript(%d) failed", item.id)
+                _portalMarketDialog.value = _portalMarketDialog.value?.copy(
+                    busyItemKey = null,
+                    error = "导入脚本失败：${t.message ?: "未知错误"}",
+                )
+            } finally {
+                tmpFile.delete()
+            }
+        }
+    }
+
+    fun subscribePortalScript(item: PortalScriptItem) {
+        _portalMarketDialog.value = null
+        importFromUrl(
+            url = item.downloadUrl,
+            saveAsSubscription = true,
+            subscriptionName = "${item.name} (${appSettings.portalBaseUrl.value.removePrefix("https://").removePrefix("http://")})",
+        )
+    }
+
+    fun subscribePortalFeed() {
+        val feedUrl = portalRepository.portalScriptsFeedUrl()
+        _portalMarketDialog.value = null
+        importFromUrl(
+            url = feedUrl,
+            saveAsSubscription = true,
+            subscriptionName = "资源站脚本库 (${appSettings.portalBaseUrl.value.removePrefix("https://").removePrefix("http://")})",
+        )
+    }
+
+    fun downloadPortalExtension(item: PortalExtensionItem) {
+        val cur = _portalMarketDialog.value ?: return
+        if (cur.busyItemKey != null) return
+        val key = "ext:${item.slug}"
+        viewModelScope.launch {
+            _portalMarketDialog.value = cur.copy(busyItemKey = key, error = null)
+            val tmpFile = File(context.cacheDir, "portal-ext-${UUID.randomUUID()}.bin")
+            try {
+                val dl = portalRepository.downloadVerifiedToFile(
+                    url = item.downloadUrl,
+                    destFile = tmpFile,
+                    expectedSha256 = item.sha256,
+                )
+                val downloaded = dl.getOrElse { err ->
+                    _portalMarketDialog.value = _portalMarketDialog.value?.copy(
+                        busyItemKey = null,
+                        error = err.message ?: "下载插件失败",
+                    )
+                    return@launch
+                }
+                val installed = installExtensionFile(downloaded, item.filename.ifBlank { item.name }, item.downloadUrl)
+                _portalMarketDialog.value = _portalMarketDialog.value?.copy(busyItemKey = null)
+                installed.fold(
+                    onSuccess = { comp ->
+                        _message.value = "已下载并安装扩展插件「${comp.name}」（${comp.fileCount} 个文件）"
+                    },
+                    onFailure = { err ->
+                        _portalMarketDialog.value = _portalMarketDialog.value?.copy(
+                            error = "安装扩展插件失败：${err.message ?: "未知错误"}",
+                        )
+                    },
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Timber.w(t, "downloadPortalExtension(%s) failed", item.slug)
+                _portalMarketDialog.value = _portalMarketDialog.value?.copy(
+                    busyItemKey = null,
+                    error = "安装扩展插件失败：${t.message ?: "未知错误"}",
+                )
+            } finally {
+                tmpFile.delete()
+            }
+        }
+    }
+
+    private suspend fun installDownloadedScriptFile(file: File, displayName: String): ScriptArchive.ImportResult =
+        withContext(Dispatchers.IO) {
+            if (isZipArchive(file)) {
+                file.inputStream().use { input ->
+                    ScriptArchive.import(input, store.root, suggestedName = displayName)
+                }
+            } else {
+                // 兼容单文件 .lua 脚本直接导入：先执行静态语法预检再打包为标准脚本目录
+                val source = file.readText(Charsets.UTF_8)
+                val check = LuaSyntaxChecker.checkSource(source, "main.lua")
+                if (check is com.xaxaxax.moonclicker.script.LuaSyntaxResult.Invalid) {
+                    val issue = check.firstError
+                    val detail = "第 ${issue.line} 行：${issue.message}"
+                    return@withContext ScriptArchive.ImportResult.Failed("Lua 语法预检未通过（$detail）")
+                }
+                val safeFolder = sanitizeImportDisplayName(displayName.substringBeforeLast('.'))
+                val targetDir = uniqueScriptDir(safeFolder)
+                targetDir.mkdirs()
+                File(targetDir, "main.lua").writeText(source, Charsets.UTF_8)
+                ScriptArchive.ImportResult.Imported(targetDir)
+            }
+        }
+
+    private suspend fun installExtensionFile(file: File, suggestedName: String, sourceUrl: String) =
+        withContext(Dispatchers.IO) {
+            if (isZipArchive(file)) {
+                file.inputStream().use { input ->
+                    customComponentManager.importFromZip(
+                        input = input,
+                        suggestedName = suggestedName,
+                        sourceType = "PORTAL",
+                        sourceUrl = sourceUrl,
+                    )
+                }
+            } else {
+                file.inputStream().use { input ->
+                    customComponentManager.importSingleFile(
+                        input = input,
+                        fileName = suggestedName,
+                        sourceType = "PORTAL",
+                        sourceUrl = sourceUrl,
+                    )
+                }
+            }
+        }
+
+    private fun isZipArchive(file: File): Boolean {
+        if (!file.isFile || file.length() < 4L) return false
+        return runCatching {
+            file.inputStream().use { inp ->
+                val sig = ByteArray(4)
+                inp.read(sig) == 4 && sig[0] == 0x50.toByte() && sig[1] == 0x4B.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun uniqueScriptDir(baseName: String): File {
+        var candidate = File(store.root, baseName)
+        var index = 2
+        while (candidate.exists()) {
+            candidate = File(store.root, "${baseName}_$index")
+            index++
+        }
+        return candidate
     }
 
     override fun onCleared() {

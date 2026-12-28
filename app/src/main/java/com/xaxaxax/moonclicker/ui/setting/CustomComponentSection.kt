@@ -72,6 +72,16 @@ import com.xaxaxax.moonclicker.core.ComponentOpState
 import com.xaxaxax.moonclicker.core.CustomComponent
 import com.xaxaxax.moonclicker.core.CustomComponentManager
 import com.xaxaxax.moonclicker.core.DownloadMirrorMode
+import com.xaxaxax.moonclicker.portal.PortalExtensionItem
+import com.xaxaxax.moonclicker.portal.PortalRepository
+import com.xaxaxax.moonclicker.portal.PortalShareItem
+import com.xaxaxax.moonclicker.portal.PortalShareLookupResult
+import com.xaxaxax.moonclicker.ui.scripts.PortalMarketDialog
+import com.xaxaxax.moonclicker.ui.scripts.PortalMarketDialogState
+import com.xaxaxax.moonclicker.ui.scripts.PortalShareCodeDialog
+import com.xaxaxax.moonclicker.ui.scripts.PortalShareDialogState
+import java.io.File
+import java.util.UUID
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +100,9 @@ data class CustomComponentUiState(
     val rootDirPath: String = "",
     val components: List<CustomComponent> = emptyList(),
     val opState: ComponentOpState = ComponentOpState.Idle,
+    val portalBaseUrl: String = PortalRepository.DEFAULT_PORTAL_BASE_URL,
+    val portalMarketDialog: PortalMarketDialogState? = null,
+    val portalShareDialog: PortalShareDialogState? = null,
 )
 
 @HiltViewModel
@@ -97,21 +110,37 @@ class CustomComponentViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val appSettings: AppSettings,
     private val manager: CustomComponentManager,
+    private val portalRepository: PortalRepository,
 ) : ViewModel() {
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    private val _portalMarketDialog = MutableStateFlow<PortalMarketDialogState?>(null)
+    private val _portalShareDialog = MutableStateFlow<PortalShareDialogState?>(null)
+
+    private val portalBundle = combine(
+        appSettings.portalBaseUrl,
+        _portalMarketDialog,
+        _portalShareDialog,
+    ) { baseUrl, market, share ->
+        Triple(baseUrl, market?.copy(portalBaseUrl = baseUrl), share)
+    }
+
     val uiState: StateFlow<CustomComponentUiState> = combine(
         appSettings.componentMirrorMode,
         manager.components,
         manager.opState,
-    ) { mode, list, op ->
+        portalBundle,
+    ) { mode, list, op, (baseUrl, market, share) ->
         CustomComponentUiState(
             mirrorMode = mode,
             rootDirPath = manager.rootDir.absolutePath,
             components = list,
             opState = op,
+            portalBaseUrl = baseUrl,
+            portalMarketDialog = market,
+            portalShareDialog = share,
         )
     }.stateIn(
         viewModelScope,
@@ -188,6 +217,180 @@ class CustomComponentViewModel @Inject constructor(
     fun consumeMessage() {
         _message.value = null
     }
+
+    fun openPortalExtensions() {
+        if (_portalMarketDialog.value == null) {
+            _portalMarketDialog.value = PortalMarketDialogState(
+                portalBaseUrl = appSettings.portalBaseUrl.value,
+                isLoading = true,
+            )
+        }
+        refreshPortalExtensions()
+    }
+
+    fun dismissPortalExtensions() {
+        if (_portalMarketDialog.value?.busyItemKey != null) return
+        _portalMarketDialog.value = null
+    }
+
+    fun searchPortalExtensions(query: String) {
+        val cur = _portalMarketDialog.value ?: PortalMarketDialogState(portalBaseUrl = appSettings.portalBaseUrl.value)
+        _portalMarketDialog.value = cur.copy(searchQuery = query)
+        refreshPortalExtensions(queryOverride = query)
+    }
+
+    fun updatePortalBaseUrl(url: String) {
+        appSettings.setPortalBaseUrl(url)
+        _message.value = "资源站地址已更新为 ${appSettings.portalBaseUrl.value}"
+        refreshPortalExtensions()
+    }
+
+    fun refreshPortalExtensions(queryOverride: String? = null) {
+        val cur = _portalMarketDialog.value ?: PortalMarketDialogState(portalBaseUrl = appSettings.portalBaseUrl.value)
+        val q = queryOverride ?: cur.searchQuery
+        viewModelScope.launch {
+            _portalMarketDialog.value = cur.copy(
+                portalBaseUrl = appSettings.portalBaseUrl.value,
+                searchQuery = q,
+                isLoading = true,
+                error = null,
+            )
+            val extsRes = portalRepository.fetchExtensions(query = q)
+            _portalMarketDialog.value = _portalMarketDialog.value?.copy(
+                isLoading = false,
+                extensions = extsRes.getOrElse { _portalMarketDialog.value?.extensions.orEmpty() },
+                error = extsRes.exceptionOrNull()?.message,
+            )
+        }
+    }
+
+    fun downloadPortalExtension(item: PortalExtensionItem) {
+        val cur = _portalMarketDialog.value ?: return
+        if (cur.busyItemKey != null) return
+        val key = "ext:${item.slug}"
+        viewModelScope.launch {
+            _portalMarketDialog.value = cur.copy(busyItemKey = key, error = null)
+            val tmpFile = File(context.cacheDir, "portal-ext-${UUID.randomUUID()}.bin")
+            try {
+                val dl = portalRepository.downloadVerifiedToFile(
+                    url = item.downloadUrl,
+                    destFile = tmpFile,
+                    expectedSha256 = item.sha256,
+                )
+                val downloaded = dl.getOrElse { err ->
+                    _portalMarketDialog.value = _portalMarketDialog.value?.copy(
+                        busyItemKey = null,
+                        error = err.message ?: "下载失败",
+                    )
+                    return@launch
+                }
+                val installed = installDownloadedExtension(downloaded, item.filename.ifBlank { item.name }, item.downloadUrl)
+                _portalMarketDialog.value = _portalMarketDialog.value?.copy(busyItemKey = null)
+                installed.fold(
+                    onSuccess = { comp ->
+                        _message.value = "已安装扩展插件「${comp.name}」（${comp.fileCount} 个文件）"
+                    },
+                    onFailure = { err ->
+                        _portalMarketDialog.value = _portalMarketDialog.value?.copy(
+                            error = "安装失败：${err.message ?: "未知错误"}",
+                        )
+                    },
+                )
+            } finally {
+                tmpFile.delete()
+            }
+        }
+    }
+
+    fun openShareCodeDialog() {
+        _portalShareDialog.value = PortalShareDialogState()
+    }
+
+    fun updateShareCodeInput(input: String) {
+        val cur = _portalShareDialog.value ?: PortalShareDialogState()
+        _portalShareDialog.value = cur.copy(inputCode = input, error = null)
+    }
+
+    fun dismissShareCodeDialog() {
+        if (_portalShareDialog.value?.isDownloading == true) return
+        _portalShareDialog.value = null
+    }
+
+    fun lookupShareCode(rawInput: String) {
+        val cur = _portalShareDialog.value ?: PortalShareDialogState(inputCode = rawInput)
+        if (cur.isLookingUp || cur.isDownloading) return
+        viewModelScope.launch {
+            _portalShareDialog.value = cur.copy(inputCode = rawInput, isLookingUp = true, resolvedItem = null, error = null)
+            when (val res = portalRepository.lookupShareCode(rawInput)) {
+                is PortalShareLookupResult.Found -> {
+                    _portalShareDialog.value = _portalShareDialog.value?.copy(
+                        isLookingUp = false,
+                        resolvedItem = res.item,
+                        error = if (!res.item.isExtension) "提示：该分享码对应的是脚本资源，请前往「脚本」页输入分享码导入" else null,
+                    )
+                }
+                PortalShareLookupResult.NotFound -> {
+                    _portalShareDialog.value = _portalShareDialog.value?.copy(isLookingUp = false, error = "未找到该分享码对应的资源")
+                }
+                is PortalShareLookupResult.Expired -> {
+                    _portalShareDialog.value = _portalShareDialog.value?.copy(isLookingUp = false, error = res.message)
+                }
+                is PortalShareLookupResult.LimitReached -> {
+                    _portalShareDialog.value = _portalShareDialog.value?.copy(isLookingUp = false, error = res.message)
+                }
+                is PortalShareLookupResult.Failed -> {
+                    _portalShareDialog.value = _portalShareDialog.value?.copy(isLookingUp = false, error = res.reason)
+                }
+            }
+        }
+    }
+
+    fun downloadShareExtension(item: PortalShareItem) {
+        if (!item.isExtension) {
+            _message.value = "该分享码为脚本，请到「脚本」页面输入分享码导入"
+            return
+        }
+        val cur = _portalShareDialog.value ?: return
+        if (cur.isDownloading) return
+        viewModelScope.launch {
+            _portalShareDialog.value = cur.copy(isDownloading = true, error = null)
+            val tmpFile = File(context.cacheDir, "portal-share-ext-${UUID.randomUUID()}.bin")
+            try {
+                val dl = portalRepository.downloadVerifiedToFile(item.downloadUrl, tmpFile, item.sha256)
+                val downloaded = dl.getOrElse { err ->
+                    _portalShareDialog.value = _portalShareDialog.value?.copy(isDownloading = false, error = err.message ?: "下载失败")
+                    return@launch
+                }
+                val installed = installDownloadedExtension(downloaded, item.name, item.downloadUrl)
+                installed.fold(
+                    onSuccess = { comp ->
+                        _portalShareDialog.value = null
+                        _message.value = "已通过分享码 ${item.shareCode} 安装插件「${comp.name}」"
+                    },
+                    onFailure = { err ->
+                        _portalShareDialog.value = _portalShareDialog.value?.copy(isDownloading = false, error = "安装失败：${err.message ?: "未知错误"}")
+                    },
+                )
+            } finally {
+                tmpFile.delete()
+            }
+        }
+    }
+
+    private suspend fun installDownloadedExtension(file: File, suggestedName: String, sourceUrl: String) =
+        withContext(Dispatchers.IO) {
+            val isZip = file.length() >= 4L && runCatching {
+                file.inputStream().use { inp ->
+                    val sig = ByteArray(4)
+                    inp.read(sig) == 4 && sig[0] == 0x50.toByte() && sig[1] == 0x4B.toByte()
+                }
+            }.getOrDefault(false)
+            if (isZip) {
+                file.inputStream().use { manager.importFromZip(it, suggestedName, sourceType = "PORTAL", sourceUrl = sourceUrl) }
+            } else {
+                file.inputStream().use { manager.importSingleFile(it, suggestedName, sourceType = "PORTAL", sourceUrl = sourceUrl) }
+            }
+        }
 
     private fun resolveDisplayName(uri: Uri): String? {
         return runCatching {
@@ -441,6 +644,23 @@ fun CustomComponentSection(
                     onDismissRequest = { showImportMenu = false },
                 ) {
                     DropdownMenuItem(
+                        text = { Text("从资源站下载 (${state.portalBaseUrl.removePrefix("https://").removePrefix("http://")})") },
+                        enabled = !isBusy,
+                        onClick = {
+                            showImportMenu = false
+                            viewModel.openPortalExtensions()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("输入分享码导入插件") },
+                        enabled = !isBusy,
+                        onClick = {
+                            showImportMenu = false
+                            viewModel.openShareCodeDialog()
+                        },
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
                         text = { Text("ZIP 压缩包导入") },
                         enabled = !isBusy,
                         onClick = {
@@ -582,6 +802,35 @@ fun CustomComponentSection(
                 }
             }
         }
+    }
+
+    state.portalMarketDialog?.let { marketState ->
+        PortalMarketDialog(
+            state = marketState,
+            initialTab = 1,
+            onSearch = viewModel::searchPortalExtensions,
+            onRefresh = { viewModel.refreshPortalExtensions() },
+            onUpdateBaseUrl = viewModel::updatePortalBaseUrl,
+            onOpenShareCode = {
+                viewModel.dismissPortalExtensions()
+                viewModel.openShareCodeDialog()
+            },
+            onDownloadScript = { _ -> },
+            onSubscribeScript = { _ -> },
+            onSubscribeFeed = { },
+            onDownloadExtension = viewModel::downloadPortalExtension,
+            onDismiss = viewModel::dismissPortalExtensions,
+        )
+    }
+    state.portalShareDialog?.let { shareState ->
+        PortalShareCodeDialog(
+            portalBaseUrl = state.portalBaseUrl,
+            state = shareState,
+            onInputChange = viewModel::updateShareCodeInput,
+            onLookup = viewModel::lookupShareCode,
+            onDownload = viewModel::downloadShareExtension,
+            onDismiss = viewModel::dismissShareCodeDialog,
+        )
     }
 
     if (showUrlImportDialog) {

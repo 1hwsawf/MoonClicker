@@ -40,6 +40,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
@@ -94,6 +96,9 @@ import com.xaxaxax.moonclicker.script.ScriptOrganizationEntry
 import com.xaxaxax.moonclicker.script.ScriptSessionState
 import com.xaxaxax.moonclicker.script.RemoteZipItem
 import com.xaxaxax.moonclicker.script.ScriptRollbackSnapshot
+import com.xaxaxax.moonclicker.portal.PortalExtensionItem
+import com.xaxaxax.moonclicker.portal.PortalScriptItem
+import com.xaxaxax.moonclicker.portal.PortalShareItem
 import com.xaxaxax.moonclicker.script.ScriptSubscription
 import com.xaxaxax.moonclicker.ui.component.ShizukuSetupDialog
 import com.xaxaxax.moonclicker.ui.component.ShizukuStatusBar
@@ -179,6 +184,20 @@ fun ScriptsScreen(
         },
         onConfirmRestoreBackup = viewModel::confirmRestoreBackup,
         onDismissRestoreBackup = viewModel::dismissRestoreBackup,
+        onOpenShareCode = { viewModel.openShareCodeDialog() },
+        onShareCodeInputChange = viewModel::updateShareCodeInput,
+        onLookupShareCode = viewModel::lookupShareCode,
+        onDownloadShareItem = viewModel::downloadShareItem,
+        onDismissShareCode = viewModel::dismissShareCodeDialog,
+        onOpenPortalMarket = viewModel::openPortalMarket,
+        onSearchPortalMarket = viewModel::searchPortalMarket,
+        onRefreshPortalMarket = { viewModel.refreshPortalMarket() },
+        onUpdatePortalBaseUrl = viewModel::updatePortalBaseUrl,
+        onDownloadPortalScript = viewModel::downloadPortalScript,
+        onSubscribePortalScript = viewModel::subscribePortalScript,
+        onSubscribePortalFeed = viewModel::subscribePortalFeed,
+        onDownloadPortalExtension = viewModel::downloadPortalExtension,
+        onDismissPortalMarket = viewModel::dismissPortalMarket,
     )
 }
 
@@ -216,6 +235,20 @@ fun ScriptsScreenContent(
     onImportFullBackup: () -> Unit = {},
     onConfirmRestoreBackup: (BackupImportMode) -> Unit = {},
     onDismissRestoreBackup: () -> Unit = {},
+    onOpenShareCode: () -> Unit = {},
+    onShareCodeInputChange: (String) -> Unit = {},
+    onLookupShareCode: (String) -> Unit = {},
+    onDownloadShareItem: (PortalShareItem) -> Unit = {},
+    onDismissShareCode: () -> Unit = {},
+    onOpenPortalMarket: () -> Unit = {},
+    onSearchPortalMarket: (String) -> Unit = {},
+    onRefreshPortalMarket: () -> Unit = {},
+    onUpdatePortalBaseUrl: (String) -> Unit = {},
+    onDownloadPortalScript: (PortalScriptItem) -> Unit = {},
+    onSubscribePortalScript: (PortalScriptItem) -> Unit = {},
+    onSubscribePortalFeed: () -> Unit = {},
+    onDownloadPortalExtension: (PortalExtensionItem) -> Unit = {},
+    onDismissPortalMarket: () -> Unit = {},
 ) {
     uiState.importConflict?.let { conflict ->
         ImportConflictDialog(
@@ -242,6 +275,34 @@ fun ScriptsScreenContent(
             onMerge = { onConfirmRestoreBackup(BackupImportMode.MERGE_SKIP_EXISTING) },
             onOverwrite = { onConfirmRestoreBackup(BackupImportMode.OVERWRITE_EXISTING) },
             onDismiss = onDismissRestoreBackup,
+        )
+    }
+    uiState.portalShareDialog?.let { shareState ->
+        PortalShareCodeDialog(
+            portalBaseUrl = uiState.portalBaseUrl,
+            state = shareState,
+            onInputChange = onShareCodeInputChange,
+            onLookup = onLookupShareCode,
+            onDownload = onDownloadShareItem,
+            onDismiss = onDismissShareCode,
+        )
+    }
+    uiState.portalMarketDialog?.let { marketState ->
+        PortalMarketDialog(
+            state = marketState,
+            initialTab = 0,
+            onSearch = onSearchPortalMarket,
+            onRefresh = onRefreshPortalMarket,
+            onUpdateBaseUrl = onUpdatePortalBaseUrl,
+            onOpenShareCode = {
+                onDismissPortalMarket()
+                onOpenShareCode()
+            },
+            onDownloadScript = onDownloadPortalScript,
+            onSubscribeScript = onSubscribePortalScript,
+            onSubscribeFeed = onSubscribePortalFeed,
+            onDownloadExtension = onDownloadPortalExtension,
+            onDismiss = onDismissPortalMarket,
         )
     }
 
@@ -334,6 +395,18 @@ fun ScriptsScreenContent(
                             )
                         }
                     }
+                    IconButton(onClick = onOpenPortalMarket) {
+                        Icon(
+                            Icons.Default.Storefront,
+                            contentDescription = "资源站下载",
+                        )
+                    }
+                    IconButton(onClick = onOpenShareCode) {
+                        Icon(
+                            Icons.Default.Share,
+                            contentDescription = "分享码下载",
+                        )
+                    }
                     IconButton(onClick = { showSubscriptionsDialog = true }) {
                         Icon(
                             Icons.Default.CloudDownload,
@@ -355,6 +428,21 @@ fun ScriptsScreenContent(
                     Icon(Icons.Default.Add, contentDescription = stringResource(R.string.scripts_add))
                 }
                 DropdownMenu(expanded = addMenuOpen, onDismissRequest = { addMenuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("输入分享码下载") },
+                        onClick = {
+                            addMenuOpen = false
+                            onOpenShareCode()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("从资源站下载 (脚本/插件)") },
+                        onClick = {
+                            addMenuOpen = false
+                            onOpenPortalMarket()
+                        },
+                    )
+                    HorizontalDivider()
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.scripts_import)) },
                         onClick = {

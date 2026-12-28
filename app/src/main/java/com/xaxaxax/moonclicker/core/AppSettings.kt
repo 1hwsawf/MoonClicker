@@ -6,6 +6,7 @@ import com.xaxaxax.moonclicker.TopLevelDestination
 import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.notification.GuardConfig
 import com.xaxaxax.moonclicker.overlay.VolumeKeyShortcutAction
+import com.xaxaxax.moonclicker.portal.PortalRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -406,6 +407,21 @@ class AppSettings @Inject constructor(
         _bootAutoStartScriptId.value = clean
     }
 
+    private val _portalBaseUrl = MutableStateFlow(
+        PortalRepository.normalizeBaseUrl(
+            prefs.getString(KEY_PORTAL_BASE_URL, PortalRepository.DEFAULT_PORTAL_BASE_URL),
+        ),
+    )
+
+    /** MoonClicker 自建资源站地址（默认 https://hwsawf.asia，用于在线脚本/插件下载与分享码解析）。 */
+    val portalBaseUrl: StateFlow<String> = _portalBaseUrl.asStateFlow()
+
+    fun setPortalBaseUrl(url: String) {
+        val normalized = PortalRepository.normalizeBaseUrl(url)
+        prefs.edit { putString(KEY_PORTAL_BASE_URL, normalized) }
+        _portalBaseUrl.value = normalized
+    }
+
     companion object {
         private const val PREFS_NAME = "moonclicker_settings"
         private const val KEY_AUTO_FULLSCREEN = "auto_open_fullscreen"
@@ -439,6 +455,7 @@ class AppSettings @Inject constructor(
         private const val KEY_BOOT_AUTO_START_ENABLED = "boot_auto_start_enabled"
         private const val KEY_BOOT_REQUIRE_NETWORK = "boot_require_network"
         private const val KEY_BOOT_AUTO_START_SCRIPT_ID = "boot_auto_start_script_id"
+        private const val KEY_PORTAL_BASE_URL = "portal_base_url"
 
         internal fun normalizeOcrThreads(threads: Int): Int =
             if (threads <= 0) 0 else threads.coerceIn(1, 16)
