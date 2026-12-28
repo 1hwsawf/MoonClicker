@@ -17,6 +17,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.io.File
@@ -93,7 +94,7 @@ class OcrManager @Inject constructor(
         appSettings.setOcrPreset(preset)
         val availability = OcrPreset.inspectAvailability(preset, installer.installedDir)
         _presetAvailability.value = availability
-        _reloadGeneration.value = _reloadGeneration.value + 1L
+        _reloadGeneration.update { it + 1L }
         if (availability.ready) {
             Timber.i(
                 "[OCR] preset hot-reloaded: preset=%s models=%s threads=%d dir=%s",
@@ -164,6 +165,7 @@ class OcrManager @Inject constructor(
                         return@launch
                     }
                     installer.download(urls)
+                    inspectPreset(activePreset)
                     if (installer.state.value is OcrPackState.Installed) calibrate()
                 } catch (e: CancellationException) {
                     throw e
@@ -177,6 +179,7 @@ class OcrManager @Inject constructor(
     /** 從本機 ZIP 檔側載安裝 OCR 套件，驗證雜湊通過後自動校準。 */
     suspend fun importFromZip(zipFile: File): Result<Unit> {
         installer.installFromZip(zipFile)
+        inspectPreset(activePreset)
         return when (val st = installer.state.value) {
             is OcrPackState.Installed -> {
                 recalibrate()
@@ -213,6 +216,7 @@ class OcrManager @Inject constructor(
                 installer.uninstall()
                 appSettings.setOcrCalibratedThreads(0)
                 _calibration.value = OcrCalibrationState.Idle
+                inspectPreset(activePreset)
             }.onFailure { err ->
                 Timber.w(err, "OcrManager: failed to uninstall OCR pack")
             }

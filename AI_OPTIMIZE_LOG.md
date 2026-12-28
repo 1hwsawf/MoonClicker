@@ -1565,3 +1565,8 @@
 - 实现单帧内存缓存（一帧多用）：Kotlin 侧新增 `SingleFrameCache`/`FrameBuffer`（零历史队列复用 ByteBuffer，直接按 `y * stride + x * 4` 取色/找色，分辨率/旋转变化与停止时自动解锁），C++ 侧同步落地 `VisionMatcher::getActiveFrame`、`keepFrame`、`captureFrame` 及 Lua API `screen.keep_frame(bool)` / `screen.capture()`。
 - 实现离线 ONNX Runtime OCR 两档预设与推理优化：新增 `OcrPreset`（`fast` 轻量默认 / `accurate` 高精度中文）热重载、严格缺失模型文件提示（禁止静默回退）、UI 档位切换与下载入口；落地 `OcrImagePreprocessor` 及 C++ `Ocr::recognizeWithOptions` / `ocr.recognize(x, y, w, h, opts)`（支持 `<32px` 单行跳过 det + 2x~3x 放大加 padding、`colors+tolerance`、`outline_color`、`binarize` 及标准 `[OCR]` 单行结构化日志）。
 - 新增 `SingleFrameBufferAndOcrOptTest` 5 项验收契约测试。
+
+## v1.1.165 (2026-12-29) — AUD-B69：单帧缓存/OCR预处理/资源站原子下载与帧率控制器边界加固
+- **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B69）
+- **【改动摘要】** 加固 `SingleFrameBuffer`（`Long` 防溢出 + `64MB` 预算、修复负 ROI 越界裁剪、锁内读与 `withActiveFrame` 防并发半帧撕裂、`parseHex` 拒符号串、对称 `clear()`）、`OcrImagePreprocessor`（`16M` 像素缩放预算与日志控制字符/非有限耗时清洗）、`OcrManager`（下载/导入/卸载后同步刷新 `presetAvailability` 与原子 `reloadGeneration`）、`PortalRepository`（`.tmp` 原子下载防覆盖损坏、`4KB` 有界错误流、拦截控制字符与危险协议）及 `AdaptiveFrameRateController`（静止帧饱和防溢出与回收 `Bitmap` 异常隔离）；新增 `VisionAndPortalHardeningTest` 5 项端到端契约测试。版本递增至 `1.1.165` (`VERSION_CODE=167`)。
+- **【修改文件】** `SingleFrameBuffer.kt`、`OcrImagePreprocessor.kt`、`OcrManager.kt`、`PortalRepository.kt`、`AdaptiveFrameRateController.kt`、`VisionAndPortalHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`

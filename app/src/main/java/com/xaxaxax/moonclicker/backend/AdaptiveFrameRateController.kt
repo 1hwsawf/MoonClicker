@@ -1,6 +1,7 @@
 package com.xaxaxax.moonclicker.backend
 
 import android.graphics.Bitmap
+import timber.log.Timber
 
 /**
  * 动态帧率自适应节流状态。
@@ -130,7 +131,7 @@ class AdaptiveFrameRateController(
                     lastFingerprint = fingerprint
                     consecutiveStaticFrames = 0
                 } else {
-                    consecutiveStaticFrames++
+                    if (consecutiveStaticFrames < Int.MAX_VALUE) consecutiveStaticFrames++
                 }
                 currentMode = FrameRateMode.MANUAL
                 currentIntervalMs = manual
@@ -153,7 +154,7 @@ class AdaptiveFrameRateController(
                 return safeBaseMs
             }
 
-            consecutiveStaticFrames++
+            if (consecutiveStaticFrames < Int.MAX_VALUE) consecutiveStaticFrames++
             val nextMode = computeModeForStaticCount(consecutiveStaticFrames)
             currentMode = nextMode
             val nextInterval = intervalForMode(nextMode)
@@ -214,23 +215,28 @@ class AdaptiveFrameRateController(
          * 若 Bitmap 已回收或尺寸非法返回 0L。
          */
         fun computeBitmapFingerprint(bitmap: Bitmap): Long {
-            if (bitmap.isRecycled) return 0L
-            val w = bitmap.width
-            val h = bitmap.height
-            if (w <= 0 || h <= 0) return 0L
-            val cols = 8.coerceAtMost(w)
-            val rows = 8.coerceAtMost(h)
-            var hash = FNV_OFFSET_BASIS
-            hash = mixInt(hash, w)
-            hash = mixInt(hash, h)
-            for (r in 0 until rows) {
-                val y = ((r + 0.5f) * h / rows).toInt().coerceIn(0, h - 1)
-                for (c in 0 until cols) {
-                    val x = ((c + 0.5f) * w / cols).toInt().coerceIn(0, w - 1)
-                    hash = mixInt(hash, bitmap.getPixel(x, y))
+            return runCatching {
+                if (bitmap.isRecycled) return 0L
+                val w = bitmap.width
+                val h = bitmap.height
+                if (w <= 0 || h <= 0) return 0L
+                val cols = 8.coerceAtMost(w)
+                val rows = 8.coerceAtMost(h)
+                var hash = FNV_OFFSET_BASIS
+                hash = mixInt(hash, w)
+                hash = mixInt(hash, h)
+                for (r in 0 until rows) {
+                    val y = ((r + 0.5f) * h / rows).toInt().coerceIn(0, h - 1)
+                    for (c in 0 until cols) {
+                        val x = ((c + 0.5f) * w / cols).toInt().coerceIn(0, w - 1)
+                        hash = mixInt(hash, bitmap.getPixel(x, y))
+                    }
                 }
+                hash
+            }.getOrElse { err ->
+                Timber.w(err, "AdaptiveFrameRateController: failed to sample bitmap fingerprint")
+                0L
             }
-            return hash
         }
 
         internal fun mixInt(currentHash: Long, value: Int): Long {

@@ -505,18 +505,23 @@ class PortalRepository internal constructor(
         expectedSha256: String? = null,
         maxBytes: Long = MAX_DOWNLOAD_BYTES,
     ): Result<File> = withContext(Dispatchers.IO) {
+        if (url.any { it.code < 0x20 || it.code == 0x7F }) {
+            return@withContext Result.failure(IllegalArgumentException("下载链接包含非法控制字符"))
+        }
         val cleanUrl = url.trim()
         if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
             return@withContext Result.failure(IllegalArgumentException("仅支持 HTTP/HTTPS 下载链接"))
         }
         val safeCap = maxBytes.coerceAtLeast(1024L)
-        destFile.parentFile?.mkdirs()
+        val parentDir = destFile.parentFile
+        parentDir?.mkdirs()
+        val tempFile = File(parentDir ?: File("."), "${destFile.name}.${System.nanoTime()}.tmp")
         try {
             val conn = openConnectionWithRedirects(cleanUrl)
             try {
                 val code = conn.responseCode
                 if (code !in 200..299) {
-                    val errText = runCatching { conn.errorStream?.bufferedReader()?.readText().orEmpty() }.getOrDefault("")
+                    val errText = runCatching { readBoundedUtf8(conn.errorStream, MAX_ERROR_BYTES) }.getOrDefault("")
                     val msg = extractErrorMessage(errText) ?: "HTTP $code"
                     return@withContext Result.failure(IOException("下载失败（$msg）"))
                 }
@@ -528,7 +533,7 @@ class PortalRepository internal constructor(
                 var total = 0L
                 val buf = ByteArray(16 * 1024)
                 conn.inputStream.use { input ->
-                    FileOutputStream(destFile).use { out ->
+                    FileOutputStream(tempFile).use { out ->
                         while (true) {
                             currentCoroutineContext().ensureActive()
                             val n = input.read(buf)
@@ -543,17 +548,24 @@ class PortalRepository internal constructor(
                     }
                 }
                 if (total <= 0L) {
-                    destFile.delete()
+                    tempFile.delete()
                     return@withContext Result.failure(IOException("下载的文件为空"))
                 }
                 val expected = expectedSha256?.trim()?.lowercase().orEmpty()
                 if (expected.length == 64 && expected.all { it in '0'..'9' || it in 'a'..'f' }) {
                     val actual = digest.digest().joinToString("") { "%02x".format(it) }
                     if (actual != expected) {
-                        destFile.delete()
+                        tempFile.delete()
                         logEvent("PORTAL_SHA_MISMATCH", "sha256 mismatch for $cleanUrl expected=$expected actual=$actual")
                         return@withContext Result.failure(SecurityException("文件 SHA-256 校验未通过，已中止导入"))
                     }
+                }
+                if (destFile.exists() && !destFile.delete()) {
+                    throw IOException("无法替换目标文件：${destFile.name}")
+                }
+                if (!tempFile.renameTo(destFile)) {
+                    tempFile.copyTo(destFile, overwrite = true)
+                    tempFile.delete()
                 }
                 logEvent("PORTAL_DOWNLOAD_OK", "downloaded $total bytes from $cleanUrl")
                 Result.success(destFile)
@@ -561,10 +573,10 @@ class PortalRepository internal constructor(
                 conn.disconnect()
             }
         } catch (ce: CancellationException) {
-            destFile.delete()
+            tempFile.delete()
             throw ce
         } catch (t: Throwable) {
-            destFile.delete()
+            tempFile.delete()
             Timber.w(t, "PortalRepository.downloadVerifiedToFile failed for %s", cleanUrl)
             logEvent("PORTAL_DOWNLOAD_ERR", "download failed for $cleanUrl: ${t.message ?: t.javaClass.simpleName}")
             Result.failure(t)
@@ -572,6 +584,7 @@ class PortalRepository internal constructor(
     }
 
     private suspend fun httpGetUtf8(url: String, maxBytes: Int): Pair<Int, String> {
+        val safeMax = maxBytes.coerceAtLeast(1)
         val conn = openConnectionWithRedirects(url)
         try {
             val code = conn.responseCode
@@ -585,7 +598,7 @@ class PortalRepository internal constructor(
                     currentCoroutineContext().ensureActive()
                     val n = input.read(buf)
                     if (n < 0) break
-                    val remaining = maxBytes - total
+                    val remaining = safeMax - total
                     if (remaining <= 0) break
                     val toWrite = minOf(n, remaining)
                     out.write(buf, 0, toWrite)
@@ -598,22 +611,49 @@ class PortalRepository internal constructor(
         }
     }
 
+    private fun readBoundedUtf8(stream: java.io.InputStream?, maxBytes: Int): String {
+        if (stream == null) return ""
+        val safeMax = maxBytes.coerceAtLeast(1)
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(minOf(4096, safeMax))
+        var total = 0
+        stream.use { input ->
+            while (total < safeMax) {
+                val toRead = minOf(buf.size, safeMax - total)
+                val n = input.read(buf, 0, toRead)
+                if (n < 0) break
+                out.write(buf, 0, n)
+                total += n
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
     private fun openConnectionWithRedirects(initialUrl: String): HttpURLConnection {
+        if (initialUrl.any { it.code < 0x20 || it.code == 0x7F }) {
+            throw IOException("请求地址包含非法控制字符")
+        }
+        val safeConnectMs = connectTimeoutMs.coerceIn(1_000, 120_000)
+        val safeReadMs = readTimeoutMs.coerceIn(1_000, 120_000)
         var current = initialUrl
         var redirects = 0
         while (redirects <= MAX_REDIRECTS) {
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = connectTimeoutMs
-                readTimeout = readTimeoutMs
+                connectTimeout = safeConnectMs
+                readTimeout = safeReadMs
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/json, */*")
                 setRequestProperty("User-Agent", USER_AGENT)
             }
             val code = conn.responseCode
             if (code in setOf(301, 302, 303, 307, 308)) {
-                val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+                val rawLoc = conn.getHeaderField("Location").orEmpty()
                 conn.disconnect()
+                if (rawLoc.any { it.code < 0x20 || it.code == 0x7F }) {
+                    throw IOException("重定向 Location 包含非法控制字符")
+                }
+                val loc = rawLoc.trim()
                 if (loc.isEmpty()) throw IOException("重定向缺少 Location 头")
                 current = URI(current).resolve(loc).toString()
                 if (!current.startsWith("http://", ignoreCase = true) && !current.startsWith("https://", ignoreCase = true)) {
@@ -684,6 +724,7 @@ class PortalRepository internal constructor(
         const val DEFAULT_PORTAL_BASE_URL = "https://hwsawf.asia"
         const val PORTAL_LOG_ID = "_system_portal"
         const val MAX_JSON_BYTES = 2 * 1024 * 1024
+        const val MAX_ERROR_BYTES = 4 * 1024
         const val MAX_DOWNLOAD_BYTES = 100L * 1024L * 1024L
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
         private const val DEFAULT_READ_TIMEOUT_MS = 20_000
@@ -734,11 +775,16 @@ class PortalRepository internal constructor(
         }
 
         internal fun resolveAbsoluteUrl(baseUrl: String, rawUrl: String): String {
+            val normalizedBase = normalizeBaseUrl(baseUrl)
+            if (rawUrl.any { it.code < 0x20 || it.code == 0x7F }) return normalizedBase
             val clean = rawUrl.trim()
+            if (clean.isEmpty()) return normalizedBase
             if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
                 return clean
             }
-            val normalizedBase = normalizeBaseUrl(baseUrl)
+            if (clean.contains("://") || clean.startsWith("javascript:", ignoreCase = true) || clean.startsWith("file:", ignoreCase = true)) {
+                return normalizedBase
+            }
             return if (clean.startsWith("/")) "$normalizedBase$clean" else "$normalizedBase/$clean"
         }
 

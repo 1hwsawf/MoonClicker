@@ -4,6 +4,7 @@ import com.xaxaxax.moonclicker.ocr.OcrPreset
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * `ocr.recognize(x, y, w, h, opts)` 可选预处理参数（向后兼容）。
@@ -45,6 +46,9 @@ object OcrImagePreprocessor {
     const val DEFAULT_SINGLE_LINE_PAD = 8
     const val DEFAULT_MULTI_LINE_PAD = 0
 
+    /** 预处理输出最大像素数预算（16M 像素 ≈ 64MB RGBA），防止超大 ROI 或高倍率缩放 OOM。 */
+    const val MAX_PREPROC_PIXELS: Long = 16_000_000L
+
     /**
      * 直接从单帧缓存 [frame] 按 (x, y, w, h) clamp 到画面边界并裁剪预处理，全程纯内存操作。
      */
@@ -64,9 +68,11 @@ object OcrImagePreprocessor {
         val cropW = x1 - x0
         val cropH = y1 - y0
         if (cropW <= 0 || cropH <= 0) return null
+        val cropPixels = cropW.toLong() * cropH.toLong()
+        if (cropPixels <= 0L || cropPixels > MAX_PREPROC_PIXELS) return null
 
         // 1. 从 FrameBuffer 直接裁剪 ROI 到紧凑 RGBA 数组（不拷贝整图）
-        val cropped = ByteArray(cropW * cropH * 4)
+        val cropped = ByteArray((cropPixels * 4L).toInt())
         val buf = frame.buffer
         for (row in 0 until cropH) {
             val srcOff = (y0 + row) * frame.stride + x0 * 4
@@ -95,25 +101,28 @@ object OcrImagePreprocessor {
             applyBinarizeInPlace(filtered)
         }
 
-        // 4. 单行小图（h < 32px）跳过 det，自动 2x~3x 放大并加 padding
+        // 4. 单行小图（h < 32px）跳过 det，自动 2x~3x 放大并加 padding；按像素预算动态钳制缩放防止 OOM
         val skipDet = cropH < SINGLE_LINE_HEIGHT_THRESHOLD
-        val scale = when {
+        val desiredScale = when {
             opts.scale != null && opts.scale.isFinite() && opts.scale > 0f -> opts.scale.coerceIn(0.5f, 6.0f)
             skipDet -> if (cropH < 18) 3.0f else 2.0f
             else -> 1.0f
         }
         val pad = if (skipDet) DEFAULT_SINGLE_LINE_PAD else DEFAULT_MULTI_LINE_PAD
+        val scale = clampScaleToBudget(cropW, cropH, pad, desiredScale)
 
         val scaledW = (cropW * scale).roundToInt().coerceAtLeast(1)
         val scaledH = (cropH * scale).roundToInt().coerceAtLeast(1)
+        val outW = scaledW + pad * 2
+        val outH = scaledH + pad * 2
+        if (outW.toLong() * outH.toLong() > MAX_PREPROC_PIXELS) return null
+
         val scaled = if (scale == 1.0f) {
             filtered
         } else {
             resizeBilinearRgba(filtered, cropW, cropH, scaledW, scaledH)
         }
 
-        val outW = scaledW + pad * 2
-        val outH = scaledH + pad * 2
         val padded = if (pad == 0) {
             scaled
         } else {
@@ -138,6 +147,14 @@ object OcrImagePreprocessor {
         )
     }
 
+    private fun clampScaleToBudget(cropW: Int, cropH: Int, pad: Int, desiredScale: Float): Float {
+        val estW = (cropW * desiredScale).roundToInt().coerceAtLeast(1).toLong() + pad * 2L
+        val estH = (cropH * desiredScale).roundToInt().coerceAtLeast(1).toLong() + pad * 2L
+        if (estW * estH <= MAX_PREPROC_PIXELS) return desiredScale
+        val maxScale = sqrt(MAX_PREPROC_PIXELS.toDouble() / (cropW.toDouble() * cropH.toDouble())).toFloat()
+        return desiredScale.coerceAtMost(maxScale.coerceAtLeast(0.5f))
+    }
+
     /** 将局部识别框坐标加上裁剪偏移还原为屏幕绝对坐标。 */
     fun restoreAbsoluteBox(localX: Int, localY: Int, cropX: Int, cropY: Int): PixelPoint =
         PixelPoint(localX + cropX, localY + cropY)
@@ -153,15 +170,19 @@ object OcrImagePreprocessor {
         boxes: Int,
         timeMs: Double,
     ): String {
+        val cleanEngine = engine.filter { it.code >= 0x20 && it.code != 0x7F && !it.isWhitespace() }
+            .ifEmpty { "unknown" }
+        val safeTime = if (timeMs.isFinite()) timeMs.coerceAtLeast(0.0) else 0.0
+        val safeBoxes = boxes.coerceAtLeast(0)
         val scaleStr = String.format(Locale.US, "%.2f", preproc.appliedScale)
-        val timeStr = String.format(Locale.US, "%.1f", timeMs.coerceAtLeast(0.0))
-        return "[OCR] engine=$engine preset=${preset.id} " +
+        val timeStr = String.format(Locale.US, "%.1f", safeTime)
+        return "[OCR] engine=$cleanEngine preset=${preset.id} " +
             "src=${preproc.srcWidth}x${preproc.srcHeight} " +
             "crop=(${preproc.cropX},${preproc.cropY},${preproc.cropW}x${preproc.cropH}) " +
             "preproc=${preproc.preprocWidth}x${preproc.preprocHeight} " +
             "scale=$scaleStr pad=${preproc.appliedPad} " +
             "frame_id=${preproc.frameId} reused=${preproc.reused} " +
-            "boxes=$boxes time=${timeStr}ms"
+            "boxes=$safeBoxes time=${timeStr}ms"
     }
 
     private fun colorMatches(r: Int, g: Int, b: Int, target: RgbColor, tol: Int): Boolean =

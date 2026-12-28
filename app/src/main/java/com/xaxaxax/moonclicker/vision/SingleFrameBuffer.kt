@@ -17,7 +17,14 @@ data class FrameBuffer(
     val reused: Boolean,
 ) {
     val isValid: Boolean
-        get() = width > 0 && height > 0 && stride >= width * 4 && buffer.capacity() >= height * stride
+        get() {
+            if (width <= 0 || height <= 0) return false
+            val minStride = width.toLong() * 4L
+            if (stride.toLong() < minStride) return false
+            val requiredBytes = height.toLong() * stride.toLong()
+            if (requiredBytes <= 0L || requiredBytes > SingleFrameCache.MAX_FRAME_BYTES) return false
+            return buffer.capacity().toLong() >= requiredBytes
+        }
 }
 
 /**
@@ -40,7 +47,9 @@ data class RgbColor(
     companion object {
         fun parseHex(raw: String): RgbColor {
             val clean = raw.trim().removePrefix("#").removePrefix("0x").removePrefix("0X")
-            require(clean.length == 6) { "Invalid hex color: $raw" }
+            require(clean.length == 6 && clean.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                "Invalid hex color: $raw"
+            }
             val rgb = clean.toInt(16)
             return RgbColor(
                 r = (rgb ushr 16) and 0xFF,
@@ -72,7 +81,7 @@ data class RawRgbaFrame(
  * 单帧内存缓存控制器（一帧多用）：
  * - 仅保留最新 1 帧并复用同一块 ByteBuffer 内存，避免 GC 抖动和 OOM；
  * - 分辨率变化或屏幕旋转时自动重分配 buffer 并重置 locked = false；
- * - 脚本结束/停止/异常时调用 [unlock] 兜底释放锁定。
+ * - 脚本结束/停止/异常时调用 [unlock] 兜底释放锁定，或调用 [clear] 对称释放底层缓冲。
  */
 class SingleFrameCache(
     private val acquireLatest: () -> RawRgbaFrame?,
@@ -95,7 +104,23 @@ class SingleFrameCache(
      * 3. 若分辨率或旋转变化，重分配 buffer 并重置 `locked = false`。
      */
     fun getActiveFrame(forceRefresh: Boolean): FrameBuffer? = synchronized(lock) {
-        val valid = width > 0 && height > 0 && stride >= width * 4 && backingArray.size >= height * stride
+        getActiveFrameLocked(forceRefresh)
+    }
+
+    /**
+     * 在互斥锁保护下读取当前活跃帧，杜绝并发刷新时的半帧撕裂（torn read）且不额外拷贝整图。
+     */
+    fun <T> withActiveFrame(forceRefresh: Boolean = false, block: (FrameBuffer) -> T): T? = synchronized(lock) {
+        val frame = getActiveFrameLocked(forceRefresh) ?: return null
+        block(frame)
+    }
+
+    private fun getActiveFrameLocked(forceRefresh: Boolean): FrameBuffer? {
+        val currentRequired = height.toLong() * stride.toLong()
+        val valid = width > 0 && height > 0 &&
+            stride.toLong() >= width.toLong() * 4L &&
+            currentRequired in 1L..MAX_FRAME_BYTES &&
+            backingArray.size.toLong() >= currentRequired
         if (!forceRefresh && locked && valid) {
             return FrameBuffer(
                 width = width,
@@ -124,10 +149,14 @@ class SingleFrameCache(
             null
         }
 
-        val requiredBytes = raw.height * raw.stride
-        if (raw.width <= 0 || raw.height <= 0 || raw.stride < raw.width * 4 || raw.pixels.size < requiredBytes) {
+        if (raw.width <= 0 || raw.height <= 0) return null
+        val minStride = raw.width.toLong() * 4L
+        if (raw.stride.toLong() < minStride) return null
+        val requiredBytesLong = raw.height.toLong() * raw.stride.toLong()
+        if (requiredBytesLong <= 0L || requiredBytesLong > MAX_FRAME_BYTES || raw.pixels.size.toLong() < requiredBytesLong) {
             return null
         }
+        val requiredBytes = requiredBytesLong.toInt()
 
         val geometryChanged = (width != 0 && height != 0) &&
             (raw.width != width || raw.height != height || raw.stride != stride || raw.rotation != rotation)
@@ -166,7 +195,7 @@ class SingleFrameCache(
             locked = false
             return null
         }
-        val frame = getActiveFrame(forceRefresh = true) ?: return null
+        val frame = getActiveFrameLocked(forceRefresh = true) ?: return null
         locked = true
         return frame.copy(locked = true)
     }
@@ -182,15 +211,27 @@ class SingleFrameCache(
         locked = false
     }
 
+    /** 对称释放单帧缓存内存并复位几何与锁定状态（如会话销毁时）。 */
+    fun clear() = synchronized(lock) {
+        locked = false
+        width = 0
+        height = 0
+        stride = 0
+        rotation = 0
+        timestampMs = 0L
+        backingArray = ByteArray(0)
+        backingBuffer = ByteBuffer.wrap(backingArray)
+    }
+
     fun isLocked(): Boolean = synchronized(lock) { locked }
 
     /** 直接按 `y * stride + x * 4` 偏移读取 RGBA 像素，不拷贝整图。 */
-    fun getColor(x: Int, y: Int): RgbColor? {
-        val frame = getActiveFrame(forceRefresh = false) ?: return null
+    fun getColor(x: Int, y: Int): RgbColor? = synchronized(lock) {
+        val frame = getActiveFrameLocked(forceRefresh = false) ?: return null
         if (x !in 0 until frame.width || y !in 0 until frame.height) return null
         val offset = y * frame.stride + x * 4
         val buf = frame.buffer
-        return RgbColor(
+        RgbColor(
             r = buf.get(offset).toInt() and 0xFF,
             g = buf.get(offset + 1).toInt() and 0xFF,
             b = buf.get(offset + 2).toInt() and 0xFF,
@@ -218,15 +259,16 @@ class SingleFrameCache(
         roiH: Int = Int.MAX_VALUE,
         step: Int = 1,
         limit: Int = 100,
-    ): List<PixelPoint> {
-        val frame = getActiveFrame(forceRefresh = false) ?: return emptyList()
+    ): List<PixelPoint> = synchronized(lock) {
+        if (roiW <= 0 || roiH <= 0) return emptyList()
+        val frame = getActiveFrameLocked(forceRefresh = false) ?: return emptyList()
         val tol = tolerance.coerceIn(0, 255)
         val safeStep = step.coerceAtLeast(1)
-        val safeLimit = limit.coerceAtLeast(1)
+        val safeLimit = limit.coerceIn(1, MAX_FIND_COLORS_LIMIT)
         val x0 = roiX.coerceIn(0, frame.width)
         val y0 = roiY.coerceIn(0, frame.height)
-        val x1 = (x0.toLong() + roiW.coerceAtLeast(0).toLong()).coerceAtMost(frame.width.toLong()).toInt()
-        val y1 = (y0.toLong() + roiH.coerceAtLeast(0).toLong()).coerceAtMost(frame.height.toLong()).toInt()
+        val x1 = (roiX.toLong() + roiW.toLong()).coerceIn(0L, frame.width.toLong()).toInt()
+        val y1 = (roiY.toLong() + roiH.toLong()).coerceIn(0L, frame.height.toLong()).toInt()
         if (x0 >= x1 || y0 >= y1) return emptyList()
 
         val buf = frame.buffer
@@ -248,6 +290,14 @@ class SingleFrameCache(
             }
             y += safeStep
         }
-        return hits
+        hits
+    }
+
+    companion object {
+        /** 单帧最大允许 64MB RGBA 内存预算，防止畸形尺寸或整数溢出导致 OOM。 */
+        const val MAX_FRAME_BYTES: Long = 64L * 1024L * 1024L
+
+        /** 单次 `findAllColors` 返回点数上限，防止全屏高容差扫描撑爆内存。 */
+        const val MAX_FIND_COLORS_LIMIT: Int = 10_000
     }
 }
