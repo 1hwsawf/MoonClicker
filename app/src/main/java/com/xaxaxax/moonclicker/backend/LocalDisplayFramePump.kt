@@ -27,6 +27,18 @@ class LocalDisplayFramePump(
     private val defaultIntervalMs: Long = intervalMs.coerceAtLeast(MIN_INTERVAL_MS)
     private val sinks = ConcurrentHashMap<IBinder, SinkEntry>()
     private val workerLock = Any()
+    private val adaptiveController = run {
+        val safeBase = defaultIntervalMs.coerceIn(MIN_INTERVAL_MS, MAX_INTERVAL_MS)
+        val idle = (safeBase * 4L).coerceIn(safeBase, MAX_INTERVAL_MS)
+        val deepIdle = (safeBase * 8L).coerceIn(idle, MAX_INTERVAL_MS)
+        AdaptiveFrameRateController(
+            baseIntervalMs = safeBase,
+            idleIntervalMs = idle,
+            deepIdleIntervalMs = deepIdle,
+            minIntervalMs = MIN_INTERVAL_MS,
+            maxIntervalMs = MAX_INTERVAL_MS,
+        )
+    }
 
     @Volatile
     private var targetFps: Float = 0f
@@ -34,17 +46,27 @@ class LocalDisplayFramePump(
     @Volatile
     private var activeIntervalMs: Long = defaultIntervalMs
 
-    /** 動態調整本地截屏幀率上限（非有限數或 fps <= 0 恢復預設間隔，低幀率可顯著降低截屏功耗）。 */
+    /** 動態調整本地截屏幀率上限（非有限數或 fps <= 0 恢復自適應預設間隔，低幀率可顯著降低截屏功耗）。 */
     fun setTargetFps(fps: Float) {
         if (!fps.isFinite() || fps <= 0f) {
             targetFps = 0f
-            activeIntervalMs = defaultIntervalMs
+            adaptiveController.setManualIntervalMs(null)
+            activeIntervalMs = adaptiveController.currentIntervalMs()
         } else {
             val clamped = fps.coerceIn(1f, 60f)
+            val interval = (1000f / clamped).toLong().coerceIn(MIN_INTERVAL_MS, MAX_INTERVAL_MS)
             targetFps = clamped
-            activeIntervalMs = (1000f / clamped).toLong().coerceIn(MIN_INTERVAL_MS, MAX_INTERVAL_MS)
+            adaptiveController.setManualIntervalMs(interval)
+            activeIntervalMs = interval
         }
     }
+
+    fun setAdaptiveThrottleEnabled(enabled: Boolean) {
+        adaptiveController.setAdaptiveEnabled(enabled)
+        activeIntervalMs = adaptiveController.currentIntervalMs()
+    }
+
+    fun frameRateSnapshot(): AdaptiveFrameRateSnapshot = adaptiveController.snapshot()
 
     fun currentTargetFps(): Float = targetFps
 
@@ -79,7 +101,11 @@ class LocalDisplayFramePump(
         val removed = sinks.remove(token) ?: return false
         runCatching { token.unlinkToDeath(removed.deathRecipient, 0) }
             .onFailure { Timber.w(it, "LocalDisplayFramePump unlinkToDeath failed") }
-        if (sinks.isEmpty()) stopWorker()
+        if (sinks.isEmpty()) {
+            adaptiveController.reset()
+            activeIntervalMs = adaptiveController.currentIntervalMs()
+            stopWorker()
+        }
         return true
     }
 
@@ -140,6 +166,7 @@ class LocalDisplayFramePump(
 
                     if (drawableBmp != null) {
                         try {
+                            activeIntervalMs = adaptiveController.onBitmap(drawableBmp)
                             val entries = sinks.values.toList()
                             val dst = Rect()
                             for (entry in entries) {

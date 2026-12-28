@@ -1555,3 +1555,8 @@
 - 移除设置页「检查更新」下方重复的「自动更新」开关（该能力已统一收口至「检查更新」右侧齿轮弹窗内），并修复 `UpdateRow` 双重水平缩进与缺失左侧图标的结构错位，使其与「关于」「开发者选项」严格对齐。
 - 修复 `MoonClickerNavGraph.navigateToTopLevel` 在混合 `saveState/restoreState` 下打开设置页后无法切回「脚本」的问题：切换到已存在顶层页时优先 `popBackStack(route, inclusive = false)` 直达，切入设置始终打开主页，切走设置不保留二级菜单栈。
 - 修正更新设置弹窗内检测源文案（移除 `/api/v1/apks` 多余后缀）及三语种 `settings_include_prereleases_note` 残留的 GitHub 描述。
+
+## v1.1.163 (2026-12-29)
+- 推进 `AI_ROADMAP.md` **M1-5 [P1] 动态帧率自适应节流**：新增 `AdaptiveFrameRateController`（零分配 8×8 网格 FNV-1a 指纹检测，静止达阈值自动在 ACTIVE / IDLE / DEEP_IDLE 档位平滑降频省电，任意像素变化零延迟恢复高频；显式手动 `setTargetFps` 时自动让位）。
+- 接入 `LocalDisplayFramePump` 主循环与卸载重置生命周期，暴露 `setAdaptiveThrottleEnabled()` 与 `frameRateSnapshot()` 可观测快照。
+- 新增 `AdaptiveFrameRateControllerTest` 5 项单测与边界契约测试。

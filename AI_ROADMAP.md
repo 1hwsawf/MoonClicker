@@ -15,7 +15,7 @@
 - [x] **M1-2 [P0] 截屏帧缓冲复用池**：优化 `LocalDisplayFramePump` 与 `FloatingScreenshotStore` 的 Bitmap/Buffer 复用（`inBitmap`），降低高频截屏场景 GC 抖动与 OOM 风险。
 - [x] **M1-3 [P0] 多分辨率自适应缩放找图 (`find_image_multi_scale`)**：在 `VisionMatcher` 中支持自动按目标分辨率/比例多尺度匹配模板，解决跨机型与不同长宽比适配。
 - [ ] **M1-4 [P1] x86/x86_64 多点找色 SSE2/AVX2 向量化加速**：为 `VisionMatcher::findMultiColor` 补充 x86 家族 SIMD 路径，与 ARM64 NEON 保持同级性能。
-- [ ] **M1-5 [P1] `NativeImageReader` 动态帧率节流**：将固定 80ms（12.5fps）节流改为按脚本状态自适应（静止降频省电、找图升频提速）。
+- [x] **M1-5 [P1] 动态帧率节流（Kotlin `LocalDisplayFramePump` 已闭环）**：新增 `AdaptiveFrameRateController`（8×8 网格 FNV-1a 轻量指纹，支持 ACTIVE/IDLE/DEEP_IDLE 平滑降频与画面变化零延迟恢复，手动 `setTargetFps` 优先让位）；C++ `NativeImageReader` 侧待 NDK 环境跟进。
 - [ ] **M1-6 [P1] 透明通道 PNG 掩码找图**：`VisionMatcher` 支持带 Alpha 掩码的模板匹配（忽略透明背景干扰）。
 - [ ] **M1-7 [P1] HSV 色彩空间找色与颜色占比统计 (`vision.color_ratio`)**：应对游戏光照/阴影变化与区域状态判定。
 - [ ] **M1-8 [P1] `VisionMatcher` 模板缓存 LRU 上限淘汰**：防止长时间切换大量脚本导致 Native 内存持续膨胀。
