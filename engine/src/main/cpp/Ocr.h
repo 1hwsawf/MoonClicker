@@ -4,8 +4,31 @@
 #include <onnxruntime_cxx_api.h>
 #include <opencv2/core.hpp>
 
+#include <cstdint>
 #include <string>
 #include <vector>
+
+enum class OcrPreset {
+    FAST,
+    ACCURATE,
+};
+
+struct OcrColorRgb {
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+};
+
+struct OcrRecognizeOptions {
+    bool hasPreset = false;
+    OcrPreset preset = OcrPreset::FAST;
+    double scale = 0.0;              // <= 0 表示自动（单行小图自动 2x~3x）
+    std::vector<OcrColorRgb> colors; // 非空时仅保留容差内颜色像素
+    int tolerance = 24;
+    bool hasOutlineColor = false;
+    OcrColorRgb outlineColor{};
+    bool binarize = false;
+};
 
 /** 一行辨識結果。`box` 是輸入影像的座標（已加回 ROI 偏移）。 */
 struct OcrLine {
@@ -43,7 +66,19 @@ public:
      * @param threads ORT 的 intra-op 執行緒數；最佳值因機型而異，由校準決定。
      * @throws std::runtime_error 任何一個檔案載入失敗。
      */
-    Ocr(const std::string &packDir, int threads);
+    Ocr(const std::string &packDir, int threads, OcrPreset preset = OcrPreset::FAST);
+
+    OcrPreset preset() const { return activePreset; }
+    const char *presetName() const { return activePreset == OcrPreset::ACCURATE ? "accurate" : "fast"; }
+
+    /**
+     * 带可选预处理参数、小图单行跳过 det 加速与结构化日志的离线 OCR 识别入口。
+     * 所有坐标均还原为屏幕绝对坐标。
+     */
+    std::vector<OcrLine> recognizeWithOptions(const cv::Mat &bgr, const cv::Rect &roi,
+                                              const OcrRecognizeOptions &opts,
+                                              uint64_t frameId, bool reused,
+                                              OcrTiming *timing = nullptr);
 
     /**
      * 把 [roi] 內的影像當成單一文字行直接辨識，不經偵測——讀數值用。
@@ -77,6 +112,8 @@ private:
     /** 辨識一行；spans 是 [crop] 的座標。 */
     OcrLine recognizeCrop(const cv::Mat &crop);
 
+    OcrPreset activePreset = OcrPreset::FAST;
+    std::string recModelName;
     Model det;
     Model rec;
     std::vector<std::string> dict;

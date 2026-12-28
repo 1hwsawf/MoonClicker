@@ -3,6 +3,7 @@ package com.xaxaxax.moonclicker.core
 import android.content.Context
 import androidx.core.content.edit
 import com.xaxaxax.moonclicker.TopLevelDestination
+import com.xaxaxax.moonclicker.ocr.OcrPreset
 import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.notification.GuardConfig
 import com.xaxaxax.moonclicker.overlay.VolumeKeyShortcutAction
@@ -126,6 +127,16 @@ class AppSettings @Inject constructor(
         val next = if (pinned) _pinnedApps.value + clean else _pinnedApps.value - clean
         prefs.edit { putStringSet(KEY_PINNED_APPS, next) }
         _pinnedApps.value = next
+    }
+
+    private val _ocrPreset = MutableStateFlow(OcrPreset.fromId(prefs.getString(KEY_OCR_PRESET, OcrPreset.FAST.id)))
+
+    /** 离线 OCR 模型预设：fast（默认推荐轻量）或 accurate（高精度中文）。 */
+    val ocrPreset: StateFlow<OcrPreset> = _ocrPreset.asStateFlow()
+
+    fun setOcrPreset(preset: OcrPreset) {
+        prefs.edit { putString(KEY_OCR_PRESET, preset.id) }
+        _ocrPreset.value = preset
     }
 
     private val _ocrThreads = MutableStateFlow(normalizeOcrThreads(prefs.getInt(KEY_OCR_THREADS, 0)))
@@ -441,6 +452,7 @@ class AppSettings @Inject constructor(
         private const val KEY_DEVELOPER_OPTIONS_UNLOCKED = "developer_options_unlocked"
         private const val KEY_PINNED_APPS = "pinned_apps"
         private const val KEY_SHOW_EXTERNAL_DISPLAYS = "show_external_displays"
+        private const val KEY_OCR_PRESET = "ocr_preset"
         private const val KEY_OCR_THREADS = "ocr_threads"
         private const val KEY_OCR_CALIBRATED_THREADS = "ocr_calibrated_threads"
         private const val KEY_VIRTUAL_DEVICE_ENABLED = "virtual_device_enabled"

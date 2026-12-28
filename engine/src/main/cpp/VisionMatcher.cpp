@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <sys/stat.h>
 #include <cstddef>
@@ -59,7 +60,15 @@ void VisionMatcher::onFrame(const cv::Mat &frame) {
     {
         std::lock_guard<std::mutex> lock(frameMutex);
         if (stopped) return;
+        const bool resolutionChanged = !latestFrame.empty() &&
+                (latestFrame.cols != nextFrame.cols || latestFrame.rows != nextFrame.rows);
+        if (resolutionChanged && activeFrameBuffer.locked) {
+            activeFrameBuffer.locked = false;
+            activeFrameBuffer.buffer.release();
+        }
         latestFrame = std::move(nextFrame);
+        latestFrameTsMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
         frames++;
         if (frames == 1) {
             // 只印第一張。「vision 永遠比對不到」最常見的原因是影格根本沒進來，
@@ -90,6 +99,7 @@ void VisionMatcher::shutdown() {
     {
         std::lock_guard<std::mutex> lock(frameMutex);
         stopped = true;
+        activeFrameBuffer.locked = false;
     }
     frameCv.notify_all();
 }
@@ -146,11 +156,67 @@ cv::Mat VisionMatcher::templateFor(const VisionRequest &request) {
     return image;
 }
 
+FrameBuffer VisionMatcher::getActiveFrame(bool forceRefresh) {
+    std::lock_guard<std::mutex> lock(frameMutex);
+    if (!forceRefresh && activeFrameBuffer.locked && activeFrameBuffer.isValid()) {
+        FrameBuffer view = activeFrameBuffer;
+        view.reused = true;
+        return view;
+    }
+    if (latestFrame.empty()) {
+        return {};
+    }
+    const bool geometryChanged = !activeFrameBuffer.buffer.empty() &&
+            (activeFrameBuffer.width != latestFrame.cols ||
+             activeFrameBuffer.height != latestFrame.rows);
+    if (geometryChanged) {
+        activeFrameBuffer.locked = false;
+        activeFrameBuffer.buffer.release();
+    }
+    if (activeFrameBuffer.buffer.empty() ||
+        activeFrameBuffer.buffer.cols != latestFrame.cols ||
+        activeFrameBuffer.buffer.rows != latestFrame.rows ||
+        activeFrameBuffer.buffer.type() != latestFrame.type()) {
+        activeFrameBuffer.buffer.create(latestFrame.rows, latestFrame.cols, latestFrame.type());
+    }
+    latestFrame.copyTo(activeFrameBuffer.buffer);
+    activeFrameBuffer.width = activeFrameBuffer.buffer.cols;
+    activeFrameBuffer.height = activeFrameBuffer.buffer.rows;
+    activeFrameBuffer.stride = static_cast<int>(activeFrameBuffer.buffer.step);
+    activeFrameBuffer.timestampMs = latestFrameTsMs;
+    activeFrameBuffer.frameId = ++activeFrameSeq;
+    activeFrameBuffer.reused = false;
+    return activeFrameBuffer;
+}
+
+bool VisionMatcher::keepFrame(bool enable) {
+    if (!enable) {
+        std::lock_guard<std::mutex> lock(frameMutex);
+        activeFrameBuffer.locked = false;
+        pinnedText.clear();
+        return true;
+    }
+    FrameBuffer captured = getActiveFrame(true);
+    if (!captured.isValid()) return false;
+    std::lock_guard<std::mutex> lock(frameMutex);
+    activeFrameBuffer.locked = true;
+    pinnedText.clear();
+    return true;
+}
+
+bool VisionMatcher::captureFrame(int &width, int &height, uint64_t &frameId) {
+    FrameBuffer captured = getActiveFrame(true);
+    if (!captured.isValid()) return false;
+    width = captured.width;
+    height = captured.height;
+    frameId = captured.frameId;
+    return true;
+}
+
 cv::Mat VisionMatcher::snapshot() {
     if (framePinned) return pinnedFrame;
-    std::lock_guard<std::mutex> lock(frameMutex);
-    // latestFrame 發佈後永不原地修改，直接回傳引用計數淺拷貝（零複製）。
-    return latestFrame;
+    FrameBuffer active = getActiveFrame(false);
+    return active.buffer;
 }
 
 void VisionMatcher::pinFrame() {
@@ -215,6 +281,21 @@ std::vector<OcrLine> VisionMatcher::readText(Ocr &ocr, bool hasRoi, const cv::Re
     if (frame.empty()) return {};
     TextCache local;
     return linesIn(ocr, frame, clampRoi(frame, hasRoi, roi), detect, framePinned ? pinnedText : local);
+}
+
+std::vector<OcrLine> VisionMatcher::ocrRecognize(Ocr &ocr, const cv::Rect &roi, const OcrRecognizeOptions &opts) {
+    FrameBuffer active = getActiveFrame(false);
+    if (!active.isValid()) return {};
+    cv::Rect area = clampRoi(active.buffer, true, roi);
+    if (area.empty()) return {};
+    cv::Mat bgr = toBgr(active.buffer(area));
+    // 将裁剪后的局部 ROI 坐标传给 Ocr，并在结果中加回偏移还原屏幕绝对坐标
+    cv::Rect localWhole(0, 0, bgr.cols, bgr.rows);
+    auto lines = ocr.recognizeWithOptions(bgr, localWhole, opts, active.frameId, active.reused);
+    for (auto &line : lines) {
+        offsetLine(line, area.tl());
+    }
+    return lines;
 }
 
 std::vector<VisionHit> VisionMatcher::match(const std::vector<VisionRequest> &requests, Ocr *ocr) {

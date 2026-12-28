@@ -184,6 +184,9 @@ public:
      * @return 失敗時為 null，原因寫進 [error]。
      */
     Ocr *ocr(std::string &error);
+    Ocr *ocrForPreset(OcrPreset preset, std::string &error);
+    bool setOcrPreset(OcrPreset preset, std::string &error);
+    OcrPreset currentOcrPreset() const { return activeOcrPreset; }
 
     bool isPhysicalDisplay() const { return isPhysical; }
 
@@ -253,6 +256,7 @@ private:
     std::unique_ptr<NativeImageReader> imageReader;
     std::unique_ptr<VisionMatcher> visionMatcher;
     std::unique_ptr<Ocr> ocrEngine;
+    OcrPreset activeOcrPreset = OcrPreset::FAST;
     std::string ocrPackDir;
     int ocrThreads = 4;
 

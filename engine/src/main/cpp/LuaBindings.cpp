@@ -2425,6 +2425,155 @@ int lua_color_parse_points(lua_State *L) {
     return 1;
 }
 
+int lua_screen_keep_frame(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    requireVision(L, runtime);
+    bool enable = lua_toboolean(L, 1) != 0;
+    bool ok = false;
+    guarded(L, [&] { ok = runtime->vision().keepFrame(enable); });
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+int lua_screen_capture(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    requireVision(L, runtime);
+    int w = 0, h = 0;
+    uint64_t frameId = 0;
+    bool ok = false;
+    guarded(L, [&] { ok = runtime->vision().captureFrame(w, h, frameId); });
+    if (!ok) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, 0, 3);
+    lua_pushinteger(L, w);
+    lua_setfield(L, -2, "width");
+    lua_pushinteger(L, h);
+    lua_setfield(L, -2, "height");
+    lua_pushinteger(L, static_cast<lua_Integer>(frameId));
+    lua_setfield(L, -2, "frame_id");
+    return 1;
+}
+
+OcrPreset parseOcrPresetArg(lua_State *L, const char *raw) {
+    std::string s = raw ? raw : "";
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (s == "accurate" || s == "server" || s == "high") return OcrPreset::ACCURATE;
+    if (s == "fast" || s == "mobile" || s.empty()) return OcrPreset::FAST;
+    luaL_error(L, "invalid ocr preset '%s' (expected 'fast' or 'accurate')", raw ? raw : "");
+    return OcrPreset::FAST;
+}
+
+int lua_ocr_recognize(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    requireVision(L, runtime);
+    int x = static_cast<int>(luaL_checkinteger(L, 1));
+    int y = static_cast<int>(luaL_checkinteger(L, 2));
+    int w = static_cast<int>(luaL_checkinteger(L, 3));
+    int h = static_cast<int>(luaL_checkinteger(L, 4));
+    if (w <= 0 || h <= 0) luaL_error(L, "ocr.recognize requires positive w and h");
+
+    OcrRecognizeOptions opts;
+    if (!lua_isnoneornil(L, 5)) {
+        luaL_checktype(L, 5, LUA_TTABLE);
+        lua_getfield(L, 5, "preset");
+        if (lua_isstring(L, -1)) {
+            opts.hasPreset = true;
+            opts.preset = parseOcrPresetArg(L, lua_tostring(L, -1));
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 5, "scale");
+        if (lua_isnumber(L, -1)) {
+            opts.scale = lua_tonumber(L, -1);
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 5, "tolerance");
+        if (lua_isnumber(L, -1)) {
+            opts.tolerance = static_cast<int>(lua_tointeger(L, -1));
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 5, "binarize");
+        if (lua_isboolean(L, -1)) {
+            opts.binarize = lua_toboolean(L, -1) != 0;
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 5, "outline_color");
+        if (lua_isstring(L, -1)) {
+            uint8_t r = 0, g = 0, b = 0;
+            if (!parseHexRgb(lua_tostring(L, -1), r, g, b)) {
+                lua_pop(L, 1);
+                luaL_error(L, "invalid outline_color (expected '#RRGGBB')");
+            }
+            opts.hasOutlineColor = true;
+            opts.outlineColor = OcrColorRgb{r, g, b};
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 5, "colors");
+        if (lua_istable(L, -1)) {
+            lua_Integer n = luaL_len(L, -1);
+            for (lua_Integer i = 1; i <= n; ++i) {
+                lua_rawgeti(L, -1, i);
+                if (lua_isstring(L, -1)) {
+                    uint8_t r = 0, g = 0, b = 0;
+                    if (!parseHexRgb(lua_tostring(L, -1), r, g, b)) {
+                        lua_pop(L, 2);
+                        luaL_error(L, "invalid hex color in opts.colors[%lld]", static_cast<long long>(i));
+                    }
+                    opts.colors.push_back(OcrColorRgb{r, g, b});
+                }
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+    }
+
+    OcrPreset targetPreset = opts.hasPreset ? opts.preset : runtime->currentOcrPreset();
+    std::string error;
+    Ocr *ocr = runtime->ocrForPreset(targetPreset, error);
+    if (ocr == nullptr) luaL_error(L, "%s", error.c_str());
+
+    std::vector<OcrLine> lines;
+    guarded(L, [&] { lines = runtime->vision().ocrRecognize(*ocr, cv::Rect(x, y, w, h), opts); });
+
+    lua_createtable(L, static_cast<int>(lines.size()), 0);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        pushTextLine(L, lines[i]);
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
+int lua_ocr_set_preset(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    const char *raw = luaL_checkstring(L, 1);
+    OcrPreset preset = parseOcrPresetArg(L, raw);
+    std::string error;
+    if (!runtime->setOcrPreset(preset, error)) {
+        luaL_error(L, "%s", error.c_str());
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+int lua_ocr_get_preset(lua_State *L) {
+    ScriptRuntime *runtime = self(L);
+    lua_pushstring(L, runtime->currentOcrPreset() == OcrPreset::ACCURATE ? "accurate" : "fast");
+    return 1;
+}
+
+const luaL_Reg kOcr[] = {
+        {"recognize",  lua_ocr_recognize},
+        {"set_preset", lua_ocr_set_preset},
+        {"get_preset", lua_ocr_get_preset},
+        {nullptr,      nullptr},
+};
+
 const luaL_Reg kColor[] = {
         {"get",          lua_vision_get_color},
         {"rgb",          lua_color_rgb},
@@ -2468,6 +2617,14 @@ void registerApi(lua_State *L, ScriptRuntime *runtime) {
     lua_pushcclosure(L, lua_screen_save, 1);
     lua_setfield(L, -2, "save");
 
+    lua_pushlightuserdata(L, runtime);
+    lua_pushcclosure(L, lua_screen_keep_frame, 1);
+    lua_setfield(L, -2, "keep_frame");
+
+    lua_pushlightuserdata(L, runtime);
+    lua_pushcclosure(L, lua_screen_capture, 1);
+    lua_setfield(L, -2, "capture");
+
     lua_newtable(L);
     lua_pushlightuserdata(L, runtime);
     lua_pushcclosure(L, lua_screen_index, 1);
@@ -2476,6 +2633,7 @@ void registerApi(lua_State *L, ScriptRuntime *runtime) {
     lua_setglobal(L, "screen");
 
     registerModule(L, runtime, "vision", kVision);
+    registerModule(L, runtime, "ocr", kOcr);
     registerModule(L, runtime, "color", kColor);
     registerModule(L, runtime, "input", kInput);
     registerModule(L, runtime, "app", kApp);

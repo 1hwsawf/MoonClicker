@@ -54,6 +54,8 @@ import com.xaxaxax.moonclicker.core.OcrCalibrationState
 import com.xaxaxax.moonclicker.core.OcrManager
 import com.xaxaxax.moonclicker.ocr.OcrCalibrator
 import com.xaxaxax.moonclicker.ocr.OcrPackState
+import com.xaxaxax.moonclicker.ocr.OcrPreset
+import com.xaxaxax.moonclicker.ocr.OcrPresetAvailability
 import com.xaxaxax.moonclicker.script.ScriptSession
 import com.xaxaxax.moonclicker.ui.component.SingleChoiceDialog
 import com.xaxaxax.moonclicker.ui.theme.SuccessColor
@@ -80,6 +82,8 @@ data class OcrSettingsUiState(
     val isScriptRunning: Boolean = false,
     val storageDirPath: String = "",
     val customDownloadUrl: String = "",
+    val preset: OcrPreset = OcrPreset.FAST,
+    val presetAvailability: OcrPresetAvailability = OcrPreset.inspectAvailability(OcrPreset.FAST, null),
 )
 
 @HiltViewModel
@@ -113,10 +117,19 @@ class OcrSettingsViewModel @Inject constructor(
     val uiState: StateFlow<OcrSettingsUiState> = combine(
         baseFlow,
         appSettings.ocrCustomDownloadUrl,
-    ) { base, customUrl ->
+        appSettings.ocrPreset,
+        ocrManager.presetAvailability,
+    ) { base, customUrl, preset, availability ->
+        val effectiveAvail = if (availability.preset == preset && base.pack is OcrPackState.Installed) {
+            ocrManager.inspectPreset(preset)
+        } else {
+            availability
+        }
         base.copy(
             storageDirPath = ocrManager.storageDirPath,
             customDownloadUrl = customUrl,
+            preset = preset,
+            presetAvailability = effectiveAvail,
         )
     }.stateIn(
         viewModelScope,
@@ -129,6 +142,15 @@ class OcrSettingsViewModel @Inject constructor(
     fun uninstall() = ocrManager.uninstall()
     fun recalibrate() = ocrManager.recalibrate()
     fun setThreads(threads: Int) = appSettings.setOcrThreads(threads)
+
+    fun setPreset(preset: OcrPreset) {
+        val status = ocrManager.switchPreset(preset)
+        _message.value = if (status.ready) {
+            "已热重载 OCR 档位：${preset.displayName}（${status.modelSummary}）"
+        } else {
+            "已切换至 ${preset.displayName}，${status.missingSummary()}，请点击下载或导入模型"
+        }
+    }
 
     fun setCustomDownloadUrl(url: String) {
         appSettings.setOcrCustomDownloadUrl(url)
@@ -184,6 +206,7 @@ fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
     var confirmUninstall by remember { mutableStateOf(false) }
     var showCustomUrlDialog by remember { mutableStateOf(false) }
     var showThreadsDialog by remember { mutableStateOf(false) }
+    var showPresetDialog by remember { mutableStateOf(false) }
     var showManageMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(message) {
@@ -256,6 +279,11 @@ fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         CompactPillControl(
+                            text = "档位: ${state.preset.id}",
+                            trailingIcon = Icons.Default.ArrowDropDown,
+                            onClick = { showPresetDialog = true },
+                        )
+                        CompactPillControl(
                             text = threadChipLabel,
                             trailingIcon = Icons.Default.ArrowDropDown,
                             onClick = { showThreadsDialog = true },
@@ -327,6 +355,27 @@ fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
                                     confirmUninstall = true
                                 },
                             )
+                        }
+                    }
+                }
+
+                if (!state.presetAvailability.ready) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "${state.preset.displayName} ${state.presetAvailability.missingSummary()}（不会静默回退）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { viewModel.download() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text("下载模型", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -551,6 +600,20 @@ fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
         }
+    }
+
+    if (showPresetDialog) {
+        SingleChoiceDialog(
+            title = "OCR 模型档位（热重载生效）",
+            values = OcrPreset.entries,
+            selected = state.preset,
+            transform = { preset -> "${preset.displayName} — ${preset.description}" },
+            onSelect = { preset ->
+                showPresetDialog = false
+                viewModel.setPreset(preset)
+            },
+            onDismiss = { showPresetDialog = false },
+        )
     }
 
     if (showThreadsDialog) {

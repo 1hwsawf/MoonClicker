@@ -1,0 +1,253 @@
+package com.xaxaxax.moonclicker.vision
+
+import java.nio.ByteBuffer
+import kotlin.math.abs
+
+/**
+ * 线程安全的单帧内存缓存快照（RGBA_8888，一帧多用，零历史队列）。
+ */
+data class FrameBuffer(
+    val width: Int,
+    val height: Int,
+    val stride: Int,
+    val frameId: Long,
+    val timestampMs: Long,
+    val buffer: ByteBuffer,
+    val locked: Boolean,
+    val reused: Boolean,
+) {
+    val isValid: Boolean
+        get() = width > 0 && height > 0 && stride >= width * 4 && buffer.capacity() >= height * stride
+}
+
+/**
+ * `screen.capture()` 返回的帧元数据。
+ */
+data class ScreenCaptureInfo(
+    val width: Int,
+    val height: Int,
+    val frameId: Long,
+)
+
+/**
+ * RGB 像素结构。
+ */
+data class RgbColor(
+    val r: Int,
+    val g: Int,
+    val b: Int,
+) {
+    companion object {
+        fun parseHex(raw: String): RgbColor {
+            val clean = raw.trim().removePrefix("#").removePrefix("0x").removePrefix("0X")
+            require(clean.length == 6) { "Invalid hex color: $raw" }
+            val rgb = clean.toInt(16)
+            return RgbColor(
+                r = (rgb ushr 16) and 0xFF,
+                g = (rgb ushr 8) and 0xFF,
+                b = rgb and 0xFF,
+            )
+        }
+    }
+}
+
+/**
+ * 找色命中坐标。
+ */
+data class PixelPoint(val x: Int, val y: Int)
+
+/**
+ * 最新一帧像素源（例如 ImageReader / 截屏回调）；仅在需要刷新时调用。
+ */
+data class RawRgbaFrame(
+    val width: Int,
+    val height: Int,
+    val stride: Int,
+    val rotation: Int = 0,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val pixels: ByteArray,
+)
+
+/**
+ * 单帧内存缓存控制器（一帧多用）：
+ * - 仅保留最新 1 帧并复用同一块 ByteBuffer 内存，避免 GC 抖动和 OOM；
+ * - 分辨率变化或屏幕旋转时自动重分配 buffer 并重置 locked = false；
+ * - 脚本结束/停止/异常时调用 [unlock] 兜底释放锁定。
+ */
+class SingleFrameCache(
+    private val acquireLatest: () -> RawRgbaFrame?,
+) {
+    private val lock = Any()
+    private var width: Int = 0
+    private var height: Int = 0
+    private var stride: Int = 0
+    private var rotation: Int = 0
+    private var frameId: Long = 0L
+    private var timestampMs: Long = 0L
+    private var locked: Boolean = false
+    private var backingArray: ByteArray = ByteArray(0)
+    private var backingBuffer: ByteBuffer = ByteBuffer.wrap(backingArray)
+
+    /**
+     * 核心取帧逻辑：
+     * 1. `!forceRefresh && locked && buffer 有效` -> 直接复用现有缓存（`reused = true`），不触发抓帧；
+     * 2. 否则抓最新帧拷贝进复用 buffer，`frameId++`，`reused = false`；
+     * 3. 若分辨率或旋转变化，重分配 buffer 并重置 `locked = false`。
+     */
+    fun getActiveFrame(forceRefresh: Boolean): FrameBuffer? = synchronized(lock) {
+        val valid = width > 0 && height > 0 && stride >= width * 4 && backingArray.size >= height * stride
+        if (!forceRefresh && locked && valid) {
+            return FrameBuffer(
+                width = width,
+                height = height,
+                stride = stride,
+                frameId = frameId,
+                timestampMs = timestampMs,
+                buffer = backingBuffer.asReadOnlyBuffer(),
+                locked = true,
+                reused = true,
+            )
+        }
+
+        val raw = acquireLatest() ?: return if (valid) {
+            FrameBuffer(
+                width = width,
+                height = height,
+                stride = stride,
+                frameId = frameId,
+                timestampMs = timestampMs,
+                buffer = backingBuffer.asReadOnlyBuffer(),
+                locked = locked,
+                reused = true,
+            )
+        } else {
+            null
+        }
+
+        val requiredBytes = raw.height * raw.stride
+        if (raw.width <= 0 || raw.height <= 0 || raw.stride < raw.width * 4 || raw.pixels.size < requiredBytes) {
+            return null
+        }
+
+        val geometryChanged = (width != 0 && height != 0) &&
+            (raw.width != width || raw.height != height || raw.stride != stride || raw.rotation != rotation)
+        if (geometryChanged) {
+            locked = false
+        }
+
+        if (backingArray.size < requiredBytes || geometryChanged) {
+            backingArray = ByteArray(requiredBytes)
+            backingBuffer = ByteBuffer.wrap(backingArray)
+        }
+
+        System.arraycopy(raw.pixels, 0, backingArray, 0, requiredBytes)
+        width = raw.width
+        height = raw.height
+        stride = raw.stride
+        rotation = raw.rotation
+        timestampMs = raw.timestampMs
+        frameId++
+
+        return FrameBuffer(
+            width = width,
+            height = height,
+            stride = stride,
+            frameId = frameId,
+            timestampMs = timestampMs,
+            buffer = backingBuffer.asReadOnlyBuffer(),
+            locked = locked,
+            reused = false,
+        )
+    }
+
+    /** `screen.keep_frame(true/false)`：true 时立刻强刷一帧并锁定；false 时解除锁定。 */
+    fun keepFrame(enable: Boolean): FrameBuffer? = synchronized(lock) {
+        if (!enable) {
+            locked = false
+            return null
+        }
+        val frame = getActiveFrame(forceRefresh = true) ?: return null
+        locked = true
+        return frame.copy(locked = true)
+    }
+
+    /** `screen.capture()`：强制抓取最新帧并返回 `{ width, height, frame_id }`。 */
+    fun capture(): ScreenCaptureInfo? {
+        val frame = getActiveFrame(forceRefresh = true) ?: return null
+        return ScreenCaptureInfo(width = frame.width, height = frame.height, frameId = frame.frameId)
+    }
+
+    /** 安全兜底：脚本结束、手动停止、抛异常或旋转时强制解除锁定。 */
+    fun unlock() = synchronized(lock) {
+        locked = false
+    }
+
+    fun isLocked(): Boolean = synchronized(lock) { locked }
+
+    /** 直接按 `y * stride + x * 4` 偏移读取 RGBA 像素，不拷贝整图。 */
+    fun getColor(x: Int, y: Int): RgbColor? {
+        val frame = getActiveFrame(forceRefresh = false) ?: return null
+        if (x !in 0 until frame.width || y !in 0 until frame.height) return null
+        val offset = y * frame.stride + x * 4
+        val buf = frame.buffer
+        return RgbColor(
+            r = buf.get(offset).toInt() and 0xFF,
+            g = buf.get(offset + 1).toInt() and 0xFF,
+            b = buf.get(offset + 2).toInt() and 0xFF,
+        )
+    }
+
+    /** 直接按 `y * stride + x * 4` 扫描找色，不拷贝整图。 */
+    fun findColor(
+        target: RgbColor,
+        tolerance: Int = 10,
+        roiX: Int = 0,
+        roiY: Int = 0,
+        roiW: Int = Int.MAX_VALUE,
+        roiH: Int = Int.MAX_VALUE,
+        step: Int = 1,
+    ): PixelPoint? = findAllColors(target, tolerance, roiX, roiY, roiW, roiH, step, limit = 1).firstOrNull()
+
+    /** 直接按 `y * stride + x * 4` 查找所有匹配色点，不拷贝整图。 */
+    fun findAllColors(
+        target: RgbColor,
+        tolerance: Int = 10,
+        roiX: Int = 0,
+        roiY: Int = 0,
+        roiW: Int = Int.MAX_VALUE,
+        roiH: Int = Int.MAX_VALUE,
+        step: Int = 1,
+        limit: Int = 100,
+    ): List<PixelPoint> {
+        val frame = getActiveFrame(forceRefresh = false) ?: return emptyList()
+        val tol = tolerance.coerceIn(0, 255)
+        val safeStep = step.coerceAtLeast(1)
+        val safeLimit = limit.coerceAtLeast(1)
+        val x0 = roiX.coerceIn(0, frame.width)
+        val y0 = roiY.coerceIn(0, frame.height)
+        val x1 = (x0.toLong() + roiW.coerceAtLeast(0).toLong()).coerceAtMost(frame.width.toLong()).toInt()
+        val y1 = (y0.toLong() + roiH.coerceAtLeast(0).toLong()).coerceAtMost(frame.height.toLong()).toInt()
+        if (x0 >= x1 || y0 >= y1) return emptyList()
+
+        val buf = frame.buffer
+        val hits = ArrayList<PixelPoint>(minOf(16, safeLimit))
+        var y = y0
+        while (y < y1) {
+            val rowBase = y * frame.stride
+            var x = x0
+            while (x < x1) {
+                val off = rowBase + x * 4
+                val r = buf.get(off).toInt() and 0xFF
+                val g = buf.get(off + 1).toInt() and 0xFF
+                val b = buf.get(off + 2).toInt() and 0xFF
+                if (abs(r - target.r) <= tol && abs(g - target.g) <= tol && abs(b - target.b) <= tol) {
+                    hits.add(PixelPoint(x, y))
+                    if (hits.size >= safeLimit) return hits
+                }
+                x += safeStep
+            }
+            y += safeStep
+        }
+        return hits
+    }
+}

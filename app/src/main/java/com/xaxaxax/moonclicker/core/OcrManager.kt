@@ -6,6 +6,8 @@ import com.xaxaxax.moonclicker.ocr.OcrCalibration
 import com.xaxaxax.moonclicker.ocr.OcrCalibrator
 import com.xaxaxax.moonclicker.ocr.OcrPackInstaller
 import com.xaxaxax.moonclicker.ocr.OcrPackState
+import com.xaxaxax.moonclicker.ocr.OcrPreset
+import com.xaxaxax.moonclicker.ocr.OcrPresetAvailability
 import com.xaxaxax.moonclicker.ocr.OcrRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +59,14 @@ class OcrManager @Inject constructor(
     private val _calibration = MutableStateFlow<OcrCalibrationState>(OcrCalibrationState.Idle)
     val calibration: StateFlow<OcrCalibrationState> = _calibration.asStateFlow()
 
+    private val _presetAvailability = MutableStateFlow(
+        OcrPreset.inspectAvailability(appSettings.ocrPreset.value, installer.installedDir)
+    )
+    val presetAvailability: StateFlow<OcrPresetAvailability> = _presetAvailability.asStateFlow()
+
+    private val _reloadGeneration = MutableStateFlow(0L)
+    val reloadGeneration: StateFlow<Long> = _reloadGeneration.asStateFlow()
+
     /** 實際使用的執行緒數：手動設定優先，其次是校準結果；兩者都沒有時取 4（研究中多數機型的最佳值）。 */
     val effectiveThreads: Int
         get() = resolveEffectiveThreads(
@@ -64,8 +74,60 @@ class OcrManager @Inject constructor(
             calibratedThreads = appSettings.ocrCalibratedThreads.value,
         )
 
-    /** 給腳本執行用的設定；未安裝回傳 `null`。 */
-    fun runtime(): OcrRuntime? = installer.installedDir?.let { OcrRuntime(it, effectiveThreads) }
+    val activePreset: OcrPreset
+        get() = appSettings.ocrPreset.value
+
+    fun inspectPreset(preset: OcrPreset = activePreset): OcrPresetAvailability {
+        val status = OcrPreset.inspectAvailability(preset, installer.installedDir)
+        if (preset == activePreset) {
+            _presetAvailability.value = status
+        }
+        return status
+    }
+
+    /**
+     * 切换 OCR 预设并立即热重载配置（无需重启 App）。
+     * 若目标档位模型文件缺失，明确在日志与返回结果中指出缺失文件名，绝不静默回退。
+     */
+    fun switchPreset(preset: OcrPreset): OcrPresetAvailability {
+        appSettings.setOcrPreset(preset)
+        val availability = OcrPreset.inspectAvailability(preset, installer.installedDir)
+        _presetAvailability.value = availability
+        _reloadGeneration.value = _reloadGeneration.value + 1L
+        if (availability.ready) {
+            Timber.i(
+                "[OCR] preset hot-reloaded: preset=%s models=%s threads=%d dir=%s",
+                preset.id,
+                availability.modelSummary,
+                effectiveThreads,
+                storageDirPath,
+            )
+        } else {
+            Timber.w(
+                "[OCR] preset=%s missing required model file(s): %s (no silent fallback)",
+                preset.id,
+                availability.missingFiles.joinToString(", "),
+            )
+        }
+        return availability
+    }
+
+    /** 給腳本執行用的設定；未安裝或當前檔位模型缺失時回傳 `null`（不靜默回退）。 */
+    fun runtime(): OcrRuntime? {
+        val dir = installer.installedDir ?: return null
+        val preset = activePreset
+        val status = OcrPreset.inspectAvailability(preset, dir)
+        _presetAvailability.value = status
+        if (!status.ready) {
+            Timber.w(
+                "[OCR] runtime unavailable for preset=%s: missing %s",
+                preset.id,
+                status.missingFiles.joinToString(", "),
+            )
+            return null
+        }
+        return OcrRuntime(dir, effectiveThreads, preset)
+    }
 
     fun download(overrideUrl: String? = null) {
         synchronized(jobLock) {

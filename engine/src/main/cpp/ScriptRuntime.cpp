@@ -205,18 +205,28 @@ void ScriptRuntime::stop() {
 }
 
 Ocr *ScriptRuntime::ocr(std::string &error) {
-    if (ocrEngine) return ocrEngine.get();
+    return ocrForPreset(activeOcrPreset, error);
+}
+
+Ocr *ScriptRuntime::ocrForPreset(OcrPreset preset, std::string &error) {
+    if (ocrEngine && ocrEngine->preset() == preset) return ocrEngine.get();
     if (ocrPackDir.empty()) {
         error = "OCR is not installed: download it in Settings > Text recognition (OCR)";
         return nullptr;
     }
     try {
-        ocrEngine = std::make_unique<Ocr>(ocrPackDir, ocrThreads);
+        ocrEngine = std::make_unique<Ocr>(ocrPackDir, ocrThreads, preset);
     } catch (const std::exception &e) {
         error = std::string("failed to load OCR: ") + e.what();
         return nullptr;
     }
     return ocrEngine.get();
+}
+
+bool ScriptRuntime::setOcrPreset(OcrPreset preset, std::string &error) {
+    activeOcrPreset = preset;
+    ocrEngine.reset();
+    return ocrForPreset(preset, error) != nullptr;
 }
 
 bool ScriptRuntime::attachImageReader() {

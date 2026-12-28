@@ -2,8 +2,11 @@
 #include "OrtLoader.h"
 
 #include <opencv2/imgproc.hpp>
+#include <android/log.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <filesystem>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -115,20 +118,48 @@ Ocr::Model Ocr::load(const std::string &path, int threads) {
     return model;
 }
 
-Ocr::Ocr(const std::string &packDir, int threads) {
+Ocr::Ocr(const std::string &packDir, int threads, OcrPreset preset)
+        : activePreset(preset),
+          recModelName(preset == OcrPreset::ACCURATE ? "rec_accurate.onnx" : "rec.onnx") {
+    std::vector<std::string> missing;
+    const std::vector<std::string> required = {"libonnxruntime.so", "det.onnx", recModelName, "dict.txt"};
+    for (const auto &name : required) {
+        std::error_code ec;
+        auto full = std::filesystem::path(packDir) / name;
+        if (!std::filesystem::is_regular_file(full, ec) || std::filesystem::file_size(full, ec) == 0) {
+            missing.push_back(name);
+        }
+    }
+    if (!missing.empty()) {
+        std::string joined;
+        for (size_t i = 0; i < missing.size(); ++i) {
+            if (i > 0) joined += ", ";
+            joined += missing[i];
+        }
+        __android_log_print(ANDROID_LOG_ERROR, "MoonClickerOCR",
+                            "[OCR] preset=%s missing model file(s): %s (no silent fallback)",
+                            presetName(), joined.c_str());
+        throw std::runtime_error("missing OCR model file(s) for preset '" + std::string(presetName()) +
+                                 "': " + joined);
+    }
+
     std::string error = loadOrt(packDir + "/libonnxruntime.so");
     if (!error.empty()) throw std::runtime_error(error);
 
     try {
         det = load(packDir + "/det.onnx", threads);
-        rec = load(packDir + "/rec.onnx", threads);
+        rec = load(packDir + "/" + recModelName, threads);
     } catch (const Ort::Exception &e) {
-        throw std::runtime_error(std::string("failed to load OCR model: ") + e.what());
+        throw std::runtime_error(std::string("failed to load OCR model (") + recModelName + "): " + e.what());
     }
 
     std::ifstream in(packDir + "/dict.txt");
     for (std::string line; std::getline(in, line);) dict.push_back(line);
     if (dict.empty()) throw std::runtime_error("empty OCR dictionary: " + packDir + "/dict.txt");
+
+    __android_log_print(ANDROID_LOG_INFO, "MoonClickerOCR",
+                        "[OCR] session loaded: engine=onnxruntime preset=%s det=det.onnx rec=%s threads=%d",
+                        presetName(), recModelName.c_str(), threads);
 }
 
 cv::Mat Ocr::run(Model &model, const cv::Mat &blob) {
@@ -277,4 +308,146 @@ double Ocr::timeDummyInference() {
     run(det, toBlob(detInput));
     run(rec, toBlob(recInput));
     return msSince(start);
+}
+
+namespace {
+
+inline bool bgrMatchesRgb(const cv::Vec3b &px, const OcrColorRgb &c, int tol) {
+    return std::abs(static_cast<int>(px[2]) - static_cast<int>(c.r)) <= tol &&
+           std::abs(static_cast<int>(px[1]) - static_cast<int>(c.g)) <= tol &&
+           std::abs(static_cast<int>(px[0]) - static_cast<int>(c.b)) <= tol;
+}
+
+cv::Mat preprocessOcrCrop(const cv::Mat &srcBgr, const OcrRecognizeOptions &opts) {
+    cv::Mat working = srcBgr;
+    if (!opts.colors.empty()) {
+        const int tol = std::clamp(opts.tolerance, 0, 255);
+        cv::Mat filtered(srcBgr.rows, srcBgr.cols, CV_8UC3, cv::Scalar(255, 255, 255));
+        for (int y = 0; y < srcBgr.rows; ++y) {
+            const auto *row = srcBgr.ptr<cv::Vec3b>(y);
+            auto *outRow = filtered.ptr<cv::Vec3b>(y);
+            for (int x = 0; x < srcBgr.cols; ++x) {
+                bool match = false;
+                for (const auto &c : opts.colors) {
+                    if (bgrMatchesRgb(row[x], c, tol)) {
+                        match = true;
+                        break;
+                    }
+                }
+                if (match && opts.hasOutlineColor) {
+                    bool hasOutline = false;
+                    for (int dy = -1; dy <= 1 && !hasOutline; ++dy) {
+                        int ny = y + dy;
+                        if (ny < 0 || ny >= srcBgr.rows) continue;
+                        const auto *nRow = srcBgr.ptr<cv::Vec3b>(ny);
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (dx == 0 && dy == 0) continue;
+                            int nx = x + dx;
+                            if (nx < 0 || nx >= srcBgr.cols) continue;
+                            if (bgrMatchesRgb(nRow[nx], opts.outlineColor, tol)) {
+                                hasOutline = true;
+                                break;
+                            }
+                        }
+                    }
+                    match = hasOutline;
+                }
+                if (match) {
+                    outRow[x] = cv::Vec3b(0, 0, 0);
+                }
+            }
+        }
+        working = std::move(filtered);
+    }
+    if (opts.binarize) {
+        cv::Mat gray, bin, bgrBin;
+        cv::cvtColor(working, gray, cv::COLOR_BGR2GRAY);
+        cv::threshold(gray, bin, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+        cv::cvtColor(bin, bgrBin, cv::COLOR_GRAY2BGR);
+        working = std::move(bgrBin);
+    }
+    return working;
+}
+
+}  // namespace
+
+std::vector<OcrLine> Ocr::recognizeWithOptions(const cv::Mat &bgr, const cv::Rect &roi,
+                                               const OcrRecognizeOptions &opts,
+                                               uint64_t frameId, bool reused,
+                                               OcrTiming *timing) {
+    const auto totalStart = std::chrono::steady_clock::now();
+    cv::Rect area = roi & cv::Rect(0, 0, bgr.cols, bgr.rows);
+    if (area.empty()) {
+        __android_log_print(
+                ANDROID_LOG_INFO, "MoonClickerOCR",
+                "[OCR] engine=onnxruntime preset=%s src=%dx%d crop=(%d,%d,%dx%d) preproc=0x0 scale=1.00 pad=0 frame_id=%llu reused=%s boxes=0 time=0.0ms",
+                presetName(), bgr.cols, bgr.rows, area.x, area.y, area.width, area.height,
+                static_cast<unsigned long long>(frameId), reused ? "true" : "false");
+        return {};
+    }
+
+    cv::Mat cropped = preprocessOcrCrop(bgr(area), opts);
+    const bool skipDet = area.height < 32;
+    double appliedScale = 1.0;
+    if (opts.scale > 0.0) {
+        appliedScale = std::clamp(opts.scale, 0.5, 6.0);
+    } else if (skipDet) {
+        appliedScale = area.height < 18 ? 3.0 : 2.0;
+    }
+
+    cv::Mat scaled = cropped;
+    if (std::abs(appliedScale - 1.0) > 1e-3) {
+        int dstW = std::max(1, static_cast<int>(std::lround(cropped.cols * appliedScale)));
+        int dstH = std::max(1, static_cast<int>(std::lround(cropped.rows * appliedScale)));
+        cv::resize(cropped, scaled, cv::Size(dstW, dstH), 0, 0,
+                   appliedScale > 1.0 ? cv::INTER_CUBIC : cv::INTER_AREA);
+    }
+
+    const int pad = skipDet ? kRoiPad : 0;
+    cv::Mat preproc = scaled;
+    if (pad > 0) {
+        cv::copyMakeBorder(scaled, preproc, pad, pad, pad, pad,
+                           cv::BORDER_REPLICATE | cv::BORDER_ISOLATED);
+    }
+
+    std::vector<OcrLine> lines;
+    if (skipDet) {
+        const auto recStart = std::chrono::steady_clock::now();
+        OcrLine line = recognizeCrop(preproc);
+        if (!line.text.empty()) {
+            line.box = area;
+            for (auto &span : line.spans) {
+                float sx0 = static_cast<float>((span.first - pad) / appliedScale);
+                float sx1 = static_cast<float>((span.second - pad) / appliedScale);
+                span.first = std::clamp(sx0, 0.f, static_cast<float>(area.width)) + area.x;
+                span.second = std::clamp(sx1, 0.f, static_cast<float>(area.width)) + area.x;
+            }
+            lines.push_back(std::move(line));
+        }
+        if (timing) timing->recMs += msSince(recStart);
+    } else {
+        cv::Rect whole(0, 0, preproc.cols, preproc.rows);
+        lines = detectAndRecognize(preproc, whole, timing);
+        for (auto &line : lines) {
+            int bx = static_cast<int>(std::floor(line.box.x / appliedScale)) + area.x;
+            int by = static_cast<int>(std::floor(line.box.y / appliedScale)) + area.y;
+            int bw = std::max(1, static_cast<int>(std::ceil(line.box.width / appliedScale)));
+            int bh = std::max(1, static_cast<int>(std::ceil(line.box.height / appliedScale)));
+            line.box = cv::Rect(bx, by, bw, bh);
+            for (auto &span : line.spans) {
+                span.first = static_cast<float>(span.first / appliedScale) + area.x;
+                span.second = static_cast<float>(span.second / appliedScale) + area.x;
+            }
+        }
+    }
+
+    const double elapsedMs = msSince(totalStart);
+    __android_log_print(
+            ANDROID_LOG_INFO, "MoonClickerOCR",
+            "[OCR] engine=onnxruntime preset=%s src=%dx%d crop=(%d,%d,%dx%d) preproc=%dx%d scale=%.2f pad=%d frame_id=%llu reused=%s boxes=%zu time=%.1fms",
+            presetName(), bgr.cols, bgr.rows, area.x, area.y, area.width, area.height,
+            preproc.cols, preproc.rows, appliedScale, pad,
+            static_cast<unsigned long long>(frameId), reused ? "true" : "false",
+            lines.size(), elapsedMs);
+    return lines;
 }

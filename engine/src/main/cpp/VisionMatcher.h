@@ -12,6 +12,23 @@
 
 class Ocr;
 struct OcrLine;
+struct OcrRecognizeOptions;
+
+/** 单帧内存缓存视图（一帧多用，仅保留最新 1 帧复用缓冲，避免历史帧队列与 GC/OOM）。 */
+struct FrameBuffer {
+    int width = 0;
+    int height = 0;
+    int stride = 0;
+    uint64_t frameId = 0;
+    int64_t timestampMs = 0;
+    cv::Mat buffer;
+    bool locked = false;
+    bool reused = false;
+
+    bool isValid() const {
+        return !buffer.empty() && width > 0 && height > 0 && stride >= width * 4;
+    }
+};
 
 /**
  * 一個要找的目標：模板圖片（[imagePath]）或文字（[text]），兩者擇一。`roi` 用**邏輯空間**座標
@@ -185,6 +202,23 @@ public:
     void unpinFrame();
     bool isFramePinned() const { return framePinned; }
 
+    /**
+     * 核心取帧逻辑：
+     * 1. !forceRefresh && locked && 缓冲有效 -> 返回现有缓存（reused = true）；
+     * 2. 否则抓取最新帧拷贝至复用缓存，frameId++，reused = false；
+     * 3. 分辨率变化时自动重分配缓存并重置 locked = false。
+     */
+    FrameBuffer getActiveFrame(bool forceRefresh = false);
+
+    /** screen.keep_frame(true/false)：true 时强制抓一帧并锁定；false 时解除锁定。 */
+    bool keepFrame(bool enable);
+
+    /** screen.capture()：强制刷新一帧并返回 {width, height, frame_id}。 */
+    bool captureFrame(int &width, int &height, uint64_t &frameId);
+
+    /** 带选项的纯内存裁剪 OCR 识别（直接从 getActiveFrame(false) 裁剪，不落盘不编解码 PNG）。 */
+    std::vector<OcrLine> ocrRecognize(Ocr &ocr, const cv::Rect &roi, const OcrRecognizeOptions &opts);
+
     /** 喚醒所有等待者並讓後續等待立刻返回（停止腳本時呼叫）。 */
     void shutdown();
 
@@ -237,6 +271,11 @@ private:
 
     std::mutex scaleHintMutex;
     std::unordered_map<std::string, double> lastBestScale;
+
+    // 单帧内存缓存与锁定状态（由 frameMutex 保护，跨线程安全；分辨率变化或停止时自动解锁）。
+    FrameBuffer activeFrameBuffer;
+    uint64_t activeFrameSeq = 0;
+    int64_t latestFrameTsMs = 0;
 
     // 固定影格只在腳本執行緒讀寫，不需要鎖。
     bool framePinned = false;
