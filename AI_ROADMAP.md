@@ -19,7 +19,7 @@
 - [ ] **M1-6 [P1] 透明通道 PNG 掩码找图**：`VisionMatcher` 支持带 Alpha 掩码的模板匹配（忽略透明背景干扰）。
 - [ ] **M1-7 [P1] HSV 色彩空间找色与颜色占比统计 (`vision.color_ratio`)**：应对游戏光照/阴影变化与区域状态判定。
 - [ ] **M1-8 [P1] `VisionMatcher` 模板缓存 LRU 上限淘汰**：防止长时间切换大量脚本导致 Native 内存持续膨胀。
-- [ ] **M1-9 [P1] 帧差分运动/静止检测 API (`vision.wait_stable` / `vision.diff_ratio`)**：等待弹窗/动画完全静止后再执行识别。
+- [x] **M1-9 [P1] 帧差分运动/静止检测 API (`vision.wait_stable` / `vision.diff_ratio`)**（v1.1.166 已上线：新增纯 Kotlin 零整图拷贝 `FrameMotionDetector` 并接入 `SingleFrameCache.waitStable`，支持单调时钟静止等待、ROI 边界裁剪、超时与取消令牌对称中断及内置编辑器快捷补全，附 4 项端到端契约单测；C++ 原生绑定待 NDK 环境同步重编）：等待弹窗/动画完全静止后再执行识别。
 - [x] **M1-10 [P2] `GlesDistributor` 空闲低功耗休眠**（v1.1.80 已上线：新增纯 JVM 可测状态机 `GlesIdleSleepController` 并接入 `GlesDistributor` 与 `VirtualDisplayLifecycle`，在无活跃消费者超过宽限期时自动降频至 1 FPS 休眠并延后无效旋转同步，支持息屏挂机 2 FPS 节流态对称切换，消费者接入时同步秒级唤醒并恢复目标帧率与挂起旋转，附端到端契约单测）：无活跃消费者或息屏挂机静止时暂停无效 GL 重绘。
 
 ## M2 注入通道与底层架构稳定性

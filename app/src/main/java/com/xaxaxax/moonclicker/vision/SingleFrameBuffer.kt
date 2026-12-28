@@ -293,6 +293,45 @@ class SingleFrameCache(
         hits
     }
 
+    /**
+     * 轮询等待画面（或指定 ROI）连续静止达到 [stableMs]（M1-9：`vision.wait_stable`）。
+     * 每次采样在互斥锁内强制刷新并仅快照 ROI 字节，与单帧原地复用缓冲完全兼容。
+     */
+    fun waitStable(
+        stableMs: Long = FrameMotionDetector.DEFAULT_STABLE_MS,
+        timeoutMs: Long = FrameMotionDetector.DEFAULT_TIMEOUT_MS,
+        pollIntervalMs: Long = FrameMotionDetector.DEFAULT_POLL_INTERVAL_MS,
+        maxDiffRatio: Double = FrameMotionDetector.DEFAULT_MAX_DIFF_RATIO,
+        pixelThreshold: Int = FrameMotionDetector.DEFAULT_PIXEL_THRESHOLD,
+        roiX: Int = 0,
+        roiY: Int = 0,
+        roiW: Int = Int.MAX_VALUE,
+        roiH: Int = Int.MAX_VALUE,
+        step: Int = FrameMotionDetector.DEFAULT_STEP,
+        isCancelled: () -> Boolean = { false },
+        clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        sleepMs: (Long) -> Unit = { Thread.sleep(it) },
+    ): WaitStableResult = FrameMotionDetector.waitStable(
+        sampleRoi = { rx, ry, rw, rh ->
+            withActiveFrame(forceRefresh = true) { frame ->
+                FrameMotionDetector.captureRoiSnapshot(frame, rx, ry, rw, rh)
+            }
+        },
+        stableMs = stableMs,
+        timeoutMs = timeoutMs,
+        pollIntervalMs = pollIntervalMs,
+        maxDiffRatio = maxDiffRatio,
+        pixelThreshold = pixelThreshold,
+        roiX = roiX,
+        roiY = roiY,
+        roiW = roiW,
+        roiH = roiH,
+        step = step,
+        isCancelled = isCancelled,
+        clockMs = clockMs,
+        sleepMs = sleepMs,
+    )
+
     companion object {
         /** 单帧最大允许 64MB RGBA 内存预算，防止畸形尺寸或整数溢出导致 OOM。 */
         const val MAX_FRAME_BYTES: Long = 64L * 1024L * 1024L

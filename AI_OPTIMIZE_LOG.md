@@ -1570,3 +1570,8 @@
 - **【优先级】** P1 存量缺陷清零（`AUDIT_BACKLOG.md` AUD-B69）
 - **【改动摘要】** 加固 `SingleFrameBuffer`（`Long` 防溢出 + `64MB` 预算、修复负 ROI 越界裁剪、锁内读与 `withActiveFrame` 防并发半帧撕裂、`parseHex` 拒符号串、对称 `clear()`）、`OcrImagePreprocessor`（`16M` 像素缩放预算与日志控制字符/非有限耗时清洗）、`OcrManager`（下载/导入/卸载后同步刷新 `presetAvailability` 与原子 `reloadGeneration`）、`PortalRepository`（`.tmp` 原子下载防覆盖损坏、`4KB` 有界错误流、拦截控制字符与危险协议）及 `AdaptiveFrameRateController`（静止帧饱和防溢出与回收 `Bitmap` 异常隔离）；新增 `VisionAndPortalHardeningTest` 5 项端到端契约测试。版本递增至 `1.1.165` (`VERSION_CODE=167`)。
 - **【修改文件】** `SingleFrameBuffer.kt`、`OcrImagePreprocessor.kt`、`OcrManager.kt`、`PortalRepository.kt`、`AdaptiveFrameRateController.kt`、`VisionAndPortalHardeningTest.kt`、`version.properties`、`AUDIT_BACKLOG.md`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.166 (2026-12-29) — M1-9：帧差分运动与静止检测引擎（vision.diff_ratio / vision.wait_stable）
+- **【优先级】** P1 新功能路线图推进（`AI_ROADMAP.md` M1-9；在 P0/P1 存量缺陷全部清零后按 80/20 治理节奏推进）
+- **【改动摘要】** 新增 `FrameMotionDetector` 实现基于 `FrameBuffer` 的零整图拷贝帧差分比例计算（`computeDiffRatio`，支持负 ROI 裁剪与分辨率变化判定）与单调时钟静止等待状态机（`waitStable`，仅快照 ROI 字节兼容 `SingleFrameCache` 原地复用缓冲，具备超时与取消令牌对称中断及非有限阈值兜底）；接入 `SingleFrameCache.waitStable(...)` 与内置编辑器 `LUA_QUICK_SNIPPETS`（补充 `vision.wait_stable`/`screen.keep_frame`/`ocr.recognize` 快捷补全）；新增 `FrameMotionDetectorTest` 4 项端到端契约测试。版本递增至 `1.1.166` (`VERSION_CODE=168`)。
+- **【修改文件】** `FrameMotionDetector.kt`、`SingleFrameBuffer.kt`、`LuaEditorEngine.kt`、`FrameMotionDetectorTest.kt`、`AI_ROADMAP.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`

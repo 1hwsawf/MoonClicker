@@ -334,6 +334,9 @@ class LuaUndoHistory(
 /** 内置常用 MoonClicker Lua API 快捷补全栏预设。 */
 val LUA_QUICK_SNIPPETS: List<LuaQuickSnippet> = listOf(
     LuaQuickSnippet("vision.find", "vision.find({ image = \"\", threshold = 0.85 })", cursorBackOffset = 22),
+    LuaQuickSnippet("vision.wait_stable", "vision.wait_stable({ stable_ms = 300, timeout = 5000 })", cursorBackOffset = 0),
+    LuaQuickSnippet("screen.keep_frame", "screen.keep_frame(true)", cursorBackOffset = 0),
+    LuaQuickSnippet("ocr.recognize", "ocr.recognize(0, 0, 300, 32, { preset = \"fast\" })", cursorBackOffset = 0),
     LuaQuickSnippet("color.find", "color.find(0xFFFFFF, \"10|0|0x000000\", 16)", cursorBackOffset = 0),
     LuaQuickSnippet("node.text", "node.text(\"\"):clickable(true):waitFor(5000)", cursorBackOffset = 32),
     LuaQuickSnippet("input.tap", "input.human_tap(540, 960)", cursorBackOffset = 0),
