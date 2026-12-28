@@ -57,12 +57,12 @@ class ScriptSubscriptionAtomFeedTest {
     fun parseAtomFeedEntries_rewritesLanHostToPublicFeedOrigin() {
         val entries = ScriptSubscriptionManager.parseAtomFeedEntries(
             xmlText = sampleAtomXml,
-            feedUrl = "https://24356.ccwu.cc/scripts/feed.xml",
+            feedUrl = "https://hwsawf.asia/scripts/feed.xml",
         )
         assertEquals(1, entries.size)
         val e = entries.first()
         assertEquals("JJ象棋 v1.0.0 [通用]", e.title)
-        assertEquals("https://24356.ccwu.cc/scripts/1/download", e.downloadUrl)
+        assertEquals("https://hwsawf.asia/scripts/1/download", e.downloadUrl)
         assertEquals(87658L, e.lengthBytes)
         assertEquals("hwsawf", e.author)
         assertEquals("通用", e.category)
@@ -85,26 +85,26 @@ class ScriptSubscriptionAtomFeedTest {
             fetcher = RemoteFetcher { url, _ ->
                 requestedUrls += url
                 when (url) {
-                    "https://24356.ccwu.cc/scripts/feed.xml" ->
+                    "https://hwsawf.asia/scripts/feed.xml" ->
                         RemoteFetchResponse(xmlWithMatchingLen.toByteArray(Charsets.UTF_8))
-                    "https://24356.ccwu.cc/scripts/1/download" ->
+                    "https://hwsawf.asia/scripts/1/download" ->
                         RemoteFetchResponse(zipBytes, zipBytes.size.toLong())
                     else -> error("Unexpected URL: $url")
                 }
             },
         )
 
-        // 1. 默认订阅自动指向 https://24356.ccwu.cc/scripts/feed.xml
+        // 1. 默认订阅自动指向 https://hwsawf.asia/scripts/feed.xml
         assertEquals(1, manager.subscriptions.value.size)
         assertEquals(
-            "https://24356.ccwu.cc/scripts/feed.xml",
+            "https://hwsawf.asia/scripts/feed.xml",
             manager.subscriptions.value.first().url,
         )
 
         // 2. 列表浏览接口同样支持 Atom Feed
-        val items = manager.listGitHubZipFiles("https://24356.ccwu.cc/scripts/feed.xml")
+        val items = manager.listGitHubZipFiles("https://hwsawf.asia/scripts/feed.xml")
         assertEquals(1, items.size)
-        assertEquals("https://24356.ccwu.cc/scripts/1/download", items.first().downloadUrl)
+        assertEquals("https://hwsawf.asia/scripts/1/download", items.first().downloadUrl)
 
         // 3. 同步导入会自动下载重写后的公网 ZIP 并解包安装
         val summary = manager.syncSubscription(ScriptSubscriptionManager.DEFAULT_SUBSCRIPTION_ID)
@@ -112,7 +112,7 @@ class ScriptSubscriptionAtomFeedTest {
         assertEquals(1, summary.importedIds.size)
         val installedDir = File(scriptsRoot, summary.importedIds.first())
         assertTrue(File(installedDir, "main.lua").isFile)
-        assertTrue(requestedUrls.contains("https://24356.ccwu.cc/scripts/1/download"))
+        assertTrue(requestedUrls.contains("https://hwsawf.asia/scripts/1/download"))
     }
 
     @Test

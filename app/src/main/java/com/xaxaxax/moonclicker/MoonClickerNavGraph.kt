@@ -46,12 +46,24 @@ fun MoonClickerNavGraph(
     val currentDestination = navBackStackEntry?.destination
     val context = LocalContext.current
 
+    fun isOnSettingsSubRoute(): Boolean = currentDestination?.hierarchy?.any {
+        it.hasRoute(SettingsSubRoute::class) ||
+            it.hasRoute(AboutRoute::class) ||
+            it.hasRoute(HealthCheckRoute::class) ||
+            it.hasRoute(DeveloperOptionsRoute::class)
+    } == true
+
     /** Shared by the navigation bar and the notification deep link below. */
     fun navigateToTopLevel(route: Any) {
+        val goingToSettings = route == SettingsRoute
+        val leavingSettingsSubRoute = isOnSettingsSubRoute()
         navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            popUpTo(navController.graph.findStartDestination().id) {
+                // 切走设置二级页（如「关于」）或切回设置主页时，不保留/恢复二级菜单栈，确保始终回到设置主页
+                saveState = !goingToSettings && !leavingSettingsSubRoute
+            }
             launchSingleTop = true
-            restoreState = true
+            restoreState = !goingToSettings
         }
     }
 
@@ -84,7 +96,7 @@ fun MoonClickerNavGraph(
             TopLevelDestination.entries.forEach { destination ->
                 val isSelected = currentDestination?.hierarchy?.any {
                     it.hasRoute(destination.route::class)
-                } == true
+                } == true || (destination == TopLevelDestination.SETTINGS && isOnSettingsSubRoute())
                 item(
                     icon = {
                         BadgedBox(

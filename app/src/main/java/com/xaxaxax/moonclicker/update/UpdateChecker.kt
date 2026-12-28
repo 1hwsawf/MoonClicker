@@ -102,38 +102,19 @@ class UpdateChecker internal constructor(
         _isChecking.value = true
         return try {
             val includePrereleases = appSettings.includePrereleases.value
-            var portalError: Throwable? = null
-            val portalUpdate = if (portalRepository != null) {
+            val update = if (portalRepository != null) {
+                // 正式版全部从自建资源站（hwsawf.asia）检测并下载更新
                 val res = portalRepository.fetchLatestApk(
                     abis = abis,
                     includeDebug = includePrereleases,
                 )
-                portalError = res.exceptionOrNull()
+                res.exceptionOrNull()?.let { err ->
+                    if (err is CancellationException) throw err
+                    throw err
+                }
                 res.getOrNull()?.toAvailableUpdateIfNewer(installed)
             } else {
-                null
-            }
-
-            // 优先使用自建资源站（hwsawf.asia）返回的更高版本；若资源站未返回更新或不可达则回退 GitHub Releases
-            val update = if (portalUpdate != null) {
-                portalUpdate
-            } else {
-                val ghResult = runCatching {
-                    releases.newest(includePrereleases)?.toUpdateFor(installed, abis)
-                }
-                if (ghResult.isFailure) {
-                    val ghErr = ghResult.exceptionOrNull()
-                    if (ghErr is CancellationException) throw ghErr
-                    // 若资源站成功返回（只是暂无更新），不因 GitHub 网络受限而报错
-                    if (portalRepository != null && portalError == null) {
-                        Timber.i("Portal is up-to-date; ignoring GitHub fallback error: %s", ghErr?.message)
-                        null
-                    } else {
-                        throw (portalError ?: ghErr!!)
-                    }
-                } else {
-                    ghResult.getOrNull()
-                }
+                releases.newest(includePrereleases)?.toUpdateFor(installed, abis)
             }
 
             val checkedAt = now().coerceAtLeast(1L)

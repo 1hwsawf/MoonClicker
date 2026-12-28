@@ -50,12 +50,16 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
 import com.xaxaxax.moonclicker.BuildConfig
 import com.xaxaxax.moonclicker.R
+import com.xaxaxax.moonclicker.portal.PortalRepository
+import com.xaxaxax.moonclicker.ui.setting.UpdateRow
+import com.xaxaxax.moonclicker.ui.setting.UpdateSettingsHost
+import com.xaxaxax.moonclicker.ui.setting.UpdateSettingsViewModel
 import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.milliseconds
 
-private const val REPO_URL = "https://github.com/kuomartin/MoonClicker"
-private const val ISSUES_URL = "$REPO_URL/issues"
-private const val LICENSE_URL = "$REPO_URL/blob/master/LICENSE"
+private const val OFFICIAL_WEBSITE_URL = PortalRepository.DEFAULT_PORTAL_BASE_URL
+private const val OFFICIAL_RELEASES_URL = "$OFFICIAL_WEBSITE_URL/releases"
+private const val LICENSE_URL = "https://www.gnu.org/licenses/gpl-3.0.html"
 private const val QQ_GROUP_NUMBER = "399688980"
 private const val QQ_GROUP_URL =
     "https://qun.qq.com/universal-share/share?ac=1&authKey=kPrYLOUT/mGtxqZ8twDS0daxJaQi78RYYYkTrdxnTTgT6LLX%2BLQcm5G/IRXZN/Oj&busi_data=eyJncm91cENvZGUiOiIzOTk2ODg5ODAiLCJ0b2tlbiI6IjhaQXkvcXBFRXVFdmZsMG9kWmN6eTJCMlVqOHRKbEVOSmFNMGFMNWhwQnN4SUp2cHQxQWpaWGZQUDdtMDNRN2kiLCJ1aW4iOiIyODk3MDcyNjQ4In0=&data=WCkCa1rmHZ0DT263e0YNQKOfJQy0oFJa-bN3FvWq0xpyEwisVmzo_UhJPnx5Uo68PwQAp25wlmxYmJN6DGebQeCGwVczMT0M9xi7PClGApE&from=tim&svctype=5&tempid=h5_group_info"
@@ -68,6 +72,8 @@ fun AboutScreen(
 ) {
     val context = LocalContext.current
     val message by viewModel.message.collectAsState()
+    val updateViewModel: UpdateSettingsViewModel = hiltViewModel()
+    UpdateSettingsHost(updateViewModel)
     val crashLogs by viewModel.crashLogs.collectAsState()
     var showCrashDialog by remember { mutableStateOf(false) }
     var selectedCrashContent by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -134,17 +140,16 @@ fun AboutScreen(
                 onClick = {},
             )
             AboutLinkRow(
+                label = "官方网站（点击访问）",
+                value = OFFICIAL_WEBSITE_URL,
+                onClick = { openUrl(OFFICIAL_WEBSITE_URL) },
+            )
+            AboutLinkRow(
                 label = "交流 Q 群（点击加群）",
                 value = QQ_GROUP_NUMBER,
                 onClick = { openUrl(QQ_GROUP_URL) },
             )
-            AboutLinkRow(
-                label = "版本更新",
-                value = "暂未发布正式版",
-                onClick = {
-                    Toast.makeText(context, "当前为二次开发版本，暂未发布正式版", Toast.LENGTH_SHORT).show()
-                },
-            )
+            UpdateRow(updateViewModel)
             AboutLinkRow(
                 label = "崩溃日志（本地持久化）",
                 value = if (crashLogs.isEmpty()) "暂无崩溃记录" else "共 ${crashLogs.size} 份记录（点击查看或复制）",
@@ -157,14 +162,9 @@ fun AboutScreen(
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             AboutLinkRow(
-                label = stringResource(R.string.about_source_code),
-                value = REPO_URL,
-                onClick = { openUrl(REPO_URL) },
-            )
-            AboutLinkRow(
-                label = stringResource(R.string.about_report_issue),
-                value = ISSUES_URL,
-                onClick = { openUrl(ISSUES_URL) },
+                label = "官方版本发布页",
+                value = OFFICIAL_RELEASES_URL,
+                onClick = { openUrl(OFFICIAL_RELEASES_URL) },
             )
             AboutLinkRow(
                 label = stringResource(R.string.about_license),

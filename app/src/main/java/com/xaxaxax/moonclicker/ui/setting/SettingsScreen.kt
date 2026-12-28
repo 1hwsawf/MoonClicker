@@ -132,6 +132,7 @@ fun SettingsScreen(
     }
 
     val updateViewModel: UpdateSettingsViewModel = hiltViewModel()
+    val updateState by updateViewModel.uiState.collectAsState()
     UpdateSettingsHost(updateViewModel)
 
     SettingsOverviewContent(
@@ -139,8 +140,18 @@ fun SettingsScreen(
         onRefresh = { viewModel.refreshPermissions(true) },
         onNavigateToCategory = onNavigateToCategory,
         onNavigateToHealthCheck = onNavigateToHealthCheck,
-        onCheckUpdate = {
-            Toast.makeText(context, "当前为二次开发版本，暂未发布正式版", Toast.LENGTH_SHORT).show()
+        updateSection = {
+            UpdateRow(updateViewModel)
+            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+            ToggleSettingItem(
+                name = "自动更新",
+                description = "自动检测 hwsawf.asia 最新版本并在发现更高版本时自动下载",
+                checked = updateState.autoCheck && updateState.autoDownload,
+                onCheckedChange = { enabled ->
+                    updateViewModel.setAutoCheckUpdates(enabled)
+                    updateViewModel.setAutoDownloadUpdates(enabled)
+                },
+            )
         },
         onNavigateToAbout = onNavigateToAbout,
         onNavigateToDeveloperOptions = onNavigateToDeveloperOptions,
@@ -154,7 +165,7 @@ private fun SettingsOverviewContent(
     onRefresh: () -> Unit,
     onNavigateToCategory: (SettingsCategory) -> Unit,
     onNavigateToHealthCheck: () -> Unit = {},
-    onCheckUpdate: () -> Unit,
+    updateSection: @Composable () -> Unit = {},
     onNavigateToAbout: () -> Unit,
     onNavigateToDeveloperOptions: () -> Unit,
 ) {
@@ -265,18 +276,12 @@ private fun SettingsOverviewContent(
 
                 item {
                     Section(name = "系统与关于") {
-                        SettingsMenuRow(
-                            icon = Icons.Default.SystemUpdate,
-                            title = "版本更新",
-                            subtitle = "暂未发布正式版",
-                            showArrow = false,
-                            onClick = onCheckUpdate,
-                        )
+                        updateSection()
                         HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                         SettingsMenuRow(
                             icon = Icons.Default.Info,
                             title = stringResource(R.string.settings_about),
-                            subtitle = "版本信息、交流 Q 群与开源协议",
+                            subtitle = "官方网站 (hwsawf.asia)、版本信息、交流 Q 群与开源协议",
                             onClick = onNavigateToAbout,
                         )
                         if (uiState.isDeveloperOptionsUnlocked) {
@@ -1191,7 +1196,6 @@ private fun SettingsScreenPreview() {
                 uiState = uiState,
                 onRefresh = {},
                 onNavigateToCategory = {},
-                onCheckUpdate = {},
                 onNavigateToAbout = {},
                 onNavigateToDeveloperOptions = {},
             )

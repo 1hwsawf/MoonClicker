@@ -1544,3 +1544,9 @@
   - `ComponentsAndEnginesHub.kt`、`CustomComponentSection.kt`、`ScriptsViewModel.kt`：在「组件与引擎」中心开放资源站订购与分享码导入入口，下载皮卡鱼权重或 OCR 模型包时自动路由并完成解压重命名。
   - `UpdateChecker.kt`、`MoonClickerActivity.kt`、`UpdateSettings.kt`、`AppSettings.kt`：应用更新优先检测 `hwsawf.asia` 最新 Release APK，新增「发现新版本自动下载」开关。
   - `PortalRepositoryContractTest.kt`：新增资源站更新检测、健康检查、皮卡鱼 ZIP/GZIP 解压重命名契约单测。
+
+## 2026-12-28 (v1.1.161 / VC 163) — 正式版网站更新闭环、关于页官网展示、默认订阅源迁移与设置二级页导航修复
+- **改动范围**：
+  - `SettingsScreen.kt` & `AboutScreen.kt` & `UpdateChecker.kt`：彻底移除「暂未发布正式版」占位文案，设置页与关于页全面接入 `UpdateRow` / `UpdateSettingsHost`，版本检测与 APK 下载统一走 `https://hwsawf.asia`；设置页直接提供「自动更新」总开关；关于页新增「官方网站（`https://hwsawf.asia`）」与「官方版本发布页」，移除旧 GitHub 官网链接。
+  - `ScriptSubscriptionManager.kt`：默认脚本订阅源升级为 `https://hwsawf.asia/scripts/feed.xml`（兼容 `http://hwsawf.asia/scripts/feed.xml`），启动时自动将旧版 GitHub（`1hwsawf/luaegg`）及 `ccwu.cc` 订阅迁移至新站。
+  - `MoonClickerNavGraph.kt`：修复在设置二级页（如「关于」、子分类页）切换到「脚本」再切回「设置」时仍停留在二级页的问题，确保每次切回设置 Tab 始终打开设置主页。

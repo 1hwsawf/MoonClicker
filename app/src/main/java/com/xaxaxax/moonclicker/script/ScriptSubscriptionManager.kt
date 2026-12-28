@@ -230,9 +230,14 @@ class ScriptSubscriptionManager internal constructor(
             val loaded = json.decodeFromString<List<ScriptSubscription>>(file.readText())
             var migrated = false
             val normalized = loaded.map { sub ->
-                if (sub.id == DEFAULT_SUBSCRIPTION_ID && sub.url.trim().equals(LEGACY_DEFAULT_SUBSCRIPTION_URL, ignoreCase = true)) {
+                val cleanUrl = sub.url.trim().trimEnd('/')
+                val isLegacy = LEGACY_DEFAULT_SUBSCRIPTION_URLS.any { it.equals(cleanUrl, ignoreCase = true) }
+                if (sub.id == DEFAULT_SUBSCRIPTION_ID && isLegacy) {
                     migrated = true
                     sub.copy(name = DEFAULT_SUBSCRIPTION_NAME, url = DEFAULT_SUBSCRIPTION_URL)
+                } else if (isLegacy) {
+                    migrated = true
+                    sub.copy(url = DEFAULT_SUBSCRIPTION_URL)
                 } else {
                     sub
                 }
@@ -1140,9 +1145,13 @@ class ScriptSubscriptionManager internal constructor(
     companion object {
         const val DEFAULT_SUBSCRIPTION_ID = "default_luaegg"
         const val DEFAULT_SUBSCRIPTION_NAME = "AutoLua 脚本广场"
-        const val DEFAULT_SUBSCRIPTION_URL = "https://24356.ccwu.cc/scripts/feed.xml"
-        const val DEFAULT_SUBSCRIPTION_FALLBACK_URL = "https://lua.24356.ccwu.cc/scripts/feed.xml"
-        private const val LEGACY_DEFAULT_SUBSCRIPTION_URL = "https://github.com/1hwsawf/luaegg"
+        const val DEFAULT_SUBSCRIPTION_URL = "https://hwsawf.asia/scripts/feed.xml"
+        const val DEFAULT_SUBSCRIPTION_FALLBACK_URL = "http://hwsawf.asia/scripts/feed.xml"
+        private val LEGACY_DEFAULT_SUBSCRIPTION_URLS = listOf(
+            "https://github.com/1hwsawf/luaegg",
+            "https://24356.ccwu.cc/scripts/feed.xml",
+            "https://lua.24356.ccwu.cc/scripts/feed.xml",
+        )
         const val SUBSCRIPTION_LOG_ID = "_system_subscription"
 
         /** 校验订阅 URL 必须为合法的 http/https 地址，拒绝 file:// 等危险协议或控制字符。 */
