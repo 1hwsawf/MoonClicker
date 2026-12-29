@@ -2502,6 +2502,30 @@ int lua_ocr_recognize(lua_State *L) {
         }
         lua_pop(L, 1);
 
+        lua_getfield(L, 5, "whitelist");
+        if (lua_isstring(L, -1)) {
+            opts.whitelist = lua_tostring(L, -1);
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 5, "digits_only");
+        if (lua_isboolean(L, -1) && lua_toboolean(L, -1) != 0 && opts.whitelist.empty()) {
+            opts.whitelist = "digits";
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 5, "min_confidence");
+        if (lua_isnumber(L, -1)) {
+            opts.minConfidence = static_cast<float>(lua_tonumber(L, -1));
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 5, "rotate");
+        if (lua_isnumber(L, -1)) {
+            opts.rotateDegrees = static_cast<int>(lua_tointeger(L, -1));
+        }
+        lua_pop(L, 1);
+
         lua_getfield(L, 5, "outline_color");
         if (lua_isstring(L, -1)) {
             uint8_t r = 0, g = 0, b = 0;

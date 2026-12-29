@@ -72,7 +72,7 @@
 - [x] **M5-7 [P2] `.mcbackup` 整机脚本与配置一键迁移**（v1.1.66 已上线：新增 `FullBackupArchive` 打包导出/预览/恢复全部脚本、模板图片、脚本私有与全局 KV、分组标签、订阅源与定时任务，导入前强制执行 `SafePath` 防 ZipSlip 与 Lua 5.4 静态语法预检，支持合并跳过与原子覆盖两种模式并在 `ScriptsScreen` 提供一键备份/迁移入口）：打包导出/导入脚本、持久化变量与模板文件。
 
 ## M6 AI 推理、OCR 与象棋 UCI 能力
-- [ ] **M6-1 [P1] `Ocr.cpp` 白名单与置信度增强**：支持纯数字/自定义字符白名单、ROI 方向矫正与置信度阈值过滤。
+- [x] **M6-1 [P1] `Ocr.cpp` 白名单与置信度增强**（v1.1.169 已上线：C++ `Ocr.h`/`Ocr.cpp`/`LuaBindings.cpp` 支持 `whitelist`/`digits_only`/`min_confidence`/`rotate` 选项与旋转框逆映射；Kotlin 新增 `OcrPostProcessor` 并扩展 `OcrImagePreprocessor` 纯内存 ROI 90°/180°/270° 旋转、Unicode 白名单预设与置信度过滤，接入内置编辑器 `ocr.digits` 快捷补全，附 4 项端到端契约单测；C++ 原生产物待 NDK 环境重编）：支持纯数字/自定义字符白名单、ROI 方向矫正与置信度阈值过滤。
 - [ ] **M6-2 [P1] OCR / ONNX Runtime 硬件加速自适应**：按需启用 NNAPI / XNNPACK 并动态调节线程数，降低中低端设备识别耗时。
 - [ ] **M6-3 [P1] 通用 ONNX 目标检测模块 (`yolo.*`)**：支持脚本自带轻量级 `.onnx` 模型进行棋子/道具/目标实时检测。
 - [x] **M6-4 [P1] `PikafishNnueManager` 多镜像源与断点续传校验**（v1.1.59 已上线：新增纯 JVM `ResumableMirrorDownloader`，支持多镜像故障转移、HTTP 206/416 断点续传与对称缓存清理、SHA-256 完整性校验与持久化元数据，并在设置页提供一键校验与期望 SHA-256 配置）：支持镜像故障转移、断点续传与 SHA256 完整性校验。

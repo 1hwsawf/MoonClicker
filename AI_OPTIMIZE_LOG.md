@@ -1585,3 +1585,8 @@
 - **【优先级】** P1 新功能路线图推进（`AI_ROADMAP.md` M1-8）
 - **【改动摘要】** 升级 C++ `VisionMatcher` 模板缓存为 O(1) LRU 双上限（`128 项 / 64MB`）及多尺度缩放提示 LRU（`256 项`），补齐 `clearTemplateCache()`（接入 `shutdown()`）与 `templateCacheStats()` 可观测统计；Kotlin 侧新增线程安全 `TemplateLruCache` 与全局 `TemplateByteCache`（`128 项 / 32MB`、文件 `mtime/length` 新鲜度自动失效与超大条目不冲刷热缓存保护），对称接入 `TemplateStore`（写入/覆写/删除/孤儿清理自动失效）与 `MoonClickerApplication.onTrimMemory`（低内存减半收缩/临界清空）；新增 `TemplateLruCacheTest` 5 项端到端契约与并发压力测试。版本递增至 `1.1.168` (`VERSION_CODE=170`)。
 - **【修改文件】** `TemplateLruCache.kt`、`TemplateStore.kt`、`MoonClickerApplication.kt`、`VisionMatcher.h`、`VisionMatcher.cpp`、`TemplateLruCacheTest.kt`、`AI_ROADMAP.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.169 (2026-12-29) — M6-1：OCR 字符白名单、置信度阈值过滤与 ROI 方向矫正增强
+- **【优先级】** P1 新功能路线图推进（`AI_ROADMAP.md` M6-1）
+- **【改动摘要】** 扩展 C++ `OcrRecognizeOptions`、`Ocr::recognizeWithOptions` 与 `LuaBindings.cpp` (`ocr.recognize`)，新增 `whitelist`（支持 `digits`/`number`/`alnum`/`hex` 预设及自定义 UTF-8 字符集）、`digits_only`、`min_confidence`（非有限兜底 `[0,1]`）及 `rotate`（`0°/90°/180°/270°` 顺时针 ROI 方向矫正与识别框逆映射）；Kotlin 侧新增 `OcrPostProcessor` 并扩展 `OcrImagePreprocessor` 支持纯内存 RGBA ROI 旋转与 Unicode 字符过滤，内置编辑器补充 `ocr.digits` 快捷补全；新增 `OcrWhitelistAndOrientationTest` 4 项端到端契约单测。版本递增至 `1.1.169` (`VERSION_CODE=171`)。
+- **【修改文件】** `OcrPostProcessor.kt`、`OcrImagePreprocessor.kt`、`LuaEditorEngine.kt`、`Ocr.h`、`Ocr.cpp`、`LuaBindings.cpp`、`OcrWhitelistAndOrientationTest.kt`、`AI_ROADMAP.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`

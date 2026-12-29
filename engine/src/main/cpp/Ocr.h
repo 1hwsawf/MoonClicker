@@ -28,6 +28,9 @@ struct OcrRecognizeOptions {
     bool hasOutlineColor = false;
     OcrColorRgb outlineColor{};
     bool binarize = false;
+    std::string whitelist;           // 非空时按 UTF-8 字符集过滤（支持 digits/number/alnum/hex 预设）
+    float minConfidence = 0.0f;      // 置信度阈值 [0.0, 1.0]，低于该值的行将被过滤
+    int rotateDegrees = 0;           // ROI 方向矫正（仅 0 / 90 / 180 / 270 顺时针生效）
 };
 
 /** 一行辨識結果。`box` 是輸入影像的座標（已加回 ROI 偏移）。 */

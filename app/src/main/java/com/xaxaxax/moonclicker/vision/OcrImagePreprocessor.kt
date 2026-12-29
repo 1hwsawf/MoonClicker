@@ -16,6 +16,10 @@ data class OcrRecognizeOptions(
     val tolerance: Int = 24,
     val outlineColor: RgbColor? = null,
     val binarize: Boolean = false,
+    val whitelist: String? = null,
+    val digitsOnly: Boolean = false,
+    val minConfidence: Float = 0.0f,
+    val rotateDegrees: Int = 0,
 )
 
 /**
@@ -32,6 +36,7 @@ data class OcrPreprocessResult(
     val preprocHeight: Int,
     val appliedScale: Float,
     val appliedPad: Int,
+    val appliedRotation: Int = 0,
     val skipDet: Boolean,
     val frameId: Long,
     val reused: Boolean,
@@ -101,26 +106,35 @@ object OcrImagePreprocessor {
             applyBinarizeInPlace(filtered)
         }
 
+        // 3.5 可选 ROI 方向矫正（0 / 90 / 180 / 270° 顺时针）
+        val appliedRotation = OcrPostProcessor.normalizeRotation(opts.rotateDegrees)
+        val (oriented, workW, workH) = when (appliedRotation) {
+            90 -> Triple(rotateRgba90Cw(filtered, cropW, cropH), cropH, cropW)
+            180 -> Triple(rotateRgba180(filtered, cropW, cropH), cropW, cropH)
+            270 -> Triple(rotateRgba270Cw(filtered, cropW, cropH), cropH, cropW)
+            else -> Triple(filtered, cropW, cropH)
+        }
+
         // 4. 单行小图（h < 32px）跳过 det，自动 2x~3x 放大并加 padding；按像素预算动态钳制缩放防止 OOM
-        val skipDet = cropH < SINGLE_LINE_HEIGHT_THRESHOLD
+        val skipDet = workH < SINGLE_LINE_HEIGHT_THRESHOLD
         val desiredScale = when {
             opts.scale != null && opts.scale.isFinite() && opts.scale > 0f -> opts.scale.coerceIn(0.5f, 6.0f)
-            skipDet -> if (cropH < 18) 3.0f else 2.0f
+            skipDet -> if (workH < 18) 3.0f else 2.0f
             else -> 1.0f
         }
         val pad = if (skipDet) DEFAULT_SINGLE_LINE_PAD else DEFAULT_MULTI_LINE_PAD
-        val scale = clampScaleToBudget(cropW, cropH, pad, desiredScale)
+        val scale = clampScaleToBudget(workW, workH, pad, desiredScale)
 
-        val scaledW = (cropW * scale).roundToInt().coerceAtLeast(1)
-        val scaledH = (cropH * scale).roundToInt().coerceAtLeast(1)
+        val scaledW = (workW * scale).roundToInt().coerceAtLeast(1)
+        val scaledH = (workH * scale).roundToInt().coerceAtLeast(1)
         val outW = scaledW + pad * 2
         val outH = scaledH + pad * 2
         if (outW.toLong() * outH.toLong() > MAX_PREPROC_PIXELS) return null
 
         val scaled = if (scale == 1.0f) {
-            filtered
+            oriented
         } else {
-            resizeBilinearRgba(filtered, cropW, cropH, scaledW, scaledH)
+            resizeBilinearRgba(oriented, workW, workH, scaledW, scaledH)
         }
 
         val padded = if (pad == 0) {
@@ -140,6 +154,7 @@ object OcrImagePreprocessor {
             preprocHeight = outH,
             appliedScale = scale,
             appliedPad = pad,
+            appliedRotation = appliedRotation,
             skipDet = skipDet,
             frameId = frame.frameId,
             reused = frame.reused,
@@ -312,6 +327,56 @@ object OcrImagePreprocessor {
                 val sx = (dx - pad).coerceIn(0, srcW - 1)
                 val sOff = (sy * srcW + sx) * 4
                 val dOff = (dy * dstW + dx) * 4
+                dst[dOff] = src[sOff]
+                dst[dOff + 1] = src[sOff + 1]
+                dst[dOff + 2] = src[sOff + 2]
+                dst[dOff + 3] = src[sOff + 3]
+            }
+        }
+        return dst
+    }
+    private fun rotateRgba90Cw(src: ByteArray, w: Int, h: Int): ByteArray {
+        val dst = ByteArray(src.size)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val sOff = (y * w + x) * 4
+                val nx = h - 1 - y
+                val ny = x
+                val dOff = (ny * h + nx) * 4
+                dst[dOff] = src[sOff]
+                dst[dOff + 1] = src[sOff + 1]
+                dst[dOff + 2] = src[sOff + 2]
+                dst[dOff + 3] = src[sOff + 3]
+            }
+        }
+        return dst
+    }
+
+    private fun rotateRgba180(src: ByteArray, w: Int, h: Int): ByteArray {
+        val dst = ByteArray(src.size)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val sOff = (y * w + x) * 4
+                val nx = w - 1 - x
+                val ny = h - 1 - y
+                val dOff = (ny * w + nx) * 4
+                dst[dOff] = src[sOff]
+                dst[dOff + 1] = src[sOff + 1]
+                dst[dOff + 2] = src[sOff + 2]
+                dst[dOff + 3] = src[sOff + 3]
+            }
+        }
+        return dst
+    }
+
+    private fun rotateRgba270Cw(src: ByteArray, w: Int, h: Int): ByteArray {
+        val dst = ByteArray(src.size)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val sOff = (y * w + x) * 4
+                val nx = y
+                val ny = w - 1 - x
+                val dOff = (ny * h + nx) * 4
                 dst[dOff] = src[sOff]
                 dst[dOff + 1] = src[sOff + 1]
                 dst[dOff + 2] = src[sOff + 2]

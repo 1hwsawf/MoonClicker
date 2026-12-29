@@ -103,6 +103,103 @@ void widenSpans(std::vector<std::pair<float, float>> &spans, float width, float 
     }
 }
 
+int normalizeOcrRotation(int deg) {
+    if (deg % 90 != 0) return 0;
+    return ((deg % 360) + 360) % 360;
+}
+
+std::vector<std::string> splitUtf8Codepoints(const std::string &s) {
+    std::vector<std::string> out;
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t len = 1;
+        if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        if (i + len > s.size()) len = s.size() - i;
+        out.emplace_back(s.substr(i, len));
+        i += len;
+    }
+    return out;
+}
+
+std::unordered_set<std::string> expandWhitelistSet(const std::string &raw) {
+    std::string expanded = raw;
+    if (raw == "digits" || raw == "0-9") {
+        expanded = "0123456789";
+    } else if (raw == "number" || raw == "numeric") {
+        expanded = "0123456789.-+/,%";
+    } else if (raw == "alnum") {
+        expanded = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    } else if (raw == "hex") {
+        expanded = "0123456789abcdefABCDEF";
+    }
+    auto cps = splitUtf8Codepoints(expanded);
+    return std::unordered_set<std::string>(cps.begin(), cps.end());
+}
+
+cv::Rect restoreRotatedOcrBox(const cv::Rect &box, int unrotW, int unrotH, int rotDeg) {
+    if (unrotW <= 0 || unrotH <= 0) return box;
+    if (rotDeg == 90) {
+        int ox = std::clamp(box.y, 0, unrotW);
+        int oy = std::clamp(unrotH - (box.x + box.width), 0, unrotH);
+        int ow = std::clamp(box.height, 0, unrotW - ox);
+        int oh = std::clamp(box.width, 0, unrotH - oy);
+        return cv::Rect(ox, oy, ow, oh);
+    }
+    if (rotDeg == 180) {
+        int ox = std::clamp(unrotW - (box.x + box.width), 0, unrotW);
+        int oy = std::clamp(unrotH - (box.y + box.height), 0, unrotH);
+        int ow = std::clamp(box.width, 0, unrotW - ox);
+        int oh = std::clamp(box.height, 0, unrotH - oy);
+        return cv::Rect(ox, oy, ow, oh);
+    }
+    if (rotDeg == 270) {
+        int ox = std::clamp(unrotW - (box.y + box.height), 0, unrotW);
+        int oy = std::clamp(box.x, 0, unrotH);
+        int ow = std::clamp(box.height, 0, unrotW - ox);
+        int oh = std::clamp(box.width, 0, unrotH - oy);
+        return cv::Rect(ox, oy, ow, oh);
+    }
+    return box;
+}
+
+void filterOcrLinesByOptions(std::vector<OcrLine> &lines, const OcrRecognizeOptions &opts) {
+    const float minConf = std::isfinite(opts.minConfidence) ? std::clamp(opts.minConfidence, 0.0f, 1.0f) : 0.0f;
+    const bool hasWhitelist = !opts.whitelist.empty();
+    std::unordered_set<std::string> allowed;
+    if (hasWhitelist) {
+        allowed = expandWhitelistSet(opts.whitelist);
+    }
+    std::vector<OcrLine> kept;
+    kept.reserve(lines.size());
+    for (auto &line : lines) {
+        if (!std::isfinite(line.confidence) || line.confidence < minConf) {
+            continue;
+        }
+        if (hasWhitelist) {
+            auto cps = splitUtf8Codepoints(line.text);
+            std::string filtered;
+            std::vector<std::pair<float, float>> newSpans;
+            const bool keepSpans = (line.spans.size() == cps.size());
+            for (size_t i = 0; i < cps.size(); ++i) {
+                if (allowed.count(cps[i])) {
+                    filtered += cps[i];
+                    if (keepSpans) newSpans.push_back(line.spans[i]);
+                }
+            }
+            if (filtered.empty()) continue;
+            line.text = std::move(filtered);
+            line.spans = std::move(newSpans);
+        }
+        if (!line.text.empty()) {
+            kept.push_back(std::move(line));
+        }
+    }
+    lines = std::move(kept);
+}
+
 }  // namespace
 
 Ocr::Model Ocr::load(const std::string &path, int threads) {
@@ -387,12 +484,26 @@ std::vector<OcrLine> Ocr::recognizeWithOptions(const cv::Mat &bgr, const cv::Rec
     }
 
     cv::Mat cropped = preprocessOcrCrop(bgr(area), opts);
-    const bool skipDet = area.height < 32;
+    const int rotDeg = normalizeOcrRotation(opts.rotateDegrees);
+    if (rotDeg == 90) {
+        cv::Mat rot;
+        cv::rotate(cropped, rot, cv::ROTATE_90_CLOCKWISE);
+        cropped = std::move(rot);
+    } else if (rotDeg == 180) {
+        cv::Mat rot;
+        cv::rotate(cropped, rot, cv::ROTATE_180);
+        cropped = std::move(rot);
+    } else if (rotDeg == 270) {
+        cv::Mat rot;
+        cv::rotate(cropped, rot, cv::ROTATE_90_COUNTERCLOCKWISE);
+        cropped = std::move(rot);
+    }
+    const bool skipDet = cropped.rows < 32;
     double appliedScale = 1.0;
     if (opts.scale > 0.0) {
         appliedScale = std::clamp(opts.scale, 0.5, 6.0);
     } else if (skipDet) {
-        appliedScale = area.height < 18 ? 3.0 : 2.0;
+        appliedScale = cropped.rows < 18 ? 3.0 : 2.0;
     }
 
     cv::Mat scaled = cropped;
@@ -429,17 +540,24 @@ std::vector<OcrLine> Ocr::recognizeWithOptions(const cv::Mat &bgr, const cv::Rec
         cv::Rect whole(0, 0, preproc.cols, preproc.rows);
         lines = detectAndRecognize(preproc, whole, timing);
         for (auto &line : lines) {
-            int bx = static_cast<int>(std::floor(line.box.x / appliedScale)) + area.x;
-            int by = static_cast<int>(std::floor(line.box.y / appliedScale)) + area.y;
-            int bw = std::max(1, static_cast<int>(std::ceil(line.box.width / appliedScale)));
-            int bh = std::max(1, static_cast<int>(std::ceil(line.box.height / appliedScale)));
-            line.box = cv::Rect(bx, by, bw, bh);
-            for (auto &span : line.spans) {
-                span.first = static_cast<float>(span.first / appliedScale) + area.x;
-                span.second = static_cast<float>(span.second / appliedScale) + area.x;
+            int localX = static_cast<int>(std::floor(line.box.x / appliedScale));
+            int localY = static_cast<int>(std::floor(line.box.y / appliedScale));
+            int localW = std::max(1, static_cast<int>(std::ceil(line.box.width / appliedScale)));
+            int localH = std::max(1, static_cast<int>(std::ceil(line.box.height / appliedScale)));
+            cv::Rect restored = restoreRotatedOcrBox(cv::Rect(localX, localY, localW, localH),
+                                                     area.width, area.height, rotDeg);
+            line.box = cv::Rect(restored.x + area.x, restored.y + area.y, restored.width, restored.height);
+            if (rotDeg == 0) {
+                for (auto &span : line.spans) {
+                    span.first = static_cast<float>(span.first / appliedScale) + area.x;
+                    span.second = static_cast<float>(span.second / appliedScale) + area.x;
+                }
+            } else {
+                line.spans.clear();
             }
         }
     }
+    filterOcrLinesByOptions(lines, opts);
 
     const double elapsedMs = msSince(totalStart);
     __android_log_print(
