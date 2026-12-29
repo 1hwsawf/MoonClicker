@@ -141,13 +141,44 @@ bool VisionMatcher::templateExists(const VisionRequest &request) {
     return !templateFor(request).empty();
 }
 
-cv::Mat VisionMatcher::templateFor(const VisionRequest &request) {
+namespace {
+
+void matchTemplateWithOptionalMask(const cv::Mat &target, const cv::Mat &tpl,
+                                   const cv::Mat &alphaMask, cv::Mat &result) {
+    if (alphaMask.empty()) {
+        cv::matchTemplate(target, tpl, result, cv::TM_CCOEFF_NORMED);
+        return;
+    }
+    if (target.channels() == 4 && tpl.channels() == 4) {
+        // 剝離 Alpha 通道轉為 3 通道 RGB 並搭配 3 通道二值掩碼，避免透明像素干擾相關係數
+        cv::Mat targetRgb, tplRgb, mask3;
+        cv::cvtColor(target, targetRgb, cv::COLOR_RGBA2RGB);
+        cv::cvtColor(tpl, tplRgb, cv::COLOR_RGBA2RGB);
+        cv::cvtColor(alphaMask, mask3, cv::COLOR_GRAY2RGB);
+        cv::matchTemplate(targetRgb, tplRgb, result, cv::TM_CCOEFF_NORMED, mask3);
+    } else if (target.channels() == 1 && tpl.channels() == 1) {
+        cv::matchTemplate(target, tpl, result, cv::TM_CCOEFF_NORMED, alphaMask);
+    } else {
+        cv::Mat maskMulti;
+        std::vector<cv::Mat> planes(static_cast<size_t>(target.channels()), alphaMask);
+        cv::merge(planes, maskMulti);
+        cv::matchTemplate(target, tpl, result, cv::TM_CCOEFF_NORMED, maskMulti);
+    }
+    // 清除零變異區塊可能產生的 NaN / Inf，防止 minMaxLoc 誤命中
+    cv::patchNaNs(result, -1.0);
+}
+
+}  // namespace
+
+VisionMatcher::CachedTemplate VisionMatcher::templateWithMaskFor(const VisionRequest &request) {
     // 快取鍵要包含前處理參數——同一張圖用不同 gray/scale 是不同的模板。
     std::string key = request.imagePath + "|" + (request.gray ? "g" : "c") + "|" +
                       std::to_string(request.scale);
 
-    auto insertLru = [&](const cv::Mat &mat) {
-        const size_t entryBytes = mat.empty() ? 0 : (mat.total() * mat.elemSize());
+    auto insertLru = [&](const CachedTemplate &tpl) {
+        const size_t imgBytes = tpl.image.empty() ? 0 : (tpl.image.total() * tpl.image.elemSize());
+        const size_t maskBytes = tpl.mask.empty() ? 0 : (tpl.mask.total() * tpl.mask.elemSize());
+        const size_t entryBytes = imgBytes + maskBytes;
         if (entryBytes > kMaxTemplateCacheBytes) {
             return;  // 單張模板超過快取總預算時直接略過入池，避免清空既有熱快取
         }
@@ -157,7 +188,7 @@ cv::Mat VisionMatcher::templateFor(const VisionRequest &request) {
             cacheLru.erase(existing->second);
             cacheIndex.erase(existing);
         }
-        cacheLru.push_front(TemplateCacheNode{key, mat, entryBytes});
+        cacheLru.push_front(TemplateCacheNode{key, tpl, entryBytes});
         cacheIndex[key] = cacheLru.begin();
         cacheBytes += entryBytes;
 
@@ -176,21 +207,29 @@ cv::Mat VisionMatcher::templateFor(const VisionRequest &request) {
     if (cached != cacheIndex.end()) {
         cacheLru.splice(cacheLru.begin(), cacheLru, cached->second);
         ++cacheHits;
-        return cached->second->image;
+        return cached->second->tpl;
     }
     ++cacheMisses;
 
     cv::Mat image = cv::imread(request.imagePath, cv::IMREAD_UNCHANGED);
     if (image.empty()) {
         VMLOGE("Failed to load template image: %s", request.imagePath.c_str());
-        insertLru(cv::Mat());  // 記住失敗，不要每幀都重試讀檔（受 LRU 上限約束）
+        insertLru(CachedTemplate{});  // 記住失敗，不要每幀都重試讀檔（受 LRU 上限約束）
         return {};
     }
 
-    // 模板是邏輯空間的產物，影格現在也是（distributor 已經把 v 轉正，見 ADR-0017），
-    // 兩者同一個方向，不需要再轉模板去對齊。見 ADR-0013。
-
+    // 偵測 4 通道 PNG 透明通道並提取二值 Alpha 掩碼（僅當同時存在透明與不透明像素時啟用）
+    cv::Mat alphaMask;
     if (image.channels() == 4) {
+        cv::Mat alphaCh;
+        cv::extractChannel(image, alphaCh, 3);
+        cv::Mat binaryMask;
+        cv::threshold(alphaCh, binaryMask, 127, 255, cv::THRESH_BINARY);
+        const int opaquePixels = cv::countNonZero(binaryMask);
+        const int totalPixels = binaryMask.rows * binaryMask.cols;
+        if (opaquePixels > 0 && opaquePixels < totalPixels) {
+            alphaMask = std::move(binaryMask);
+        }
         cv::cvtColor(image, image, cv::COLOR_BGRA2RGBA);
     } else if (image.channels() == 3) {
         cv::cvtColor(image, image, cv::COLOR_BGR2RGBA);
@@ -208,10 +247,20 @@ cv::Mat VisionMatcher::templateFor(const VisionRequest &request) {
         cv::Mat resized;
         cv::resize(image, resized, cv::Size(), request.scale, request.scale, cv::INTER_AREA);
         image = resized;
+        if (!alphaMask.empty()) {
+            cv::Mat resizedMask;
+            cv::resize(alphaMask, resizedMask, image.size(), 0, 0, cv::INTER_NEAREST);
+            alphaMask = resizedMask;
+        }
     }
 
-    insertLru(image);
-    return image;
+    CachedTemplate resultTpl{image, alphaMask, !alphaMask.empty()};
+    insertLru(resultTpl);
+    return resultTpl;
+}
+
+cv::Mat VisionMatcher::templateFor(const VisionRequest &request) {
+    return templateWithMaskFor(request).image;
 }
 
 FrameBuffer VisionMatcher::getActiveFrame(bool forceRefresh) {
@@ -445,7 +494,8 @@ std::vector<std::vector<VisionHit>> VisionMatcher::matchEach(const std::vector<V
             matchTextRequest(request, hits[i]);
             continue;
         }
-        cv::Mat templateImage = templateFor(request);
+        CachedTemplate cachedTpl = templateWithMaskFor(request);
+        const cv::Mat &templateImage = cachedTpl.image;
         if (templateImage.empty()) continue;
 
         cv::Mat target;
@@ -484,7 +534,7 @@ std::vector<std::vector<VisionHit>> VisionMatcher::matchEach(const std::vector<V
         if (target.cols < templateImage.cols || target.rows < templateImage.rows) continue;
 
         cv::Mat result;
-        cv::matchTemplate(target, templateImage, result, cv::TM_CCOEFF_NORMED);
+        matchTemplateWithOptionalMask(target, templateImage, cachedTpl.mask, result);
 
         // 每次取最高分，再把以它為中心、模板大小的範圍壓掉，下一輪就不會在同一個目標旁邊再中。
         const cv::Rect resultBounds(0, 0, result.cols, result.rows);
@@ -523,7 +573,9 @@ VisionHit VisionMatcher::findImageMultiScale(const MultiScaleRequest &request) {
     baseReq.imagePath = request.imagePath;
     baseReq.gray = request.gray;
     baseReq.scale = 1.0;
-    cv::Mat baseTemplate = templateFor(baseReq);
+    CachedTemplate baseCached = templateWithMaskFor(baseReq);
+    const cv::Mat &baseTemplate = baseCached.image;
+    const cv::Mat &baseMask = baseCached.mask;
     if (baseTemplate.empty()) return {};
 
     cv::Mat target;
@@ -640,8 +692,16 @@ VisionHit VisionMatcher::findImageMultiScale(const MultiScaleRequest &request) {
             cv::resize(baseTemplate, scaledTpl, cv::Size(scaledW, scaledH), 0, 0, interp);
         }
 
+        cv::Mat scaledMask;
+        if (!baseMask.empty()) {
+            if (std::abs(s - 1.0) < 0.002) {
+                scaledMask = baseMask;
+            } else {
+                cv::resize(baseMask, scaledMask, cv::Size(scaledW, scaledH), 0, 0, cv::INTER_NEAREST);
+            }
+        }
         cv::Mat result;
-        cv::matchTemplate(target, scaledTpl, result, cv::TM_CCOEFF_NORMED);
+        matchTemplateWithOptionalMask(target, scaledTpl, scaledMask, result);
         double minVal = 0.0, maxVal = 0.0;
         cv::Point minLoc, maxLoc;
         cv::minMaxLoc(result, &minVal, &maxVal, &minLoc, &maxLoc);

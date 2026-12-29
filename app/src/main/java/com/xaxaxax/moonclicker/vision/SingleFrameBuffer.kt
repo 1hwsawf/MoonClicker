@@ -369,6 +369,60 @@ class SingleFrameCache(
     }
 
     /** 统计当前活跃帧指定 ROI 内命中 HSV 范围的像素占比（M1-7，抗光照阴影变化）。 */
+    /** 在当前活动帧的锁内执行透明通道掩码找图（共享 keep_frame 缓存，零整图拷贝）。 */
+    fun findTemplateMasked(
+        template: RgbaTemplate,
+        threshold: Double = 0.85,
+        roiX: Int = 0,
+        roiY: Int = 0,
+        roiW: Int = Int.MAX_VALUE,
+        roiH: Int = Int.MAX_VALUE,
+        alphaThreshold: Int = AlphaMaskTemplateMatcher.DEFAULT_ALPHA_THRESHOLD,
+        step: Int = 1,
+    ): TemplateMatchHit? = withActiveFrame(forceRefresh = false) { frame ->
+        val w = if (roiW == Int.MAX_VALUE) frame.width else roiW
+        val h = if (roiH == Int.MAX_VALUE) frame.height else roiH
+        AlphaMaskTemplateMatcher.matchBest(
+            frame = frame,
+            template = template,
+            threshold = threshold,
+            roiX = roiX,
+            roiY = roiY,
+            roiW = w,
+            roiH = h,
+            alphaThreshold = alphaThreshold,
+            step = step,
+        )
+    }
+
+    /** 在当前活动帧的锁内执行多目标透明通道掩码找图（带 NMS 去重）。 */
+    fun findAllTemplatesMasked(
+        template: RgbaTemplate,
+        threshold: Double = 0.85,
+        roiX: Int = 0,
+        roiY: Int = 0,
+        roiW: Int = Int.MAX_VALUE,
+        roiH: Int = Int.MAX_VALUE,
+        alphaThreshold: Int = AlphaMaskTemplateMatcher.DEFAULT_ALPHA_THRESHOLD,
+        step: Int = 1,
+        limit: Int = 20,
+    ): List<TemplateMatchHit> = withActiveFrame(forceRefresh = false) { frame ->
+        val w = if (roiW == Int.MAX_VALUE) frame.width else roiW
+        val h = if (roiH == Int.MAX_VALUE) frame.height else roiH
+        AlphaMaskTemplateMatcher.findAll(
+            frame = frame,
+            template = template,
+            threshold = threshold,
+            roiX = roiX,
+            roiY = roiY,
+            roiW = w,
+            roiH = h,
+            alphaThreshold = alphaThreshold,
+            step = step,
+            limit = limit,
+        )
+    } ?: emptyList()
+
     fun hsvColorRatio(
         range: HsvRange,
         roiX: Int = 0,

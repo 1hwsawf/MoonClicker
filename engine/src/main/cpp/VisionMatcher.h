@@ -271,6 +271,15 @@ private:
     /** 影格中 [roi]（hasRoi 為 false 時整張）與影格邊界的交集。 */
     cv::Rect clampRoi(const cv::Mat &frame, bool hasRoi, const cv::Rect &roi) const;
 
+    struct CachedTemplate {
+        cv::Mat image;
+        cv::Mat mask;   // 單通道 8-bit Alpha 掩碼（非透明像素=255，透明=0）；無透明背景時為空
+        bool hasMask = false;
+    };
+
+    /** 取得（必要時載入並快取）已套用 gray/scale 前處理與可選 Alpha 掩碼的模板。 */
+    CachedTemplate templateWithMaskFor(const VisionRequest &request);
+
     /** 取得（必要時載入並快取）已套用 gray/scale 前處理的模板。失敗回傳空 Mat。 */
     cv::Mat templateFor(const VisionRequest &request);
 
@@ -290,7 +299,7 @@ private:
 
     struct TemplateCacheNode {
         std::string key;
-        cv::Mat image;
+        CachedTemplate tpl;
         size_t bytes = 0;
     };
 

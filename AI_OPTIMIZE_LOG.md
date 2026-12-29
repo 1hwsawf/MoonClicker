@@ -1590,3 +1590,8 @@
 - **【优先级】** P1 新功能路线图推进（`AI_ROADMAP.md` M6-1）
 - **【改动摘要】** 扩展 C++ `OcrRecognizeOptions`、`Ocr::recognizeWithOptions` 与 `LuaBindings.cpp` (`ocr.recognize`)，新增 `whitelist`（支持 `digits`/`number`/`alnum`/`hex` 预设及自定义 UTF-8 字符集）、`digits_only`、`min_confidence`（非有限兜底 `[0,1]`）及 `rotate`（`0°/90°/180°/270°` 顺时针 ROI 方向矫正与识别框逆映射）；Kotlin 侧新增 `OcrPostProcessor` 并扩展 `OcrImagePreprocessor` 支持纯内存 RGBA ROI 旋转与 Unicode 字符过滤，内置编辑器补充 `ocr.digits` 快捷补全；新增 `OcrWhitelistAndOrientationTest` 4 项端到端契约单测。版本递增至 `1.1.169` (`VERSION_CODE=171`)。
 - **【修改文件】** `OcrPostProcessor.kt`、`OcrImagePreprocessor.kt`、`LuaEditorEngine.kt`、`Ocr.h`、`Ocr.cpp`、`LuaBindings.cpp`、`OcrWhitelistAndOrientationTest.kt`、`AI_ROADMAP.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.170 (2026-12-30) — M1-6：透明通道 PNG 掩码找图引擎（C++ VisionMatcher + Kotlin SingleFrameCache）
+- **【优先级】** P1 新功能路线图推进（`AI_ROADMAP.md` M1-6）
+- **【改动摘要】** 升级 C++ `VisionMatcher` 支持自动提取 4 通道 PNG 的 Alpha 二值掩码（`alpha >= 128`）并与模板本体共同计入 O(1) LRU 字节预算，常规找图与多尺度找图统一走 `matchTemplateWithOptionalMask`（RGB 通道剥离 + 掩码缩放 + `patchNaNs` 零方差防护）；Kotlin 侧新增零整图拷贝 `AlphaMaskTemplateMatcher`（掩码归一化互相关、纯色前景回退、多目标 NMS 与负 ROI 裁剪）并接入 `SingleFrameCache.findTemplateMasked`/`findAllTemplatesMasked` 共享单帧缓存；新增 `AlphaMaskTemplateMatcherTest` 3 项端到端契约单测。版本递增至 `1.1.170` (`VERSION_CODE=172`)。
+- **【修改文件】** `AlphaMaskTemplateMatcher.kt`、`SingleFrameBuffer.kt`、`VisionMatcher.h`、`VisionMatcher.cpp`、`AlphaMaskTemplateMatcherTest.kt`、`AI_ROADMAP.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
