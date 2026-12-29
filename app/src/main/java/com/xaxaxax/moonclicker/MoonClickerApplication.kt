@@ -1,6 +1,8 @@
 package com.xaxaxax.moonclicker
 
 import android.app.Application
+import android.content.ComponentCallbacks2
+import com.xaxaxax.moonclicker.vision.TemplateByteCache
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -252,5 +254,20 @@ class MoonClickerApplication : Application() {
                 },
             )
         }.onFailure { Timber.w(it, "Failed to register WiFi auto-start callback") }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            val cleared = TemplateByteCache.clear()
+            if (cleared > 0) {
+                Timber.i("onTrimMemory(%d): cleared %d cached templates", level, cleared)
+            }
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            val evicted = TemplateByteCache.trimToHalf()
+            if (evicted > 0) {
+                Timber.i("onTrimMemory(%d): trimmed %d cached templates", level, evicted)
+            }
+        }
     }
 }

@@ -101,7 +101,35 @@ void VisionMatcher::shutdown() {
         stopped = true;
         activeFrameBuffer.locked = false;
     }
+    clearTemplateCache();
     frameCv.notify_all();
+}
+
+void VisionMatcher::clearTemplateCache() {
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        cacheIndex.clear();
+        cacheLru.clear();
+        cacheBytes = 0;
+    }
+    {
+        std::lock_guard<std::mutex> lock(scaleHintMutex);
+        scaleHintIndex.clear();
+        scaleHintLru.clear();
+    }
+}
+
+TemplateCacheStats VisionMatcher::templateCacheStats() const {
+    std::lock_guard<std::mutex> lock(cacheMutex);
+    TemplateCacheStats stats;
+    stats.entries = cacheIndex.size();
+    stats.bytes = cacheBytes;
+    stats.maxEntries = kMaxTemplateCacheEntries;
+    stats.maxBytes = kMaxTemplateCacheBytes;
+    stats.hits = cacheHits;
+    stats.misses = cacheMisses;
+    stats.evictions = cacheEvictions;
+    return stats;
 }
 
 std::string VisionMatcher::resolvePath(const std::string &relative) const {
@@ -118,14 +146,44 @@ cv::Mat VisionMatcher::templateFor(const VisionRequest &request) {
     std::string key = request.imagePath + "|" + (request.gray ? "g" : "c") + "|" +
                       std::to_string(request.scale);
 
+    auto insertLru = [&](const cv::Mat &mat) {
+        const size_t entryBytes = mat.empty() ? 0 : (mat.total() * mat.elemSize());
+        if (entryBytes > kMaxTemplateCacheBytes) {
+            return;  // 單張模板超過快取總預算時直接略過入池，避免清空既有熱快取
+        }
+        auto existing = cacheIndex.find(key);
+        if (existing != cacheIndex.end()) {
+            cacheBytes = (cacheBytes >= existing->second->bytes) ? (cacheBytes - existing->second->bytes) : 0;
+            cacheLru.erase(existing->second);
+            cacheIndex.erase(existing);
+        }
+        cacheLru.push_front(TemplateCacheNode{key, mat, entryBytes});
+        cacheIndex[key] = cacheLru.begin();
+        cacheBytes += entryBytes;
+
+        while (!cacheLru.empty() &&
+               (cacheIndex.size() > kMaxTemplateCacheEntries || cacheBytes > kMaxTemplateCacheBytes)) {
+            const auto &tail = cacheLru.back();
+            cacheBytes = (cacheBytes >= tail.bytes) ? (cacheBytes - tail.bytes) : 0;
+            cacheIndex.erase(tail.key);
+            cacheLru.pop_back();
+            ++cacheEvictions;
+        }
+    };
+
     std::lock_guard<std::mutex> lock(cacheMutex);
-    auto cached = cache.find(key);
-    if (cached != cache.end()) return cached->second;
+    auto cached = cacheIndex.find(key);
+    if (cached != cacheIndex.end()) {
+        cacheLru.splice(cacheLru.begin(), cacheLru, cached->second);
+        ++cacheHits;
+        return cached->second->image;
+    }
+    ++cacheMisses;
 
     cv::Mat image = cv::imread(request.imagePath, cv::IMREAD_UNCHANGED);
     if (image.empty()) {
         VMLOGE("Failed to load template image: %s", request.imagePath.c_str());
-        cache[key] = cv::Mat();  // 記住失敗，不要每幀都重試讀檔
+        insertLru(cv::Mat());  // 記住失敗，不要每幀都重試讀檔（受 LRU 上限約束）
         return {};
     }
 
@@ -152,7 +210,7 @@ cv::Mat VisionMatcher::templateFor(const VisionRequest &request) {
         image = resized;
     }
 
-    cache[key] = image;
+    insertLru(image);
     return image;
 }
 
@@ -510,9 +568,10 @@ VisionHit VisionMatcher::findImageMultiScale(const MultiScaleRequest &request) {
     // 1. 快取比例優先：同一張圖在固定裝置上大多只需 1 次比對即命中
     if (request.useScaleCache) {
         std::lock_guard<std::mutex> lock(scaleHintMutex);
-        auto it = lastBestScale.find(request.imagePath);
-        if (it != lastBestScale.end()) {
-            pushScale(it->second);
+        auto it = scaleHintIndex.find(request.imagePath);
+        if (it != scaleHintIndex.end()) {
+            scaleHintLru.splice(scaleHintLru.begin(), scaleHintLru, it->second);
+            pushScale(it->second->second);
         }
     }
 
@@ -605,7 +664,18 @@ VisionHit VisionMatcher::findImageMultiScale(const MultiScaleRequest &request) {
 
     if (bestHit.found && request.useScaleCache) {
         std::lock_guard<std::mutex> lock(scaleHintMutex);
-        lastBestScale[request.imagePath] = bestHit.matchedScale;
+        auto it = scaleHintIndex.find(request.imagePath);
+        if (it != scaleHintIndex.end()) {
+            it->second->second = bestHit.matchedScale;
+            scaleHintLru.splice(scaleHintLru.begin(), scaleHintLru, it->second);
+        } else {
+            scaleHintLru.emplace_front(request.imagePath, bestHit.matchedScale);
+            scaleHintIndex[request.imagePath] = scaleHintLru.begin();
+            while (scaleHintIndex.size() > kMaxScaleHintEntries && !scaleHintLru.empty()) {
+                scaleHintIndex.erase(scaleHintLru.back().first);
+                scaleHintLru.pop_back();
+            }
+        }
     }
 
     return bestHit;

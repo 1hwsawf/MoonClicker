@@ -1580,3 +1580,8 @@
 - **【优先级】** P1 新功能路线图推进（`AI_ROADMAP.md` M1-7）
 - **【改动摘要】** 新增 `HsvColorMatcher` 实现零整图拷贝 RGB→HSV 转换、支持色相环绕（如跨 0° 红色区间 `350°..10°`）与非有限参数清洗的 `findAllHsv`、`computeColorRatio` 及 `computeHsvColorRatio`；接入 `SingleFrameCache`（`findHsv`/`findAllHsv`/`colorRatio`/`hsvColorRatio` 均在 `withActiveFrame` 锁内共享 `keep_frame` 缓存）与内置编辑器 `vision.color_ratio` 快捷补全；新增 `HsvColorMatcherTest` 端到端契约测试。版本递增至 `1.1.167` (`VERSION_CODE=169`)。
 - **【修改文件】** `HsvColorMatcher.kt`、`SingleFrameBuffer.kt`、`LuaEditorEngine.kt`、`HsvColorMatcherTest.kt`、`AI_ROADMAP.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.168 (2026-12-29) — M1-8：模板缓存 O(1) LRU 双上限淘汰与内存压力对称回收
+- **【优先级】** P1 新功能路线图推进（`AI_ROADMAP.md` M1-8）
+- **【改动摘要】** 升级 C++ `VisionMatcher` 模板缓存为 O(1) LRU 双上限（`128 项 / 64MB`）及多尺度缩放提示 LRU（`256 项`），补齐 `clearTemplateCache()`（接入 `shutdown()`）与 `templateCacheStats()` 可观测统计；Kotlin 侧新增线程安全 `TemplateLruCache` 与全局 `TemplateByteCache`（`128 项 / 32MB`、文件 `mtime/length` 新鲜度自动失效与超大条目不冲刷热缓存保护），对称接入 `TemplateStore`（写入/覆写/删除/孤儿清理自动失效）与 `MoonClickerApplication.onTrimMemory`（低内存减半收缩/临界清空）；新增 `TemplateLruCacheTest` 5 项端到端契约与并发压力测试。版本递增至 `1.1.168` (`VERSION_CODE=170`)。
+- **【修改文件】** `TemplateLruCache.kt`、`TemplateStore.kt`、`MoonClickerApplication.kt`、`VisionMatcher.h`、`VisionMatcher.cpp`、`TemplateLruCacheTest.kt`、`AI_ROADMAP.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`

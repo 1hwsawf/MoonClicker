@@ -4,6 +4,7 @@
 #include <opencv2/core.hpp>
 #include <array>
 #include <condition_variable>
+#include <list>
 #include <map>
 #include <mutex>
 #include <string>
@@ -13,6 +14,17 @@
 class Ocr;
 struct OcrLine;
 struct OcrRecognizeOptions;
+
+/** 模板 LRU 缓存统计快照（供观测内存占用与淘汰计数）。 */
+struct TemplateCacheStats {
+    size_t entries = 0;
+    size_t bytes = 0;
+    size_t maxEntries = 0;
+    size_t maxBytes = 0;
+    uint64_t hits = 0;
+    uint64_t misses = 0;
+    uint64_t evictions = 0;
+};
 
 /** 单帧内存缓存视图（一帧多用，仅保留最新 1 帧复用缓冲，避免历史帧队列与 GC/OOM）。 */
 struct FrameBuffer {
@@ -231,6 +243,16 @@ public:
     /** 模板檔案是否讀得到——讓 Lua 端可以報出有意義的錯誤而不是靜默找不到。 */
     bool templateExists(const VisionRequest &request);
 
+    /** 清空模板 LRU 快取與多尺度比例提示快取（對稱生命週期清理，防止長時間切腳本記憶體膨脹）。 */
+    void clearTemplateCache();
+
+    /** 取得目前模板 LRU 快取統計快照。 */
+    TemplateCacheStats templateCacheStats() const;
+
+    static constexpr size_t kMaxTemplateCacheEntries = 128;
+    static constexpr size_t kMaxTemplateCacheBytes = 64ULL * 1024ULL * 1024ULL;
+    static constexpr size_t kMaxScaleHintEntries = 256;
+
 private:
     /** 文字辨識結果，鍵是 {x, y, w, h, detect}。 */
     using TextCache = std::map<std::array<int, 5>, std::vector<OcrLine>>;
@@ -266,11 +288,23 @@ private:
     uint64_t frames = 0;
     bool stopped = false;
 
-    std::mutex cacheMutex;
-    std::unordered_map<std::string, cv::Mat> cache;
+    struct TemplateCacheNode {
+        std::string key;
+        cv::Mat image;
+        size_t bytes = 0;
+    };
 
-    std::mutex scaleHintMutex;
-    std::unordered_map<std::string, double> lastBestScale;
+    mutable std::mutex cacheMutex;
+    std::list<TemplateCacheNode> cacheLru;
+    std::unordered_map<std::string, std::list<TemplateCacheNode>::iterator> cacheIndex;
+    size_t cacheBytes = 0;
+    uint64_t cacheHits = 0;
+    uint64_t cacheMisses = 0;
+    uint64_t cacheEvictions = 0;
+
+    mutable std::mutex scaleHintMutex;
+    std::list<std::pair<std::string, double>> scaleHintLru;
+    std::unordered_map<std::string, std::list<std::pair<std::string, double>>::iterator> scaleHintIndex;
 
     // 单帧内存缓存与锁定状态（由 frameMutex 保护，跨线程安全；分辨率变化或停止时自动解锁）。
     FrameBuffer activeFrameBuffer;

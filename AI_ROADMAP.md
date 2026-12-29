@@ -18,7 +18,7 @@
 - [x] **M1-5 [P1] 动态帧率节流（Kotlin `LocalDisplayFramePump` 已闭环）**：新增 `AdaptiveFrameRateController`（8×8 网格 FNV-1a 轻量指纹，支持 ACTIVE/IDLE/DEEP_IDLE 平滑降频与画面变化零延迟恢复，手动 `setTargetFps` 优先让位）；C++ `NativeImageReader` 侧待 NDK 环境跟进。
 - [ ] **M1-6 [P1] 透明通道 PNG 掩码找图**：`VisionMatcher` 支持带 Alpha 掩码的模板匹配（忽略透明背景干扰）。
 - [x] **M1-7 [P1] HSV 色彩空间找色与颜色占比统计 (`vision.color_ratio`)**（v1.1.167 已上线：新增零整图拷贝 `HsvColorMatcher` 支持色相环绕与非有限参数清洗的 HSV 找色及 RGB/HSV 区域颜色占比统计，全链路接入 `SingleFrameCache` 一帧多用锁与内置编辑器快捷补全，附端到端契约单测；C++ 原生绑定待 NDK 环境同步重编）：应对游戏光照/阴影变化与区域状态判定。
-- [ ] **M1-8 [P1] `VisionMatcher` 模板缓存 LRU 上限淘汰**：防止长时间切换大量脚本导致 Native 内存持续膨胀。
+- [x] **M1-8 [P1] `VisionMatcher` 模板缓存 LRU 上限淘汰**（v1.1.168 已上线：C++ `VisionMatcher` 升级双上限 O(1) LRU 模板缓存 `128 项 / 64MB` 与 `256 项` 缩放提示 LRU 及 `shutdown()` 对称清空、`templateCacheStats()` 观测；Kotlin 新增线程安全 `TemplateLruCache`/`TemplateByteCache` 带文件新鲜度校验与超大条目保护，对称接入 `TemplateStore` 写/删/孤儿清理自动失效与 `MoonClickerApplication.onTrimMemory` 低内存分级回收，附 5 项端到端契约单测；C++ 原生产物待 NDK 环境重编）：防止长时间切换大量脚本导致 Native 内存持续膨胀。
 - [x] **M1-9 [P1] 帧差分运动/静止检测 API (`vision.wait_stable` / `vision.diff_ratio`)**（v1.1.166 已上线：新增纯 Kotlin 零整图拷贝 `FrameMotionDetector` 并接入 `SingleFrameCache.waitStable`，支持单调时钟静止等待、ROI 边界裁剪、超时与取消令牌对称中断及内置编辑器快捷补全，附 4 项端到端契约单测；C++ 原生绑定待 NDK 环境同步重编）：等待弹窗/动画完全静止后再执行识别。
 - [x] **M1-10 [P2] `GlesDistributor` 空闲低功耗休眠**（v1.1.80 已上线：新增纯 JVM 可测状态机 `GlesIdleSleepController` 并接入 `GlesDistributor` 与 `VirtualDisplayLifecycle`，在无活跃消费者超过宽限期时自动降频至 1 FPS 休眠并延后无效旋转同步，支持息屏挂机 2 FPS 节流态对称切换，消费者接入时同步秒级唤醒并恢复目标帧率与挂起旋转，附端到端契约单测）：无活跃消费者或息屏挂机静止时暂停无效 GL 重绘。
 

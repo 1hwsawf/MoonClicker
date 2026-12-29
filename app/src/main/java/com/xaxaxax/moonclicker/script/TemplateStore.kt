@@ -5,6 +5,7 @@ import java.io.IOException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import com.xaxaxax.moonclicker.vision.TemplateByteCache
 import timber.log.Timber
 
 /** `roi` 的形狀，依 ADR-0013（docs/adr/0013-templates-are-logical-space.md）一律是邏輯座標。 */
@@ -94,6 +95,7 @@ object TemplateStore {
                 }
                 throw e
             }
+            TemplateByteCache.invalidateFile(imageFile)
             WriteResult.Written(imageFile, metaFile)
         } catch (e: IOException) {
             Timber.w(e, "Failed to write template %s in %s", name, scriptDir.name)
@@ -145,6 +147,7 @@ object TemplateStore {
             if (imageTmp.isFile && !imageTmp.delete()) {
                 Timber.w("Failed to delete stale template tmp file: %s", imageTmp.name)
             }
+            TemplateByteCache.invalidateFile(imageFile)
             DeleteResult.Deleted
         } catch (e: IOException) {
             Timber.w(e, "Failed to delete template %s in %s", name, scriptDir.name)
@@ -247,6 +250,7 @@ object TemplateStore {
             }
             val size = target.length()
             if (target.delete()) {
+                TemplateByteCache.invalidateFile(target)
                 deleted.add(orphan.name)
                 reclaimed += size
             } else {
