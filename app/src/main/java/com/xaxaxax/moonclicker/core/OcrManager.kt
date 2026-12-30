@@ -2,8 +2,13 @@ package com.xaxaxax.moonclicker.core
 
 import com.xaxaxax.moonclicker.engine.ScriptEngine
 import com.xaxaxax.moonclicker.portal.PortalRepository
+import android.os.Build
+import com.xaxaxax.moonclicker.ocr.DeviceHardwareProfile
+import com.xaxaxax.moonclicker.ocr.OcrAcceleratorPlan
+import com.xaxaxax.moonclicker.ocr.OcrAcceleratorPolicy
 import com.xaxaxax.moonclicker.ocr.OcrCalibration
 import com.xaxaxax.moonclicker.ocr.OcrCalibrator
+import com.xaxaxax.moonclicker.ocr.OcrExecutionProvider
 import com.xaxaxax.moonclicker.ocr.OcrPackInstaller
 import com.xaxaxax.moonclicker.ocr.OcrPackState
 import com.xaxaxax.moonclicker.ocr.OcrPreset
@@ -68,15 +73,46 @@ class OcrManager @Inject constructor(
     private val _reloadGeneration = MutableStateFlow(0L)
     val reloadGeneration: StateFlow<Long> = _reloadGeneration.asStateFlow()
 
-    /** 實際使用的執行緒數：手動設定優先，其次是校準結果；兩者都沒有時取 4（研究中多數機型的最佳值）。 */
+    /** 實際使用的執行緒數：手動設定優先，其次是校準結果；兩者都沒有時由硬體加速自適應策略決定。 */
     val effectiveThreads: Int
-        get() = resolveEffectiveThreads(
+        get() = resolveAcceleratorPlan().recommendedThreads
+
+    val activePreset: OcrPreset
+        get() = appSettings.ocrPreset.value
+
+    val activeExecutionProvider: OcrExecutionProvider
+        get() = appSettings.ocrExecutionProvider.value
+
+    fun currentHardwareProfile(isThermalThrottled: Boolean = false): DeviceHardwareProfile =
+        DeviceHardwareProfile(
+            cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+            sdkInt = Build.VERSION.SDK_INT,
+            isLowRamDevice = Runtime.getRuntime().maxMemory() in 1L..(256L * 1024L * 1024L),
+            isThermalThrottled = isThermalThrottled,
+        )
+
+    fun resolveAcceleratorPlan(isThermalThrottled: Boolean = false): OcrAcceleratorPlan =
+        OcrAcceleratorPolicy.resolve(
+            requested = activeExecutionProvider,
+            profile = currentHardwareProfile(isThermalThrottled = isThermalThrottled),
             manualThreads = appSettings.ocrThreads.value,
             calibratedThreads = appSettings.ocrCalibratedThreads.value,
         )
 
-    val activePreset: OcrPreset
-        get() = appSettings.ocrPreset.value
+    fun switchExecutionProvider(provider: OcrExecutionProvider): OcrAcceleratorPlan {
+        appSettings.setOcrExecutionProvider(provider)
+        val plan = resolveAcceleratorPlan()
+        _reloadGeneration.update { it + 1L }
+        Timber.i(
+            "[OCR] accelerator updated: requested=%s resolved=%s threads=%d chain=%s reason=%s",
+            plan.requestedProvider.id,
+            plan.resolvedProvider.id,
+            plan.recommendedThreads,
+            plan.fallbackChain.joinToString("->") { it.id },
+            plan.reason,
+        )
+        return plan
+    }
 
     fun inspectPreset(preset: OcrPreset = activePreset): OcrPresetAvailability {
         val status = OcrPreset.inspectAvailability(preset, installer.installedDir)
@@ -127,7 +163,8 @@ class OcrManager @Inject constructor(
             )
             return null
         }
-        return OcrRuntime(dir, effectiveThreads, preset)
+        val plan = resolveAcceleratorPlan()
+        return OcrRuntime(dir, plan.recommendedThreads, preset, plan.resolvedProvider)
     }
 
     fun download(overrideUrl: String? = null) {
@@ -236,7 +273,8 @@ class OcrManager @Inject constructor(
         if (_calibration.value == OcrCalibrationState.Running || ScriptEngine.isAnyRunning) return
         _calibration.value = OcrCalibrationState.Running
         _calibration.value = try {
-            val results = OcrCalibrator.measure(dir)
+            val candidates = OcrAcceleratorPolicy.selectCandidateThreads(currentHardwareProfile())
+            val results = OcrCalibrator.measure(dir, candidates)
             OcrCalibrator.fastest(results)?.let(appSettings::setOcrCalibratedThreads)
             OcrCalibrationState.Done(results)
         } catch (e: CancellationException) {

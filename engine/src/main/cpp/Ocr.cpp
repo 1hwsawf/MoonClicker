@@ -3,6 +3,9 @@
 
 #include <opencv2/imgproc.hpp>
 #include <android/log.h>
+#include <dlfcn.h>
+#include <unordered_map>
+#include <unordered_set>
 
 #include <algorithm>
 #include <cstdio>
@@ -202,21 +205,134 @@ void filterOcrLinesByOptions(std::vector<OcrLine> &lines, const OcrRecognizeOpti
 
 }  // namespace
 
-Ocr::Model Ocr::load(const std::string &path, int threads) {
-    Ort::SessionOptions options;
-    options.SetIntraOpNumThreads(threads);
-    options.SetInterOpNumThreads(1);
+namespace {
 
-    Model model;
-    model.session = Ort::Session(ortEnv(), path.c_str(), options);
-    Ort::AllocatorWithDefaultOptions allocator;
-    model.input = model.session.GetInputNameAllocated(0, allocator).get();
-    model.output = model.session.GetOutputNameAllocated(0, allocator).get();
-    return model;
+const char *providerLabel(OcrExecutionProvider ep) {
+    switch (ep) {
+        case OcrExecutionProvider::AUTO: return "auto";
+        case OcrExecutionProvider::NNAPI: return "nnapi";
+        case OcrExecutionProvider::XNNPACK: return "xnnpack";
+        case OcrExecutionProvider::CPU: return "cpu";
+    }
+    return "cpu";
 }
 
-Ocr::Ocr(const std::string &packDir, int threads, OcrPreset preset)
+bool hasProvider(const std::vector<std::string> &available, const char *name) {
+    return std::find(available.begin(), available.end(), name) != available.end();
+}
+
+bool tryAppendNnapi(Ort::SessionOptions &options) {
+    void *handle = ortLibraryHandle();
+    if (handle == nullptr) return false;
+    using AppendNnapiFn = OrtStatus *(*)(OrtSessionOptions *, uint32_t);
+    auto fn = reinterpret_cast<AppendNnapiFn>(
+            dlsym(handle, "OrtSessionOptionsAppendExecutionProvider_Nnapi"));
+    if (fn == nullptr) return false;
+    // NNAPI_FLAG_USE_FP16 = 0x001
+    constexpr uint32_t kNnapiFlagUseFp16 = 0x001u;
+    OrtStatus *status = fn(static_cast<OrtSessionOptions *>(options), kNnapiFlagUseFp16);
+    if (status != nullptr) {
+        const char *msg = Ort::GetApi().GetErrorMessage(status);
+        __android_log_print(ANDROID_LOG_WARN, "MoonClickerOCR",
+                            "[OCR] NNAPI EP append failed, falling back: %s",
+                            msg ? msg : "unknown");
+        Ort::GetApi().ReleaseStatus(status);
+        return false;
+    }
+    return true;
+}
+
+bool tryAppendXnnpack(Ort::SessionOptions &options, int safeThreads) {
+    try {
+        std::unordered_map<std::string, std::string> epOpts{
+                {"intra_op_num_threads", std::to_string(safeThreads)},
+        };
+        options.AppendExecutionProvider("XNNPACK", epOpts);
+        return true;
+    } catch (const Ort::Exception &e) {
+        __android_log_print(ANDROID_LOG_WARN, "MoonClickerOCR",
+                            "[OCR] XNNPACK EP append failed, falling back: %s", e.what());
+        return false;
+    }
+}
+
+std::vector<OcrExecutionProvider> buildNativeFallbackChain(OcrExecutionProvider requested) {
+    switch (requested) {
+        case OcrExecutionProvider::AUTO:
+        case OcrExecutionProvider::NNAPI:
+            return {OcrExecutionProvider::NNAPI, OcrExecutionProvider::XNNPACK, OcrExecutionProvider::CPU};
+        case OcrExecutionProvider::XNNPACK:
+            return {OcrExecutionProvider::XNNPACK, OcrExecutionProvider::CPU};
+        case OcrExecutionProvider::CPU:
+            return {OcrExecutionProvider::CPU};
+    }
+    return {OcrExecutionProvider::CPU};
+}
+
+}  // namespace
+
+const char *Ocr::executionProviderName() const {
+    return providerLabel(activeProvider);
+}
+
+Ocr::Model Ocr::load(const std::string &path, int threads,
+                     OcrExecutionProvider requested,
+                     OcrExecutionProvider *resolvedOut) {
+    const int safeThreads = std::clamp(threads, 1, 16);
+    std::vector<std::string> available;
+    try {
+        available = Ort::GetAvailableProviders();
+    } catch (...) {
+        available.clear();
+    }
+
+    const auto chain = buildNativeFallbackChain(requested);
+    for (OcrExecutionProvider candidate : chain) {
+        if (candidate == OcrExecutionProvider::NNAPI && !available.empty() &&
+            !hasProvider(available, "NnapiExecutionProvider")) {
+            continue;
+        }
+        if (candidate == OcrExecutionProvider::XNNPACK && !available.empty() &&
+            !hasProvider(available, "XnnpackExecutionProvider")) {
+            continue;
+        }
+
+        Ort::SessionOptions options;
+        options.SetIntraOpNumThreads(safeThreads);
+        options.SetInterOpNumThreads(1);
+        options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+
+        if (candidate == OcrExecutionProvider::NNAPI && !tryAppendNnapi(options)) {
+            continue;
+        }
+        if (candidate == OcrExecutionProvider::XNNPACK && !tryAppendXnnpack(options, safeThreads)) {
+            continue;
+        }
+
+        try {
+            Model model;
+            model.session = Ort::Session(ortEnv(), path.c_str(), options);
+            Ort::AllocatorWithDefaultOptions allocator;
+            model.input = model.session.GetInputNameAllocated(0, allocator).get();
+            model.output = model.session.GetOutputNameAllocated(0, allocator).get();
+            if (resolvedOut) *resolvedOut = candidate;
+            return model;
+        } catch (const Ort::Exception &e) {
+            if (candidate == OcrExecutionProvider::CPU) {
+                throw;
+            }
+            __android_log_print(ANDROID_LOG_WARN, "MoonClickerOCR",
+                                "[OCR] session init failed on ep=%s (%s), falling back",
+                                providerLabel(candidate), e.what());
+        }
+    }
+
+    throw std::runtime_error("no usable ONNX Runtime execution provider for " + path);
+}
+
+Ocr::Ocr(const std::string &packDir, int threads, OcrPreset preset, OcrExecutionProvider provider)
         : activePreset(preset),
+          activeProvider(OcrExecutionProvider::CPU),
           recModelName(preset == OcrPreset::ACCURATE ? "rec_accurate.onnx" : "rec.onnx") {
     std::vector<std::string> missing;
     const std::vector<std::string> required = {"libonnxruntime.so", "det.onnx", recModelName, "dict.txt"};
@@ -243,9 +359,12 @@ Ocr::Ocr(const std::string &packDir, int threads, OcrPreset preset)
     std::string error = loadOrt(packDir + "/libonnxruntime.so");
     if (!error.empty()) throw std::runtime_error(error);
 
+    OcrExecutionProvider detEp = OcrExecutionProvider::CPU;
+    OcrExecutionProvider recEp = OcrExecutionProvider::CPU;
     try {
-        det = load(packDir + "/det.onnx", threads);
-        rec = load(packDir + "/" + recModelName, threads);
+        det = load(packDir + "/det.onnx", threads, provider, &detEp);
+        rec = load(packDir + "/" + recModelName, threads, provider, &recEp);
+        activeProvider = recEp;
     } catch (const Ort::Exception &e) {
         throw std::runtime_error(std::string("failed to load OCR model (") + recModelName + "): " + e.what());
     }
@@ -255,8 +374,9 @@ Ocr::Ocr(const std::string &packDir, int threads, OcrPreset preset)
     if (dict.empty()) throw std::runtime_error("empty OCR dictionary: " + packDir + "/dict.txt");
 
     __android_log_print(ANDROID_LOG_INFO, "MoonClickerOCR",
-                        "[OCR] session loaded: engine=onnxruntime preset=%s det=det.onnx rec=%s threads=%d",
-                        presetName(), recModelName.c_str(), threads);
+                        "[OCR] session loaded: engine=onnxruntime preset=%s ep=%s(det=%s,req=%s) det=det.onnx rec=%s threads=%d",
+                        presetName(), executionProviderName(), providerLabel(detEp),
+                        providerLabel(provider), recModelName.c_str(), std::clamp(threads, 1, 16));
 }
 
 cv::Mat Ocr::run(Model &model, const cv::Mat &blob) {

@@ -53,6 +53,7 @@ import com.xaxaxax.moonclicker.core.AppSettings
 import com.xaxaxax.moonclicker.core.OcrCalibrationState
 import com.xaxaxax.moonclicker.core.OcrManager
 import com.xaxaxax.moonclicker.ocr.OcrCalibrator
+import com.xaxaxax.moonclicker.ocr.OcrExecutionProvider
 import com.xaxaxax.moonclicker.ocr.OcrPackState
 import com.xaxaxax.moonclicker.ocr.OcrPreset
 import com.xaxaxax.moonclicker.ocr.OcrPresetAvailability
@@ -84,6 +85,8 @@ data class OcrSettingsUiState(
     val customDownloadUrl: String = "",
     val preset: OcrPreset = OcrPreset.FAST,
     val presetAvailability: OcrPresetAvailability = OcrPreset.inspectAvailability(OcrPreset.FAST, null),
+    val executionProvider: OcrExecutionProvider = OcrExecutionProvider.AUTO,
+    val acceleratorSummary: String = "",
 )
 
 @HiltViewModel
@@ -119,17 +122,21 @@ class OcrSettingsViewModel @Inject constructor(
         appSettings.ocrCustomDownloadUrl,
         appSettings.ocrPreset,
         ocrManager.presetAvailability,
-    ) { base, customUrl, preset, availability ->
+        appSettings.ocrExecutionProvider,
+    ) { base, customUrl, preset, availability, provider ->
         val effectiveAvail = if (availability.preset == preset && base.pack is OcrPackState.Installed) {
             ocrManager.inspectPreset(preset)
         } else {
             availability
         }
+        val plan = ocrManager.resolveAcceleratorPlan()
         base.copy(
             storageDirPath = ocrManager.storageDirPath,
             customDownloadUrl = customUrl,
             preset = preset,
             presetAvailability = effectiveAvail,
+            executionProvider = provider,
+            acceleratorSummary = "${plan.summary}（${plan.reason}）",
         )
     }.stateIn(
         viewModelScope,
@@ -150,6 +157,11 @@ class OcrSettingsViewModel @Inject constructor(
         } else {
             "已切换至 ${preset.displayName}，${status.missingSummary()}，请点击下载或导入模型"
         }
+    }
+
+    fun setExecutionProvider(provider: OcrExecutionProvider) {
+        val plan = ocrManager.switchExecutionProvider(provider)
+        _message.value = "已切换 OCR 加速：${plan.summary}（${plan.reason}）"
     }
 
     fun setCustomDownloadUrl(url: String) {
@@ -207,6 +219,7 @@ fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
     var showCustomUrlDialog by remember { mutableStateOf(false) }
     var showThreadsDialog by remember { mutableStateOf(false) }
     var showPresetDialog by remember { mutableStateOf(false) }
+    var showProviderDialog by remember { mutableStateOf(false) }
     var showManageMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(message) {
@@ -287,6 +300,11 @@ fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
                             text = threadChipLabel,
                             trailingIcon = Icons.Default.ArrowDropDown,
                             onClick = { showThreadsDialog = true },
+                        )
+                        CompactPillControl(
+                            text = "加速: ${state.executionProvider.id}",
+                            trailingIcon = Icons.Default.ArrowDropDown,
+                            onClick = { showProviderDialog = true },
                         )
                         TextButton(
                             onClick = {
@@ -378,6 +396,16 @@ fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
                             Text("下载模型", style = MaterialTheme.typography.labelLarge)
                         }
                     }
+                }
+
+                if (state.acceleratorSummary.isNotBlank()) {
+                    Text(
+                        text = "硬件加速：${state.acceleratorSummary}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
 
                 if (state.customDownloadUrl.isNotBlank()) {
@@ -600,6 +628,20 @@ fun OcrSettingsSection(viewModel: OcrSettingsViewModel = hiltViewModel()) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
         }
+    }
+
+    if (showProviderDialog) {
+        SingleChoiceDialog(
+            title = "OCR 硬件加速后端",
+            values = OcrExecutionProvider.entries,
+            selected = state.executionProvider,
+            transform = { ep -> "${ep.displayName} — ${ep.description}" },
+            onSelect = { ep ->
+                showProviderDialog = false
+                viewModel.setExecutionProvider(ep)
+            },
+            onDismiss = { showProviderDialog = false },
+        )
     }
 
     if (showPresetDialog) {

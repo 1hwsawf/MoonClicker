@@ -1595,3 +1595,8 @@
 - **【优先级】** P1 新功能路线图推进（`AI_ROADMAP.md` M1-6）
 - **【改动摘要】** 升级 C++ `VisionMatcher` 支持自动提取 4 通道 PNG 的 Alpha 二值掩码（`alpha >= 128`）并与模板本体共同计入 O(1) LRU 字节预算，常规找图与多尺度找图统一走 `matchTemplateWithOptionalMask`（RGB 通道剥离 + 掩码缩放 + `patchNaNs` 零方差防护）；Kotlin 侧新增零整图拷贝 `AlphaMaskTemplateMatcher`（掩码归一化互相关、纯色前景回退、多目标 NMS 与负 ROI 裁剪）并接入 `SingleFrameCache.findTemplateMasked`/`findAllTemplatesMasked` 共享单帧缓存；新增 `AlphaMaskTemplateMatcherTest` 3 项端到端契约单测。版本递增至 `1.1.170` (`VERSION_CODE=172`)。
 - **【修改文件】** `AlphaMaskTemplateMatcher.kt`、`SingleFrameBuffer.kt`、`VisionMatcher.h`、`VisionMatcher.cpp`、`AlphaMaskTemplateMatcherTest.kt`、`AI_ROADMAP.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`
+
+## v1.1.171 (2026-12-30) — M6-2：OCR / ONNX Runtime 硬件加速自适应（NNAPI / XNNPACK / CPU 与动态线程调优）
+- **【优先级】** P1 新功能路线图推进（`AI_ROADMAP.md` M6-2）
+- **【改动摘要】** 新增 `OcrAcceleratorPolicy` / `OcrExecutionProvider` / `DeviceHardwareProfile` / `OcrAcceleratorPlan`，支持基于 SDK 版本、内存容量、可用执行后端与温控状态自动择优 NNAPI / XNNPACK / CPU，在低内存或高热降频时自动规避 NNAPI 并将推理线程封顶至 `<=2`，同时严格保证终端 `CPU` 回退链与 `manual > calibrated > heuristic` 线程优先级（`[1,16]` 钳制）；扩展 `OcrRuntime` 与 C++ `OrtLoader`/`Ocr.h`/`Ocr.cpp`（动态 `dlsym` 加载 `OrtSessionOptionsAppendExecutionProvider_Nnapi` FP16 与 `XNNPACK`，异常/非空状态自动降级 `CPU`）；接入 `AppSettings` 持久化、`OcrManager` 热切换/校准候选线程与 `OcrSettingsSection` 后端选择弹窗及运行计划展示；新增 `OcrAcceleratorPolicyTest` 4 项端到端契约单测。版本递增至 `1.1.171` (`VERSION_CODE=173`)。
+- **【修改文件】** `OcrAcceleratorPolicy.kt`、`OcrRuntime.kt`、`OrtLoader.h`、`OrtLoader.cpp`、`Ocr.h`、`Ocr.cpp`、`AppSettings.kt`、`OcrManager.kt`、`OcrSettingsSection.kt`、`OcrAcceleratorPolicyTest.kt`、`AI_ROADMAP.md`、`version.properties`、`AI_OPTIMIZE_LOG.md`

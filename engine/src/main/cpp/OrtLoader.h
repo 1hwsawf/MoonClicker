@@ -17,4 +17,7 @@
  */
 std::string loadOrt(const std::string &libraryPath);
 
+/** 回傳已載入的 `libonnxruntime.so` `dlopen` 控制代碼（未載入時為 nullptr），供可選 EP 符號查詢使用。 */
+void *ortLibraryHandle();
+
 #endif // MOONCLICKER_ORT_LOADER_H

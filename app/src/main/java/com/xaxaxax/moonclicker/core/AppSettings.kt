@@ -3,6 +3,7 @@ package com.xaxaxax.moonclicker.core
 import android.content.Context
 import androidx.core.content.edit
 import com.xaxaxax.moonclicker.TopLevelDestination
+import com.xaxaxax.moonclicker.ocr.OcrExecutionProvider
 import com.xaxaxax.moonclicker.ocr.OcrPreset
 import com.xaxaxax.moonclicker.backend.WorkMode
 import com.xaxaxax.moonclicker.notification.GuardConfig
@@ -137,6 +138,18 @@ class AppSettings @Inject constructor(
     fun setOcrPreset(preset: OcrPreset) {
         prefs.edit { putString(KEY_OCR_PRESET, preset.id) }
         _ocrPreset.value = preset
+    }
+
+    private val _ocrExecutionProvider = MutableStateFlow(
+        OcrExecutionProvider.fromId(prefs.getString(KEY_OCR_EXECUTION_PROVIDER, OcrExecutionProvider.AUTO.id))
+    )
+
+    /** 离线 OCR / ONNX Runtime 硬件加速后端：auto / nnapi / xnnpack / cpu。 */
+    val ocrExecutionProvider: StateFlow<OcrExecutionProvider> = _ocrExecutionProvider.asStateFlow()
+
+    fun setOcrExecutionProvider(provider: OcrExecutionProvider) {
+        prefs.edit { putString(KEY_OCR_EXECUTION_PROVIDER, provider.id) }
+        _ocrExecutionProvider.value = provider
     }
 
     private val _ocrThreads = MutableStateFlow(normalizeOcrThreads(prefs.getInt(KEY_OCR_THREADS, 0)))
@@ -453,6 +466,7 @@ class AppSettings @Inject constructor(
         private const val KEY_PINNED_APPS = "pinned_apps"
         private const val KEY_SHOW_EXTERNAL_DISPLAYS = "show_external_displays"
         private const val KEY_OCR_PRESET = "ocr_preset"
+        private const val KEY_OCR_EXECUTION_PROVIDER = "ocr_execution_provider"
         private const val KEY_OCR_THREADS = "ocr_threads"
         private const val KEY_OCR_CALIBRATED_THREADS = "ocr_calibrated_threads"
         private const val KEY_VIRTUAL_DEVICE_ENABLED = "virtual_device_enabled"

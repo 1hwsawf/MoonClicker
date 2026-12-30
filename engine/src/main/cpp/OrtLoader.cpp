@@ -9,6 +9,7 @@ namespace {
 
 std::mutex gMutex;
 std::string gLoadedPath;
+void *gOrtHandle = nullptr;
 
 }  // namespace
 
@@ -42,5 +43,11 @@ std::string loadOrt(const std::string &libraryPath) {
 
     Ort::InitApi(api);
     gLoadedPath = libraryPath;
+    gOrtHandle = handle;
     return {};
+}
+
+void *ortLibraryHandle() {
+    std::lock_guard<std::mutex> lock(gMutex);
+    return gOrtHandle;
 }

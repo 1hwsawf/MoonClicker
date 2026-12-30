@@ -13,6 +13,13 @@ enum class OcrPreset {
     ACCURATE,
 };
 
+enum class OcrExecutionProvider {
+    AUTO,
+    NNAPI,
+    XNNPACK,
+    CPU,
+};
+
 struct OcrColorRgb {
     uint8_t r = 0;
     uint8_t g = 0;
@@ -69,10 +76,13 @@ public:
      * @param threads ORT 的 intra-op 執行緒數；最佳值因機型而異，由校準決定。
      * @throws std::runtime_error 任何一個檔案載入失敗。
      */
-    Ocr(const std::string &packDir, int threads, OcrPreset preset = OcrPreset::FAST);
+    Ocr(const std::string &packDir, int threads, OcrPreset preset = OcrPreset::FAST,
+        OcrExecutionProvider provider = OcrExecutionProvider::AUTO);
 
     OcrPreset preset() const { return activePreset; }
     const char *presetName() const { return activePreset == OcrPreset::ACCURATE ? "accurate" : "fast"; }
+    OcrExecutionProvider executionProvider() const { return activeProvider; }
+    const char *executionProviderName() const;
 
     /**
      * 带可选预处理参数、小图单行跳过 det 加速与结构化日志的离线 OCR 识别入口。
@@ -107,7 +117,9 @@ private:
         std::string output;
     };
 
-    static Model load(const std::string &path, int threads);
+    static Model load(const std::string &path, int threads,
+                      OcrExecutionProvider requested,
+                      OcrExecutionProvider *resolvedOut = nullptr);
 
     /** 推論一次：輸入 NCHW float blob（N=1），輸出複製成 N 維 float Mat。 */
     static cv::Mat run(Model &model, const cv::Mat &blob);
@@ -116,6 +128,7 @@ private:
     OcrLine recognizeCrop(const cv::Mat &crop);
 
     OcrPreset activePreset = OcrPreset::FAST;
+    OcrExecutionProvider activeProvider = OcrExecutionProvider::CPU;
     std::string recModelName;
     Model det;
     Model rec;
